@@ -11,6 +11,7 @@ static const hud_type *const types[] = {
     &layout_column_type,
     &layout_panel_type,
     &layout_dock_type,
+    &layout_canvas_type,
 };
 
 const hud_type *layout_type(hud_str name)
@@ -33,9 +34,6 @@ const hud_type *layout_type_by_id(uint16_t id)
 
 #define NO_PARENT SIZE_MAX
 
-/* How thick a divider line between two sections of a dock is. */
-#define LINE 1.0f
-
 /* The sides of an area are its hud_area values, from HUD_AREA_TOP to
    HUD_AREA_RIGHT: the axis each runs across, and whether it is at the start
    of that axis. */
@@ -50,8 +48,10 @@ typedef struct {
     int direction;   /* the axis a row, column or button runs along, otherwise -1 */
     bool centre;     /* a button: its children, as a group, are centred */
     bool cuts;       /* a panel or dock: cuts what is in it at its outline */
-    bool dock;
+    bool dock, canvas;
+    float elevation;
     int area;        /* in a dock: a hud_area */
+    float at[2];     /* in a canvas: where it is, from the canvas's top left within its padding */
     unsigned lines;  /* in a dock: LINE_AT each side with a divider line */
     float padding, gap, grow, margin;
     float set[2];    /* the node's own width and height, negative if not set */
@@ -71,10 +71,24 @@ typedef struct {
     float centre_pos[2], centre_size[2];
 } item;
 
+/* A child, by what it is drawn in order of. */
+typedef struct {
+    float elevation;
+    size_t index;
+} ranked;
+
 struct hud_layout {
     item *items;
     hud_placed *placed;
     size_t count, capacity;
+    float line;   /* how thick lines are, in logical units */
+    bool raised;  /* some node has an elevation above 0 */
+    /* For putting the list in drawing order, when anything is raised. */
+    item *spare_items;
+    hud_placed *spare_placed;
+    size_t *links;
+    ranked *ranks;
+    size_t spare_capacity;
 };
 
 hud_layout *layout_new(void)
@@ -90,6 +104,10 @@ void layout_free(hud_layout *layout)
         return;
     free(layout->items);
     free(layout->placed);
+    free(layout->spare_items);
+    free(layout->spare_placed);
+    free(layout->links);
+    free(layout->ranks);
     free(layout);
 }
 
@@ -115,20 +133,21 @@ static const hud_type *type_of(uint16_t id)
 }
 
 /* The space the lines on a node's sides take along an axis. */
-static float lines_along(unsigned lines, int axis)
+static float lines_along(unsigned lines, int axis, float line)
 {
     unsigned start = axis ? HUD_AREA_TOP : HUD_AREA_LEFT, end = axis ? HUD_AREA_BOTTOM : HUD_AREA_RIGHT;
-    return LINE * (float)(((lines >> start) & 1) + ((lines >> end) & 1));
+    return line * (float)(((lines >> start) & 1) + ((lines >> end) & 1));
 }
 
 /* An edge section of a dock has a line along its whole inner side, and so has
    a centre section where it meets the one before it, unless a margin or a gap
-   keeps them apart. The line's space is added to the section's own. */
+   keeps them apart, or either is raised or sunken, as its shadow shows the
+   edge. The line's space is added to the section's own. */
 static void list_in_dock(item *dock, item *it)
 {
     static const unsigned inner[] = {0, LINE_AT(HUD_AREA_BOTTOM), LINE_AT(HUD_AREA_TOP), LINE_AT(HUD_AREA_RIGHT),
                                      LINE_AT(HUD_AREA_LEFT)};
-    bool flush = it->margin == 0 && dock->gap == 0;
+    bool flush = it->margin == 0 && dock->gap == 0 && it->elevation == 0;
     if (it->area != HUD_AREA_CENTER) {
         it->lines = flush ? inner[it->area] : 0;
         return;
@@ -158,6 +177,8 @@ static void add(hud_layout *layout, const hud_store *store, struct text_engine *
         .centre = id == button,
         .cuts = id == layout_panel_type.id || id == layout_dock_type.id,
         .dock = id == layout_dock_type.id,
+        .canvas = id == layout_canvas_type.id,
+        .elevation = number(store, node, HUD_KEY_ELEVATION, 0),
         .area = (int)number(store, node, HUD_KEY_AREA, HUD_AREA_CENTER),
         .padding = number(store, node, HUD_KEY_PADDING, type ? type->padding : 0),
         .gap = number(store, node, HUD_KEY_GAP, type ? type->gap : 0),
@@ -168,7 +189,9 @@ static void add(hud_layout *layout, const hud_store *store, struct text_engine *
     /* A primitive has no children, so its own content, such as text, is
        measured here, once, as if it were their largest. */
     if (id >= HUD_PRIMITIVE_TYPES && (it->set[0] < 0 || it->set[1] < 0))
-        primitives_measure(store, engine, node, &it->max[0], &it->max[1]);
+        primitives_measure(store, engine, node, layout->line, &it->max[0], &it->max[1]);
+    if (it->elevation > 0)
+        layout->raised = true;
 
     hud_placed *placed = &layout->placed[index];
     placed->node = node;
@@ -176,6 +199,10 @@ static void add(hud_layout *layout, const hud_store *store, struct text_engine *
     item *p = parent == NO_PARENT ? NULL : &layout->items[parent];
     if (!(p && p->dock) || it->area < HUD_AREA_CENTER || it->area > HUD_AREA_RIGHT)
         it->area = HUD_AREA_CENTER;
+    if (p && p->canvas) {
+        it->at[0] = number(store, node, HUD_KEY_X, 0);
+        it->at[1] = number(store, node, HUD_KEY_Y, 0);
+    }
     if (!p)
         return;
     placed->clip = p->cuts ? parent : layout->placed[parent].clip;
@@ -226,7 +253,8 @@ static void measure_in_dock(item *dock, const item *it)
         dock->before[d] += take;
 }
 
-/* Works out natural sizes, children before their parents. */
+/* Works out natural sizes, children before their parents. A canvas holds
+   its children where they are, from its top left. */
 static void measure(hud_layout *layout, size_t count)
 {
     for (size_t i = count; i-- > 0;) {
@@ -241,7 +269,7 @@ static void measure(hud_layout *layout, size_t count)
             if (it->dock)
                 it->content[a] = max_of(centre[a] + it->add[a], it->least[a]);
             it->natural[a] = (it->set[a] >= 0 ? it->set[a] : 2 * it->padding + it->content[a]) + 2 * it->margin +
-                             lines_along(it->lines, a);
+                             lines_along(it->lines, a, layout->line);
         }
         if (!p)
             continue;
@@ -254,7 +282,7 @@ static void measure(hud_layout *layout, size_t count)
         }
         for (int a = 0; a < 2; a++) {
             p->sum[a] += it->natural[a];
-            p->max[a] = max_of(p->max[a], it->natural[a]);
+            p->max[a] = max_of(p->max[a], it->at[a] + it->natural[a]);
         }
     }
 }
@@ -288,6 +316,7 @@ static void slot_in_dock(item *dock, const item *it, float pos[2], float size[2]
    before their children. */
 static void place(hud_layout *layout, size_t count, const float area_pos[2], const float area_size[2])
 {
+    float line = layout->line;
     for (size_t i = 0; i < count; i++) {
         item *it = &layout->items[i];
         item *p = it->parent == NO_PARENT ? NULL : &layout->items[it->parent];
@@ -301,7 +330,10 @@ static void place(hud_layout *layout, size_t count, const float area_pos[2], con
                 continue;
             }
             float inner = max_of(0, p->size[a] - 2 * p->padding);
-            if (p->centre && p->direction != a) {
+            if (p->canvas) {
+                size[a] = it->natural[a];
+                pos[a] = p->pos[a] + p->padding + it->at[a];
+            } else if (p->centre && p->direction != a) {
                 size[a] = it->natural[a];
                 pos[a] = p->pos[a] + (p->size[a] - size[a]) / 2;
             } else if (p->direction == a) {
@@ -317,8 +349,8 @@ static void place(hud_layout *layout, size_t count, const float area_pos[2], con
         }
         for (int a = 0; a < 2; a++) {
             unsigned start = a ? HUD_AREA_TOP : HUD_AREA_LEFT;
-            it->pos[a] = pos[a] + it->margin + ((it->lines >> start) & 1 ? LINE : 0);
-            it->size[a] = max_of(0, size[a] - 2 * it->margin - lines_along(it->lines, a));
+            it->pos[a] = pos[a] + it->margin + ((it->lines >> start) & 1 ? line : 0);
+            it->size[a] = max_of(0, size[a] - 2 * it->margin - lines_along(it->lines, a, line));
         }
         if (it->direction >= 0) {
             int d = it->direction;
@@ -339,39 +371,133 @@ static void place(hud_layout *layout, size_t count, const float area_pos[2], con
     }
 }
 
+static int by_elevation(const void *a, const void *b)
+{
+    const ranked *x = a, *y = b;
+    if (x->elevation != y->elevation)
+        return x->elevation < y->elevation ? -1 : 1;
+    return x->index < y->index ? -1 : x->index > y->index;
+}
+
+/* Sorts the child list that starts at *first, linked by next, by elevation,
+   those below 0 counting as 0 and equal ones keeping their order, unless
+   none is raised. */
+static void sort_children(hud_layout *layout, size_t *first, size_t *next)
+{
+    const item *items = layout->items;
+    size_t c = *first;
+    while (c != NO_PARENT && !(items[c].elevation > 0))
+        c = next[c];
+    if (c == NO_PARENT)
+        return;
+
+    size_t n = 0;
+    for (c = *first; c != NO_PARENT; c = next[c])
+        layout->ranks[n++] = (ranked){items[c].elevation > 0 ? items[c].elevation : 0, c};
+    qsort(layout->ranks, n, sizeof *layout->ranks, by_elevation);
+    *first = layout->ranks[0].index;
+    for (size_t k = 0; k + 1 < n; k++)
+        next[layout->ranks[k].index] = layout->ranks[k + 1].index;
+    next[layout->ranks[n - 1].index] = NO_PARENT;
+}
+
+/* Puts the list in the order it is drawn and clicked in: each node followed
+   by everything in it, and the children of each node sorted by
+   sort_children. */
+static void order_by_elevation(hud_layout *layout, size_t count)
+{
+    if (layout->spare_capacity < layout->capacity) {
+        layout->spare_capacity = layout->capacity;
+        layout->spare_items = hud_realloc(layout->spare_items, layout->capacity, sizeof *layout->spare_items);
+        layout->spare_placed = hud_realloc(layout->spare_placed, layout->capacity, sizeof *layout->spare_placed);
+        layout->links = hud_realloc(layout->links, 3 * layout->capacity + 1, sizeof *layout->links);
+        layout->ranks = hud_realloc(layout->ranks, layout->capacity, sizeof *layout->ranks);
+    }
+    item *items = layout->items;
+    hud_placed *placed = layout->placed;
+    /* The first child of each node, and of the window at count, and the
+       next sibling of each, in the host's order. */
+    size_t *first = layout->links, *next = first + count + 1, *where = next + count;
+    for (size_t i = 0; i <= count; i++)
+        first[i] = NO_PARENT;
+    for (size_t i = count; i-- > 0;) {
+        size_t parent = items[i].parent == NO_PARENT ? count : items[i].parent;
+        next[i] = first[parent];
+        first[parent] = i;
+    }
+    for (size_t i = 0; i <= count; i++)
+        sort_children(layout, &first[i], next);
+
+    size_t n = 0;
+    for (size_t i = first[count]; i != NO_PARENT;) {
+        where[i] = n;
+        layout->spare_items[n] = items[i];
+        layout->spare_placed[n++] = placed[i];
+        if (first[i] != NO_PARENT) {
+            i = first[i];
+            continue;
+        }
+        while (i != NO_PARENT && next[i] == NO_PARENT)
+            i = items[i].parent;
+        if (i != NO_PARENT)
+            i = next[i];
+    }
+    for (size_t k = 0; k < count; k++) {
+        item *it = &layout->spare_items[k];
+        hud_placed *p = &layout->spare_placed[k];
+        if (it->parent != NO_PARENT)
+            it->parent = where[it->parent];
+        if (p->clip != HUD_NO_CLIP)
+            p->clip = where[p->clip];
+    }
+    layout->items = layout->spare_items;
+    layout->placed = layout->spare_placed;
+    layout->spare_items = items;
+    layout->spare_placed = placed;
+}
+
 const hud_placed *layout_arrange(hud_layout *layout, const hud_store *store, struct text_engine *engine,
-                                 hud_handle window, size_t *count)
+                                 float scale, hud_handle window, size_t *count)
 {
     *count = layout->count = 0;
     if (store_type(store, window) != HUD_WINDOW_TYPE)
         return layout->placed;
 
-    float padding = number(store, window, HUD_KEY_PADDING, HUD_DEFAULT_SPACING);
+    /* A whole number of pixels, at least one, so every line is as thick. */
+    float pixels = (float)(int)(scale + 0.5f);
+    layout->line = scale > 0 ? (pixels >= 1 ? pixels : 1) / scale : 1;
+    layout->raised = false;
+
+    /* Sections are part of the window, so they reach its edges by default. */
+    bool sections = store_type(store, store_first_child(store, window)) == layout_dock_type.id;
+    float padding = number(store, window, HUD_KEY_PADDING, sections ? 0 : HUD_DEFAULT_SPACING);
     float pos[2] = {padding, padding};
     float size[2] = {max_of(0, number(store, window, HUD_KEY_WIDTH, 0) - 2 * padding),
                      max_of(0, number(store, window, HUD_KEY_HEIGHT, 0) - 2 * padding)};
     *count = layout->count = list(layout, store, engine, window);
     measure(layout, *count);
     place(layout, *count, pos, size);
+    if (layout->raised)
+        order_by_elevation(layout, *count);
     return layout->placed;
 }
 
 /* Drawing */
 
-/* Draws the lines on the sides of a dock's child. The top and bottom ones
-   run across the left and right ones. */
-static void draw_lines(struct hud_paint *paint, unsigned lines, hud_rect r)
+/* Draws the lines, each line thick, on the sides of a dock's child. The top
+   and bottom ones run across the left and right ones. */
+static void draw_lines(struct hud_paint *paint, unsigned lines, hud_rect r, float line)
 {
-    float left = lines & LINE_AT(HUD_AREA_LEFT) ? LINE : 0, right = lines & LINE_AT(HUD_AREA_RIGHT) ? LINE : 0;
+    float left = lines & LINE_AT(HUD_AREA_LEFT) ? line : 0, right = lines & LINE_AT(HUD_AREA_RIGHT) ? line : 0;
     float x = r.x - left, width = r.width + left + right;
     if (lines & LINE_AT(HUD_AREA_TOP))
-        primitives_draw_line(paint, (hud_rect){x, r.y - LINE, width, LINE});
+        primitives_draw_line(paint, (hud_rect){x, r.y - line, width, line});
     if (lines & LINE_AT(HUD_AREA_BOTTOM))
-        primitives_draw_line(paint, (hud_rect){x, r.y + r.height, width, LINE});
+        primitives_draw_line(paint, (hud_rect){x, r.y + r.height, width, line});
     if (left > 0)
-        primitives_draw_line(paint, (hud_rect){r.x - LINE, r.y, LINE, r.height});
+        primitives_draw_line(paint, (hud_rect){r.x - line, r.y, line, r.height});
     if (right > 0)
-        primitives_draw_line(paint, (hud_rect){r.x + r.width, r.y, LINE, r.height});
+        primitives_draw_line(paint, (hud_rect){r.x + r.width, r.y, line, r.height});
 }
 
 void layout_draw(const hud_layout *layout, const hud_store *store, struct hud_paint *paint, size_t index)
@@ -380,7 +506,7 @@ void layout_draw(const hud_layout *layout, const hud_store *store, struct hud_pa
         return;
     const item *it = &layout->items[index];
     if (it->lines)
-        draw_lines(paint, it->lines, layout->placed[index].rect);
+        draw_lines(paint, it->lines, layout->placed[index].rect, layout->line);
     if (it->cuts)
         primitives_draw_cutting_box(store, paint, layout->placed[index]);
 }

@@ -57,8 +57,10 @@ bool hud_value_equal(hud_value a, hud_value b);
 typedef enum {
     HUD_KEY_WIDTH = 1, HUD_KEY_HEIGHT, HUD_KEY_GROW,
     HUD_KEY_PADDING, HUD_KEY_GAP, HUD_KEY_MARGIN,
-    HUD_KEY_AREA,
-    HUD_KEY_BACKGROUND, HUD_KEY_RADIUS,
+    HUD_KEY_AREA, HUD_KEY_X, HUD_KEY_Y,
+    HUD_KEY_BACKGROUND, HUD_KEY_RADIUS, HUD_KEY_ELEVATION,
+    HUD_KEY_SHADOW, /* a shadow's color; the shadow property also sets the next three */
+    HUD_KEY_SHADOW_X, HUD_KEY_SHADOW_Y, HUD_KEY_SHADOW_BLUR,
     HUD_KEY_DISABLED,
     HUD_KEY_ON_CLICK,
     HUD_KEY_TITLE,
@@ -72,11 +74,19 @@ enum { HUD_MAX_SIZE = 1000000 };
 /* What the host may give a property. */
 typedef enum {
     HUD_PROPERTY_BOOL,
-    HUD_PROPERTY_SIZE,   /* a number from 0 to HUD_MAX_SIZE */
-    HUD_PROPERTY_COLOR,  /* "#RRGGBB" or "#RRGGBBAA" */
-    HUD_PROPERTY_STRING, /* any string, including an empty one */
-    HUD_PROPERTY_AREA    /* a hud_area, given by name */
+    HUD_PROPERTY_SIZE,      /* a number from 0 to HUD_MAX_SIZE */
+    HUD_PROPERTY_POSITION,  /* a number from -HUD_MAX_SIZE to HUD_MAX_SIZE */
+    HUD_PROPERTY_ELEVATION, /* a number from -HUD_MAX_ELEVATION to HUD_MAX_ELEVATION */
+    HUD_PROPERTY_COLOR,     /* "#RRGGBB" or "#RRGGBBAA" */
+    HUD_PROPERTY_STRING,    /* any string, including an empty one */
+    HUD_PROPERTY_AREA,      /* a hud_area, given by name */
+    HUD_PROPERTY_SHADOW     /* {"x", "y", "blur", "color"}, kept under HUD_KEY_SHADOW and the
+                               three keys after it, or false for none, kept as a color
+                               without alpha */
 } hud_property_kind;
+
+/* How far a surface may stand above or below what it sits on (architecture 7.5). */
+enum { HUD_MAX_ELEVATION = 24 };
 
 /* Where a child of a dock goes (architecture 7.5). */
 typedef enum { HUD_AREA_CENTER, HUD_AREA_TOP, HUD_AREA_BOTTOM, HUD_AREA_LEFT, HUD_AREA_RIGHT } hud_area;
@@ -130,7 +140,7 @@ typedef struct {
 #define HUD_NO_CLIP SIZE_MAX
 
 /* What a draw list item is. */
-enum { HUD_DRAW_BOX, HUD_DRAW_GLYPH };
+enum { HUD_DRAW_BOX, HUD_DRAW_GLYPH, HUD_DRAW_SHADOW, HUD_DRAW_INNER_SHADOW };
 
 /* One item to draw, in device pixels. The color is 0xRRGGBBAA.
 
@@ -140,16 +150,25 @@ enum { HUD_DRAW_BOX, HUD_DRAW_GLYPH };
    atlas, from the rectangle of the same size at (atlas_x, atlas_y). Each
    pixel gets the color with its alpha scaled by the coverage there.
 
+   A shadow belongs to a surface whose outline is the rounded rectangle. It
+   is the outline moved by (shadow_x, shadow_y) and blurred with a gaussian
+   whose standard deviation is sigma, at least half a pixel, in the color.
+   It shows only outside the outline, on what is beneath the surface. An
+   inner shadow is the opposite: the outline's edge casting into it, inside
+   the outline only, strongest where the moved outline does not reach. The
+   renderer works both out from these fields alone.
+
    An item with a clip is cut to that clip and to every clip it is in.
 
    Every field is 32 bits, so a GPU renderer can use the list as it is. */
 typedef struct {
     hud_rect rect;
-    float radius;      /* a box's corner radius */
+    float radius;      /* the corner radius of a box or of a shadow's outline */
     uint32_t color;
-    uint32_t kind;     /* HUD_DRAW_BOX or HUD_DRAW_GLYPH */
+    uint32_t kind;     /* HUD_DRAW_BOX, HUD_DRAW_GLYPH, HUD_DRAW_SHADOW or HUD_DRAW_INNER_SHADOW */
     int32_t atlas_x, atlas_y; /* a glyph's coverage */
     uint32_t clip;     /* 0, or 1 + the index of its clip in the clip list */
+    float shadow_x, shadow_y, sigma; /* a shadow's */
 } hud_draw;
 
 /* A rounded rectangle that draw list items are cut to, in device pixels, with
@@ -163,7 +182,8 @@ typedef struct {
 } hud_clip;
 
 /* Finds a property of this type, including those every type has (width,
-   height, grow, margin, and area, which only a child of a dock may have).
+   height, grow, margin, area, which only a child of a dock may have, and x
+   and y, which only a child of a canvas may have).
    NULL if there is none. */
 const hud_property *hud_find_property(const hud_type *type, hud_str name);
 

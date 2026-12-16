@@ -1,6 +1,8 @@
 #include "software.h"
 #include "test.h"
 
+#include <math.h>
+
 #define WHITE 0xFFFFFFFFu
 
 enum { MAX_SIDE = 32 };
@@ -19,7 +21,7 @@ static void start(int w, int h, uint32_t value)
 
 static void draw(float x, float y, float w, float h, float radius, uint32_t color)
 {
-    hud_draw d = {{x, y, w, h}, radius, color, HUD_DRAW_BOX, 0, 0, 0};
+    hud_draw d = {{x, y, w, h}, radius, color, HUD_DRAW_BOX, 0, 0, 0, 0, 0, 0};
     software_draw(image, width, height, &d, 1, NULL, NULL, 0);
 }
 
@@ -65,8 +67,8 @@ static void test_overlapping(void)
     /* Later items are on top. */
     start(4, 4, WHITE);
     hud_draw list[] = {
-        {{0, 0, 3, 3}, 0, 0xFF0000FF, HUD_DRAW_BOX, 0, 0, 0},
-        {{1, 1, 3, 3}, 0, 0x0000FFFF, HUD_DRAW_BOX, 0, 0, 0},
+        {{0, 0, 3, 3}, 0, 0xFF0000FF, HUD_DRAW_BOX, 0, 0, 0, 0, 0, 0},
+        {{1, 1, 3, 3}, 0, 0x0000FFFF, HUD_DRAW_BOX, 0, 0, 0, 0, 0, 0},
     };
     software_draw(image, width, height, list, 2, NULL, NULL, 0);
     CHECK(at(0, 0) == 0xFFFF0000 && at(2, 0) == 0xFFFF0000 && at(0, 2) == 0xFFFF0000);
@@ -205,7 +207,7 @@ static void test_edge_cases(void)
     start(2, 2, WHITE);
     software_draw(image, width, height, NULL, 0, NULL, NULL, 0);
     CHECK(only_in(0, 0, 0, 0, 0, WHITE));
-    hud_draw d = {{0, 0, 1, 1}, 0, 0x000000FF, HUD_DRAW_BOX, 0, 0, 0};
+    hud_draw d = {{0, 0, 1, 1}, 0, 0x000000FF, HUD_DRAW_BOX, 0, 0, 0, 0, 0, 0};
     software_draw(NULL, 0, 0, &d, 1, NULL, NULL, 0);
     software_draw(NULL, -1, 5, &d, 1, NULL, NULL, 0);
 
@@ -230,7 +232,7 @@ static const uint8_t atlas[] = {
 
 static void glyph(float x, float y, float w, float h, int32_t atlas_x, int32_t atlas_y, uint32_t color)
 {
-    hud_draw d = {{x, y, w, h}, 0, color, HUD_DRAW_GLYPH, atlas_x, atlas_y, 0};
+    hud_draw d = {{x, y, w, h}, 0, color, HUD_DRAW_GLYPH, atlas_x, atlas_y, 0, 0, 0, 0};
     software_draw(image, width, height, &d, 1, NULL, atlas, ATLAS_WIDTH);
 }
 
@@ -275,7 +277,7 @@ static void test_glyphs(void)
         start(1, 1, 0);
         for (uint32_t c = 1; c < 256; c++) {
             image[0] = 0xFF2080F0;
-            hud_draw d = {{0, 0, 1, 1}, 0, 0x10C04000 | alphas[a], HUD_DRAW_GLYPH, (int32_t)c, 0, 0};
+            hud_draw d = {{0, 0, 1, 1}, 0, 0x10C04000 | alphas[a], HUD_DRAW_GLYPH, (int32_t)c, 0, 0, 0, 0, 0};
             software_draw(image, 1, 1, &d, 1, NULL, ramp, 256);
             uint32_t alpha = (alphas[a] * c + 127) / 255;
             CHECK(image[0] == (0xFF000000 | over(0x10, 0x20, alpha) << 16 | over(0xC0, 0x80, alpha) << 8 |
@@ -317,9 +319,9 @@ static void test_glyph_clipping(void)
     /* Glyphs and boxes are drawn in list order. */
     start(2, 1, WHITE);
     hud_draw list[] = {
-        {{0, 0, 2, 1}, 0, 0xFF0000FF, HUD_DRAW_BOX, 0, 0, 0},
-        {{0, 0, 2, 1}, 0, 0x0000FFFF, HUD_DRAW_GLYPH, 1, 1, 0},
-        {{1, 0, 1, 1}, 0, 0x00FF00FF, HUD_DRAW_BOX, 0, 0, 0},
+        {{0, 0, 2, 1}, 0, 0xFF0000FF, HUD_DRAW_BOX, 0, 0, 0, 0, 0, 0},
+        {{0, 0, 2, 1}, 0, 0x0000FFFF, HUD_DRAW_GLYPH, 1, 1, 0, 0, 0, 0},
+        {{1, 0, 1, 1}, 0, 0x00FF00FF, HUD_DRAW_BOX, 0, 0, 0, 0, 0, 0},
     };
     software_draw(image, width, height, list, 3, NULL, atlas, ATLAS_WIDTH);
     CHECK(at(0, 0) == 0xFF0000FF && at(1, 0) == 0xFF00FF00);
@@ -329,7 +331,7 @@ static void test_glyph_clipping(void)
 
 static hud_draw box(float x, float y, float w, float h, float radius, uint32_t color, uint32_t clip)
 {
-    return (hud_draw){{x, y, w, h}, radius, color, HUD_DRAW_BOX, 0, 0, clip};
+    return (hud_draw){{x, y, w, h}, radius, color, HUD_DRAW_BOX, 0, 0, clip, 0, 0, 0};
 }
 
 static void draw_list(const hud_draw *list, size_t count, const hud_clip *clips)
@@ -361,7 +363,7 @@ static void test_clip_rectangle(void)
     start(4, 4, WHITE);
     draw_list(list, 1, clips);
     CHECK(only_in(1, 1, 3, 3, 0xFF000000, WHITE));
-    hud_draw text[] = {{{0, 0, 4, 2}, 0, 0x000000FF, HUD_DRAW_GLYPH, 0, 1, 1}};
+    hud_draw text[] = {{{0, 0, 4, 2}, 0, 0x000000FF, HUD_DRAW_GLYPH, 0, 1, 1, 0, 0, 0}};
     start(4, 4, WHITE);
     draw_list(text, 1, clips);
     CHECK(at(0, 1) == WHITE && at(1, 1) == gray(cover(1, 2), 255) && at(2, 1) == gray(cover(2, 2), 255));
@@ -453,6 +455,186 @@ static void test_clip_corners(void)
         }
 }
 
+/* Shadows */
+
+static hud_draw shadow(float x, float y, float w, float h, float radius, uint32_t color, bool inner, float dx,
+                       float dy, float sigma)
+{
+    return (hud_draw){{x, y, w, h}, radius, color, inner ? HUD_DRAW_INNER_SHADOW : HUD_DRAW_SHADOW, 0, 0, 0,
+                      dx, dy, sigma};
+}
+
+/* The gray of a pixel over white: 255 is untouched. */
+static uint32_t level(int x, int y)
+{
+    return at(x, y) & 0xFF;
+}
+
+static void test_shadow(void)
+{
+    /* Outside the outline only, the same all round without an offset, and
+       fading out with distance to nothing beyond three standard
+       deviations. */
+    hud_draw d = shadow(10, 10, 12, 12, 3, 0x000000FF, false, 0, 0, 2);
+    start(32, 32, WHITE);
+    draw_list(&d, 1, NULL);
+    CHECK(is_symmetric());
+    CHECK(only_in(0, 0, 0, 0, 0, WHITE) == false);
+    for (int y = 10; y < 22; y++)
+        for (int x = 10; x < 22; x++)
+            if ((x >= 13 && x < 19) || (y >= 13 && y < 19))
+                CHECK(at(x, y) == WHITE); /* corner pixels may be partly outside */
+    for (int x = 9; x > 5; x--)
+        CHECK(level(x, 16) < level(x - 1, 16));
+    CHECK(level(9, 16) > 0x60 && level(9, 16) < 0xA0); /* about 40% at half a pixel out */
+    CHECK(at(3, 16) == WHITE && at(16, 3) == WHITE && at(28, 16) == WHITE);
+    /* Rounded corners: along the diagonal it fades as along an edge. */
+    CHECK(level(6, 6) == 0xFF && level(8, 8) < 0xFF);
+
+    /* Moved down: stronger below than above. */
+    d.shadow_y = 3;
+    start(32, 32, WHITE);
+    draw_list(&d, 1, NULL);
+    CHECK(level(16, 23) < level(16, 8) && at(16, 5) == WHITE && level(16, 26) < 0xFF);
+
+    /* A translucent surface does not show its own shadow through itself. */
+    hud_draw over[] = {d, box(10, 10, 12, 12, 3, 0x2563EB80, 0)};
+    start(32, 32, WHITE);
+    draw(10, 10, 12, 12, 3, 0x2563EB80);
+    save();
+    start(32, 32, WHITE);
+    draw_list(over, 2, NULL);
+    for (int y = 11; y < 21; y++)
+        for (int x = 11; x < 21; x++)
+            CHECK(image[y * 32 + x] == saved[y * 32 + x]);
+
+    /* A clip cuts it. */
+    hud_clip half[] = {{{0, 0, 16, 32}, 0, 0}};
+    d.clip = 1;
+    start(32, 32, WHITE);
+    draw_list(&d, 1, half);
+    CHECK(level(9, 16) < 0xFF && at(22, 16) == WHITE && at(16, 24) == WHITE && level(15, 24) < 0xFF);
+}
+
+static void test_inner_shadow(void)
+{
+    /* Inside the outline only, strongest along the top when moved down, and
+       nothing where the moved outline covers by three standard deviations. */
+    hud_draw d = shadow(2, 2, 28, 28, 4, 0x000000FF, true, 0, 2, 1.5f);
+    start(32, 32, WHITE);
+    draw_list(&d, 1, NULL);
+    for (int i = 0; i < 32; i++)
+        CHECK(at(i, 0) == WHITE && at(i, 1) == WHITE && at(0, i) == WHITE && at(31, i) == WHITE &&
+              at(i, 30) == WHITE);
+    CHECK(level(16, 2) < level(16, 3) && level(16, 3) < level(16, 4) && level(16, 2) < 0x40);
+    CHECK(level(16, 29) > level(16, 2) && level(2, 16) > level(16, 2));
+    CHECK(at(16, 16) == WHITE && at(16, 10) == WHITE);
+    /* Left and right alike. */
+    for (int y = 0; y < 32; y++)
+        for (int x = 0; x < 16; x++)
+            CHECK(at(x, y) == at(31 - x, y));
+
+    /* A shape narrower than its blur lets light in from beyond: a thin
+       well is shaded throughout, more lightly than its edges. */
+    d = shadow(2, 2, 28, 4, 0, 0x000000FF, true, 0, 0, 3);
+    start(32, 32, WHITE);
+    draw_list(&d, 1, NULL);
+    CHECK(level(16, 3) < 0xFF && level(16, 3) > level(16, 2));
+}
+
+/* The signed distance to a rounded rectangle, negative inside, as a
+   reference. */
+static double reference_distance(hud_rect r, double radius, double x, double y)
+{
+    double half = (r.width < r.height ? r.width : r.height) / 2.0;
+    radius = radius < half ? radius : half;
+    double qx = fabs(x - (r.x + r.width / 2.0)) - (r.width / 2.0 - radius);
+    double qy = fabs(y - (r.y + r.height / 2.0)) - (r.height / 2.0 - radius);
+    double ox = qx > 0 ? qx : 0, oy = qy > 0 ? qy : 0, in = qx > qy ? qx : qy;
+    return sqrt(ox * ox + oy * oy) + (in < 0 ? in : 0) - radius;
+}
+
+static double reference_cdf(double z)
+{
+    return 0.5 * (1 + erf(z / sqrt(2.0)));
+}
+
+/* Every pixel is within a step of the shadow worked out from its
+   definition with the C library's erf, also where the renderer skips or
+   fills whole spans. */
+static void test_shadow_reference(void)
+{
+    static const hud_draw cases[] = {
+        {{5, 6, 20, 14}, 4, 0x00000080, HUD_DRAW_SHADOW, 0, 0, 0, 0, 2, 3},
+        {{5, 6, 20, 14}, 7, 0x102030FF, HUD_DRAW_SHADOW, 0, 0, 0, 3, -4, 1},
+        {{3, 3, 26, 26}, 6, 0x000000C0, HUD_DRAW_INNER_SHADOW, 0, 0, 0, 0, 2, 1.5f},
+        {{3, 3, 26, 26}, 0, 0x000000C0, HUD_DRAW_INNER_SHADOW, 0, 0, 0, -9, 12, 2},
+        {{12, 12, 6, 5}, 2.5f, 0x000000FF, HUD_DRAW_SHADOW, 0, 0, 0, 0, 1, 6},
+        {{1, 0, 30, 3}, 1, 0x000000FF, HUD_DRAW_INNER_SHADOW, 0, 0, 0, 1, 1, 0.75f},
+    };
+    for (size_t k = 0; k < sizeof cases / sizeof *cases; k++) {
+        const hud_draw *d = &cases[k];
+        start(32, 32, WHITE);
+        draw_list(d, 1, NULL);
+        hud_rect moved = {d->rect.x + d->shadow_x, d->rect.y + d->shadow_y, d->rect.width, d->rect.height};
+        double finite = (2 * reference_cdf(d->rect.width / d->sigma) - 1) *
+                        (2 * reference_cdf(d->rect.height / d->sigma) - 1);
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 32; x++) {
+                double strength = finite * reference_cdf(-reference_distance(moved, d->radius, x + 0.5, y + 0.5) /
+                                                         d->sigma);
+                double cover = 0.5 - reference_distance(d->rect, d->radius, x + 0.5, y + 0.5);
+                cover = cover < 0 ? 0 : cover > 1 ? 1 : cover;
+                double share = d->kind == HUD_DRAW_SHADOW ? strength * (1 - cover) : cover * (1 - strength);
+                uint32_t alpha = (uint32_t)((d->color & 0xFF) * share + 0.5);
+                for (int shift = 0; shift < 24; shift += 8) {
+                    int want = (int)over(d->color >> (shift + 8) & 0xFF, 0xFF, alpha);
+                    int got = (int)(at(x, y) >> shift & 0xFF);
+                    CHECK(want - got <= 1 && got - want <= 1);
+                }
+            }
+    }
+
+    /* Below half a pixel, the blur is half a pixel. */
+    hud_draw sharp = shadow(8, 8, 16, 16, 0, 0x000000FF, false, 2, 2, 0);
+    start(32, 32, WHITE);
+    draw_list(&sharp, 1, NULL);
+    save();
+    sharp.sigma = 0.5f;
+    start(32, 32, WHITE);
+    draw_list(&sharp, 1, NULL);
+    CHECK(same_as_saved());
+}
+
+static void test_shadow_edge_cases(void)
+{
+    /* Transparent, empty, far away, and huge blurs and offsets. */
+    hud_draw list[] = {
+        shadow(4, 4, 8, 8, 0, 0x00000000, false, 0, 0, 2),
+        shadow(4, 4, 0, 8, 0, 0x000000FF, false, 0, 0, 2),
+        shadow(4, 4, 8, -1, 0, 0x000000FF, true, 0, 0, 2),
+        shadow(1e12f, 4, 8, 8, 0, 0x000000FF, false, 0, 0, 2),
+        shadow(4, 4, 8, 8, 0, 0x000000FF, false, -1e12f, 1e12f, 2),
+        shadow(-1e12f, -1e12f, 2e12f, 2e12f, 1e12f, 0x000000FF, false, 0, 0, 1e9f),
+        shadow(4, 4, 8, 8, 0, 0x000000FF, true, 0, 0, 1e30f),
+        shadow(4, 4, 8, 8, 1e30f, 0x000000FF, true, 1e30f, -1e30f, 2),
+    };
+    start(16, 16, WHITE);
+    for (size_t i = 0; i < 4; i++)
+        draw_list(&list[i], 1, NULL);
+    CHECK(only_in(0, 0, 0, 0, 0, WHITE));
+    /* Moved far off, a raised shadow is gone; an inner one fills its outline. */
+    draw_list(&list[4], 1, NULL);
+    draw_list(&list[5], 1, NULL);
+    CHECK(only_in(0, 0, 0, 0, 0, WHITE));
+    draw_list(&list[7], 1, NULL);
+    CHECK(at(7, 7) == 0xFF000000 && at(5, 7) == 0xFF000000 && at(3, 7) == WHITE && at(12, 7) == WHITE);
+    CHECK(at(4, 4) != 0xFF000000); /* the radius is limited to a circle */
+    start(16, 16, WHITE);
+    draw_list(&list[6], 1, NULL);
+    CHECK(at(0, 0) == WHITE);
+}
+
 int main(void)
 {
     test_plain();
@@ -465,5 +647,9 @@ int main(void)
     test_glyph_clipping();
     test_clip_rectangle();
     test_clip_corners();
+    test_shadow();
+    test_inner_shadow();
+    test_shadow_reference();
+    test_shadow_edge_cases();
     return 0;
 }

@@ -25,7 +25,7 @@ static bool paint_nodes(app *a, const hud_placed *placed, size_t count, float sc
 uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height)
 {
     size_t count;
-    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, window, &count);
+    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, scale, window, &count);
     /* With the atlas full, the glyphs in the list may be from before the
        clear, so the whole list is painted again into an empty atlas. Then
        what fits is shown. */

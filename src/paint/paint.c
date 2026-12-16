@@ -49,10 +49,11 @@ static bool overlaps(hud_rect a, hud_rect b)
     return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
 
-/* Adds the item in the current clip, unless it is wholly outside it. */
-static void add(hud_paint *paint, hud_draw item)
+/* Adds the item in the current clip, unless what it can draw on, its extent,
+   is wholly outside it. */
+static void add_within(hud_paint *paint, hud_draw item, hud_rect extent)
 {
-    if (paint->clip && !overlaps(item.rect, paint->visible[paint->clip - 1]))
+    if (paint->clip && !overlaps(extent, paint->visible[paint->clip - 1]))
         return;
     item.clip = paint->clip;
     if (paint->count == paint->capacity) {
@@ -62,17 +63,29 @@ static void add(hud_paint *paint, hud_draw item)
     paint->items[paint->count++] = item;
 }
 
+static void add(hud_paint *paint, hud_draw item)
+{
+    add_within(paint, item, item.rect);
+}
+
 /* Every double at or beyond 2^52 is a whole number. */
 #define WHOLE 4503599627370496.0
 
 /* Converts an edge to device pixels, rounded to the nearest whole pixel with
-   halves rounding up. Done without floorf, which may need the maths library. */
+   halves rounding up. Done without floorf, which may need the maths library.
+
+   Layout adds up positions in floats, so an edge that is exactly on a half
+   pixel, as many are at 125% and 150%, may arrive a rounding error below
+   it, and two edges that should be a whole number of pixels apart would
+   round apart. So anything within EVEN of a half counts as one. */
+#define EVEN (1.0 / 256)
+
 static float snap(float edge, float scale)
 {
     double v = (double)edge * scale;
     if (!(v > -WHOLE && v < WHOLE))
         return (float)v;
-    v += 0.5;
+    v += 0.5 + EVEN;
     double whole = (double)(int64_t)v; /* towards zero, so one too high below zero */
     return (float)(whole > v ? whole - 1 : whole);
 }
@@ -97,7 +110,23 @@ void paint_box(hud_paint *paint, hud_rect rect, float radius, uint32_t color)
     hud_rect r = snap_rect(rect, paint->scale);
     if (!(r.width > 0 && r.height > 0) || (color & 0xFF) == 0)
         return;
-    add(paint, (hud_draw){r, limit_radius(r, radius, paint->scale), color, HUD_DRAW_BOX, 0, 0, 0});
+    add(paint, (hud_draw){r, limit_radius(r, radius, paint->scale), color, HUD_DRAW_BOX, 0, 0, 0, 0, 0, 0});
+}
+
+void paint_shadow(hud_paint *paint, hud_rect rect, float radius, float x, float y, float sigma, uint32_t color,
+                  bool inside)
+{
+    hud_rect r = snap_rect(rect, paint->scale);
+    if (!(r.width > 0 && r.height > 0) || (color & 0xFF) == 0)
+        return;
+    float scale = paint->scale, blur = sigma * scale;
+    hud_draw item = {r, limit_radius(r, radius, scale), color, inside ? HUD_DRAW_INNER_SHADOW : HUD_DRAW_SHADOW,
+                     0, 0, 0, x * scale, y * scale, blur >= 0.5f ? blur : 0.5f};
+    /* Three standard deviations out, the shadow is too faint to change a pixel. */
+    float reach = 3 * item.sigma;
+    hud_rect extent = {r.x + item.shadow_x - reach, r.y + item.shadow_y - reach, r.width + 2 * reach,
+                       r.height + 2 * reach};
+    add_within(paint, item, inside ? r : extent);
 }
 
 void paint_line(hud_paint *paint, hud_rect rect, uint32_t color)
@@ -109,7 +138,7 @@ void paint_line(hud_paint *paint, hud_rect rect, uint32_t color)
         r.width = 1;
     if (r.height < 1)
         r.height = 1;
-    add(paint, (hud_draw){r, 0, color, HUD_DRAW_BOX, 0, 0, 0});
+    add(paint, (hud_draw){r, 0, color, HUD_DRAW_BOX, 0, 0, 0, 0, 0, 0});
 }
 
 void paint_node(hud_paint *paint, const hud_placed *placed, size_t index)
@@ -185,7 +214,7 @@ bool paint_text(hud_paint *paint, text_engine *engine, hud_rect rect, hud_str st
             y1 = bottom;
         if (x1 > x0 && y1 > y0)
             add(paint, (hud_draw){{x0, y0, x1 - x0, y1 - y0}, 0, color, HUD_DRAW_GLYPH,
-                                  g->atlas_x + (int32_t)cut_left, g->atlas_y + (int32_t)cut_top, 0});
+                                  g->atlas_x + (int32_t)cut_left, g->atlas_y + (int32_t)cut_top, 0, 0, 0, 0});
     }
     return complete;
 }

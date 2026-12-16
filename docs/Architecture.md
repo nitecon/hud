@@ -351,7 +351,7 @@ The view is a tree of nodes that hud keeps between frames. Each node's type name
 | Kind | Types |
 |---|---|
 | Layouts: window structure | `dock` (sections around a centre, [§7.5](#75-surfaces-sections-and-depth)), `split` (two areas with a draggable gutter between them), `panel` (one surface), `popup` (floats above the window) |
-| Layouts: arrangement | `row`, `column`, `overlay` (stacked), `canvas` (anchored positions), `scroll`, `list` |
+| Layouts: arrangement | `row`, `column`, `overlay` (stacked), `canvas` (given positions, [§7.5](#75-surfaces-sections-and-depth)), `scroll`, `list` |
 | Widgets | `button`, `checkbox`, `slider`, `text_input`, `progress`, `menu`, `menu_item`, `window_buttons` |
 | Primitives | `box`, `text`, `heading`, `image`, `divider`, `gutter`, `spacer` |
 
@@ -453,7 +453,8 @@ A **surface** is a node with an outline of its own: `panel`, `dock`, `popup`, `b
 - **It sets the order too.** Among children of the same parent, a higher elevation is drawn later. Equal elevations keep the order the host gave them. Sunken surfaces count as 0, since they are part of what they sit in.
 - **It is relative to the parent.** A node can never rise above something outside its parent by having a large number. Popups are the one exception: they are in a layer above the whole window.
 - **Clicks follow the same order**, so the surface that looks topmost receives them. Shadows never receive clicks.
-- **One light.** All shadows come from one light above the window, so depths can be compared by eye. `shadow` replaces the standard shadow of one surface with a given offset, blur and color, or removes it.
+- **One light.** All shadows come from one light above the window, so depths can be compared by eye. A higher surface has a shadow that falls further and is softer.
+- **A shadow of its own:** `"shadow": {"x": 0, "y": 4, "blur": 12, "color": "#00000040"}` replaces the standard shadow of one surface, whatever its elevation. It falls inside a sunken surface and outside any other. `false` removes the shadow and `null` restores the standard one.
 
 **Clipping.** Panels, docks and popups cut their children at their own rounded outline. So a square header inside a rounded panel gets the panel's corners, and a shadow ends at the edge of the surface it falls on. What is cut off cannot be clicked. Rows, columns and buttons do not cut.
 
@@ -469,7 +470,9 @@ A **surface** is a node with an outline of its own: `panel`, `dock`, `popup`, `b
 | A file tree in a well | a `left` panel with a negative elevation |
 | A floating menu box at the side | a `right` panel with a `margin` and a positive elevation |
 
-`divider` is also a primitive, for use in rows and columns: a line one unit thick that runs across them.
+**Free placement.** The children of a `canvas` have an `x` and `y`, the distance from its top left corner, which default to 0 and may be negative. Each child has its own set or natural size, so children can overlap. A canvas is not a surface and cuts nothing.
+
+`divider` is also a primitive, for use in rows and columns: a line that runs across them. Every line is one unit thick, rounded to a whole number of device pixels and at least one, so that all lines in a window look the same.
 
 **Transparency** comes in three forms:
 

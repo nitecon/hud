@@ -363,6 +363,114 @@ static void test_sections(void)
     end();
 }
 
+static bool number_is(const char *id, hud_key key, double number)
+{
+    const hud_value *v = value(id, key);
+    return v && v->type == HUD_VALUE_NUMBER && v->as.number == number;
+}
+
+/* Elevation and shadows on surfaces, and positions on a canvas. */
+static void test_depth(void)
+{
+    char before[SNAPSHOT_SIZE], after[SNAPSHOT_SIZE];
+
+    begin_main();
+    OK("view.set",
+       "{'window':'main','root':{'type':'canvas','id':'c','padding':4,'children':["
+       "{'type':'panel','id':'p','x':-10.5,'y':1000000,'elevation':8,'shadow':{'x':1,'y':-2,'blur':6,'color':'#11223344'}},"
+       "{'type':'dock','id':'d','x':-1000000,'elevation':-24},"
+       "{'type':'button','id':'b','elevation':24,'shadow':false},"
+       "{'type':'box','id':'x','elevation':0.5,'shadow':null}]}}",
+       "{'revision':22}");
+    CHECK(number_is("p", HUD_KEY_X, -10.5) && number_is("p", HUD_KEY_Y, 1000000) && !value("b", HUD_KEY_X));
+    CHECK(number_is("p", HUD_KEY_ELEVATION, 8) && number_is("d", HUD_KEY_ELEVATION, -24));
+    CHECK(number_is("b", HUD_KEY_ELEVATION, 24) && number_is("x", HUD_KEY_ELEVATION, 0.5));
+    CHECK(number_is("p", HUD_KEY_SHADOW, 0x11223344) && number_is("p", HUD_KEY_SHADOW_X, 1) &&
+          number_is("p", HUD_KEY_SHADOW_Y, -2) && number_is("p", HUD_KEY_SHADOW_BLUR, 6));
+    /* false is a shadow without color, and nothing else. */
+    CHECK(number_is("b", HUD_KEY_SHADOW, 0) && !value("b", HUD_KEY_SHADOW_X) && !value("b", HUD_KEY_SHADOW_Y) &&
+          !value("b", HUD_KEY_SHADOW_BLUR));
+    CHECK(!value("x", HUD_KEY_SHADOW) && !value("d", HUD_KEY_SHADOW));
+
+    snapshot("main", before);
+    /* Elevation is a number from -24 to 24, on surfaces only. */
+    static const char *const bad_elevations[] = {"24.001", "-25", "'8'", "true", "[]", "{}"};
+    for (size_t i = 0; i < sizeof bad_elevations / sizeof *bad_elevations; i++) {
+        char params[256];
+        snprintf(params, sizeof params, "{'window':'main','ops':[{'op':'set','node':'p','props':{'elevation':%s}}]}",
+                 bad_elevations[i]);
+        FAIL("view.patch", params, "ops[0].props.elevation: must be a number from -24 to 24");
+    }
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'c','node':{'type':'text','elevation':1}}]}",
+         "ops[0].node.elevation: not a property of text");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'c','props':{'shadow':false}}]}",
+         "ops[0].props.shadow: not a property of canvas");
+    /* A shadow is an object with exactly x, y, blur and color, false or null. */
+    static const struct {
+        const char *shadow, *message;
+    } bad_shadows[] = {
+        {"true", "shadow: must be an object with x, y, blur and color, false or null"},
+        {"0", "shadow: must be an object with x, y, blur and color, false or null"},
+        {"'none'", "shadow: must be an object with x, y, blur and color, false or null"},
+        {"[]", "shadow: must be an object with x, y, blur and color, false or null"},
+        {"{}", "shadow.x: required"},
+        {"{'x':0,'y':0,'blur':0}", "shadow.color: required"},
+        {"{'x':0,'blur':0,'color':'#000000'}", "shadow.y: required"},
+        {"{'x':0,'y':0,'color':'#000000'}", "shadow.blur: required"},
+        {"{'x':0,'y':0,'blur':0,'color':'#000000','spread':1}", "shadow.spread: unknown member"},
+        {"{'x':1000001,'y':0,'blur':0,'color':'#000000'}", "shadow.x: must be a number from -1000000 to 1000000"},
+        {"{'x':0,'y':-1000001,'blur':0,'color':'#000000'}", "shadow.y: must be a number from -1000000 to 1000000"},
+        {"{'x':'0','y':0,'blur':0,'color':'#000000'}", "shadow.x: must be a number from -1000000 to 1000000"},
+        {"{'x':0,'y':0,'blur':-1,'color':'#000000'}", "shadow.blur: must be a number from 0 to 1000000"},
+        {"{'x':0,'y':0,'blur':null,'color':'#000000'}", "shadow.blur: must be a number from 0 to 1000000"},
+        {"{'x':0,'y':0,'blur':0,'color':'black'}", "shadow.color: must be a color, '#RRGGBB' or '#RRGGBBAA'"},
+        {"{'x':0,'y':0,'blur':0,'color':5}", "shadow.color: must be a color, '#RRGGBB' or '#RRGGBBAA'"},
+    };
+    for (size_t i = 0; i < sizeof bad_shadows / sizeof *bad_shadows; i++) {
+        char params[256], message[256];
+        snprintf(params, sizeof params, "{'window':'main','ops':[{'op':'set','node':'x','props':{'shadow':%s}}]}",
+                 bad_shadows[i].shadow);
+        snprintf(message, sizeof message, "ops[0].props.%s", bad_shadows[i].message);
+        FAIL("view.patch", params, message);
+    }
+    /* x and y need the parent to be a canvas, and are positions. */
+    FAIL("view.set", "{'window':'main','root':{'type':'canvas','x':1}}", "root.x: needs the parent to be a canvas");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'p','node':{'type':'box','y':0}}]}",
+         "ops[0].node.y: needs the parent to be a canvas");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'p','props':{'x':1000000.5}}]}",
+         "ops[0].props.x: must be a number from -1000000 to 1000000");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'p','props':{'y':'1'}}]}",
+         "ops[0].props.y: must be a number from -1000000 to 1000000");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'p','parent':'d'}]}",
+         "ops[0].parent: must be a canvas, as the node has x or y");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'d','parent':'p'}]}",
+         "ops[0].parent: must be a canvas, as the node has x or y");
+    /* A failure late in a patch undoes the changes before it. */
+    FAIL("view.patch",
+         "{'window':'main','ops':[{'op':'set','node':'x','props':{'elevation':3,'shadow':{'x':0,'y':1,'blur':2,'color':'#000000'}}},"
+         "{'op':'set','node':'p','props':{'shadow':false,'elevation':-1}},{'op':'set','node':'b','props':{'shadow':null}},"
+         "{'op':'set','node':'d','props':{'shadow':{'x':0,'y':0,'blur':0}}}]}",
+         "ops[3].props.shadow.color: required");
+    snapshot("main", after);
+    CHECK(strcmp(before, after) == 0);
+
+    /* Patches change and remove them. */
+    OK("view.patch",
+       "{'window':'main','ops':[{'op':'set','node':'p','props':{'elevation':null,'shadow':null,'x':null,'y':null}},"
+       "{'op':'set','node':'b','props':{'shadow':{'x':0,'y':4,'blur':8,'color':'#000000'},'elevation':-3}},"
+       "{'op':'set','node':'x','props':{'shadow':false}},{'op':'set','node':'d','props':{'x':5}}]}",
+       "{'revision':36}");
+    CHECK(!value("p", HUD_KEY_ELEVATION) && !value("p", HUD_KEY_SHADOW) && !value("p", HUD_KEY_SHADOW_X) &&
+          !value("p", HUD_KEY_SHADOW_BLUR) && !value("p", HUD_KEY_X) && !value("p", HUD_KEY_Y));
+    CHECK(number_is("b", HUD_KEY_SHADOW, 0x000000FF) && number_is("b", HUD_KEY_SHADOW_Y, 4) &&
+          number_is("b", HUD_KEY_SHADOW_BLUR, 8) && number_is("b", HUD_KEY_ELEVATION, -3));
+    CHECK(number_is("x", HUD_KEY_SHADOW, 0) && number_is("d", HUD_KEY_X, 5));
+    /* Without x and y, a node may leave the canvas. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'move','node':'p','parent':'d'}]}", "{'revision':37}");
+    CHECK(strcmp(children("d"), "p") == 0);
+    end();
+}
+
 static void test_state_rules(void)
 {
     begin();
@@ -1013,6 +1121,7 @@ int main(void)
     test_example();
     test_text();
     test_sections();
+    test_depth();
     test_state_rules();
     test_initialize_errors();
     test_window();

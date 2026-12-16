@@ -56,6 +56,19 @@ static bool is_dock(const hud_store *store, hud_handle node)
     return store_type(store, node) == layout_type(HUD_STR("dock"))->id;
 }
 
+static bool is_canvas(const hud_store *store, hud_handle node)
+{
+    return store_type(store, node) == layout_type(HUD_STR("canvas"))->id;
+}
+
+static bool is_position(hud_value v)
+{
+    return v.type == HUD_VALUE_NUMBER && v.as.number >= -(double)HUD_MAX_SIZE && v.as.number <= (double)HUD_MAX_SIZE;
+}
+
+#define POSITION "must be a number from -1000000 to 1000000"
+#define COLOR "must be a color, \"#RRGGBB\" or \"#RRGGBBAA\""
+
 /* The names of the hud_area values, in order. */
 static const hud_str area_names[] = {
     HUD_STR("center"), HUD_STR("top"), HUD_STR("bottom"), HUD_STR("left"), HUD_STR("right"),
@@ -82,6 +95,43 @@ static bool cannot_have_children(hud_session *s, const hud_type *type)
 
 /* Nodes */
 
+/* Sets a shadow from the host: an object with x, y, blur and color, false
+   for none, or null to remove what was set. The path names it. */
+static bool set_shadow(hud_session *s, hud_handle node, const protocol_json *json)
+{
+    static const char *const members[] = {"x", "y", "blur", "color", NULL};
+    static const hud_key keys[] = {HUD_KEY_SHADOW_X, HUD_KEY_SHADOW_Y, HUD_KEY_SHADOW_BLUR};
+    hud_value value = protocol_scalar(json), x = hud_none(), y = hud_none(), blur = hud_none(), color = hud_none();
+    uint32_t rgba;
+
+    if (protocol_kind_of(json) == PROTOCOL_SCALAR && (value.type == HUD_VALUE_NONE || value.type == HUD_VALUE_BOOL)) {
+        if (value.type == HUD_VALUE_BOOL && value.as.boolean)
+            return session_fail(s, "must be an object with x, y, blur and color, false or null");
+        /* false is a shadow with no color, so none shows. */
+        store_set(s->store, node, HUD_KEY_SHADOW, value.type == HUD_VALUE_BOOL ? hud_number(0) : hud_none());
+        for (size_t i = 0; i < sizeof keys / sizeof *keys; i++)
+            store_set(s->store, node, (uint16_t)keys[i], hud_none());
+        return true;
+    }
+    if (protocol_kind_of(json) != PROTOCOL_OBJECT)
+        return session_fail(s, "must be an object with x, y, blur and color, false or null");
+    if (!session_only_members(s, json, members) ||
+        !session_scalar_member(s, json, "x", true, is_position, POSITION, &x) ||
+        !session_scalar_member(s, json, "y", true, is_position, POSITION, &y) ||
+        !session_scalar_member(s, json, "blur", true, session_is_size, SESSION_SIZE, &blur) ||
+        !session_scalar_member(s, json, "color", true, session_is_string, COLOR, &color))
+        return false;
+    if (!parse_color(color.as.string, &rgba)) {
+        session_path_key(s, HUD_STR("color"));
+        return session_fail(s, COLOR);
+    }
+    store_set(s->store, node, HUD_KEY_SHADOW, hud_number(rgba));
+    store_set(s->store, node, HUD_KEY_SHADOW_X, x);
+    store_set(s->store, node, HUD_KEY_SHADOW_Y, y);
+    store_set(s->store, node, HUD_KEY_SHADOW_BLUR, blur);
+    return true;
+}
+
 /* Sets a property from the host. The path names it. */
 static bool set_property(hud_session *s, const hud_type *type, hud_handle node, hud_str name,
                          const protocol_json *json)
@@ -97,6 +147,10 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
     }
     if (property->key == HUD_KEY_AREA && !is_dock(s->store, store_parent(s->store, node)))
         return session_fail(s, "needs the parent to be a dock");
+    if ((property->key == HUD_KEY_X || property->key == HUD_KEY_Y) && !is_canvas(s->store, store_parent(s->store, node)))
+        return session_fail(s, "needs the parent to be a canvas");
+    if (property->kind == HUD_PROPERTY_SHADOW)
+        return set_shadow(s, node, json);
 
     /* null restores the default. */
     bool is_null = protocol_kind_of(json) == PROTOCOL_SCALAR && value.type == HUD_VALUE_NONE;
@@ -110,9 +164,18 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
             if (!session_is_size(value))
                 return session_fail(s, SESSION_SIZE);
             break;
+        case HUD_PROPERTY_POSITION:
+            if (!is_position(value))
+                return session_fail(s, POSITION);
+            break;
+        case HUD_PROPERTY_ELEVATION:
+            if (value.type != HUD_VALUE_NUMBER || !(value.as.number >= -(double)HUD_MAX_ELEVATION) ||
+                !(value.as.number <= (double)HUD_MAX_ELEVATION))
+                return session_fail(s, "must be a number from -24 to 24");
+            break;
         case HUD_PROPERTY_COLOR:
             if (value.type != HUD_VALUE_STRING || !parse_color(value.as.string, &color))
-                return session_fail(s, "must be a color, \"#RRGGBB\" or \"#RRGGBBAA\"");
+                return session_fail(s, COLOR);
             value = hud_number(color);
             break;
         case HUD_PROPERTY_STRING:
@@ -123,6 +186,8 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
             if (!parse_area(value, &value))
                 return session_fail(s, "must be \"top\", \"bottom\", \"left\", \"right\" or \"center\"");
             break;
+        case HUD_PROPERTY_SHADOW:
+            break; /* set above */
         }
     }
     store_set(s->store, node, (uint16_t)property->key, value);
@@ -310,6 +375,11 @@ bool session_apply_op(hud_session *s, const protocol_json *op, hud_handle window
         if (store_get(s->store, node, HUD_KEY_AREA) && !is_dock(s->store, parent)) {
             session_path_key(s, HUD_STR("parent"));
             return session_fail(s, "must be a dock, as the node has an area");
+        }
+        if ((store_get(s->store, node, HUD_KEY_X) || store_get(s->store, node, HUD_KEY_Y)) &&
+            !is_canvas(s->store, parent)) {
+            session_path_key(s, HUD_STR("parent"));
+            return session_fail(s, "must be a canvas, as the node has x or y");
         }
         store_move(s->store, node, parent, before);
         return true;

@@ -15,12 +15,16 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("box")));
     CHECK(type->id == 0x300);
     CHECK(type->has_children == false);
-    CHECK(type->property_count == 2);
+    CHECK(type->property_count == 4);
     CHECK(type->event_count == 0);
     CHECK(hud_str_equal(type->properties[0].name, HUD_STR("background")) && type->properties[0].key == HUD_KEY_BACKGROUND &&
           type->properties[0].kind == HUD_PROPERTY_COLOR);
     CHECK(hud_str_equal(type->properties[1].name, HUD_STR("radius")) && type->properties[1].key == HUD_KEY_RADIUS &&
           type->properties[1].kind == HUD_PROPERTY_SIZE);
+    CHECK(hud_str_equal(type->properties[2].name, HUD_STR("elevation")) && type->properties[2].key == HUD_KEY_ELEVATION &&
+          type->properties[2].kind == HUD_PROPERTY_ELEVATION);
+    CHECK(hud_str_equal(type->properties[3].name, HUD_STR("shadow")) && type->properties[3].key == HUD_KEY_SHADOW &&
+          type->properties[3].kind == HUD_PROPERTY_SHADOW);
 
     type = primitives_type(HUD_STR("text"));
     CHECK(type);
@@ -184,7 +188,7 @@ static void test_draw(void)
 static bool measures(hud_handle node, float width, float height)
 {
     float w = -1, h = -1;
-    primitives_measure(s, engine, node, &w, &h);
+    primitives_measure(s, engine, node, 1, &w, &h);
     return w == width && h == height;
 }
 
@@ -228,9 +232,12 @@ static void test_measure(void)
     m = text_measure(engine, HUD_STR("Save"), 12);
     CHECK(measures(heading, m.width, m.line_height));
 
-    /* A divider is one unit each way, which rows and columns stretch. */
+    /* A divider is a line thick each way, which rows and columns stretch. */
     hud_handle divider = store_create(s, window, HUD_NO_HANDLE, HUD_PRIMITIVE_TYPES + 3, HUD_STR(""));
     CHECK(measures(divider, 1, 1));
+    float w = -1, h = -1;
+    primitives_measure(s, engine, divider, 4.0f / 3, &w, &h);
+    CHECK(w == 4.0f / 3 && h == 4.0f / 3);
 }
 
 /* Checks that the list is the glyphs of the text drawn as paint_text draws it. */
@@ -383,6 +390,114 @@ static void test_draw_cutting_box(void)
     CHECK(clip_count == 1 && c->rect.y == 4 && c->rect.height == 80 && c->radius == 10);
 }
 
+/* Draws the node with primitives_draw_box at scale 2 and returns the list. */
+static const hud_draw *draw_box(hud_handle node, size_t *count)
+{
+    return draw(false, node, count);
+}
+
+static void test_draw_shadow(void)
+{
+    size_t count;
+    const hud_draw *d;
+    hud_handle window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("s"));
+    hud_handle box = store_create(s, window, HUD_NO_HANDLE, HUD_PRIMITIVE_TYPES + 0, HUD_STR(""));
+    store_set(s, box, HUD_KEY_BACKGROUND, hud_number(0x112233FF));
+    store_set(s, box, HUD_KEY_RADIUS, hud_number(5));
+
+    /* Flush: no shadow. */
+    store_set(s, box, HUD_KEY_ELEVATION, hud_number(0));
+    d = draw_box(box, &count);
+    CHECK(is_drawn(d, count, 10, 0x112233FF));
+
+    /* Raised: the shadow first, on the outline, falling straight down. */
+    store_set(s, box, HUD_KEY_ELEVATION, hud_number(8));
+    d = draw_box(box, &count);
+    CHECK(count == 2 && d[0].kind == HUD_DRAW_SHADOW && is_drawn(d, 1, 10, d[0].color));
+    CHECK(d[0].shadow_x == 0 && d[0].shadow_y > 0 && d[0].sigma > 0 && (d[0].color >> 8) == 0);
+    CHECK(d[1].kind == HUD_DRAW_BOX && is_drawn(d + 1, 1, 10, 0x112233FF));
+
+    /* Higher is further, softer and stronger, from barely there at 1 to a
+       strong lift at 24. */
+    hud_draw previous = {{0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    for (int e = 1; e <= 24; e++) {
+        store_set(s, box, HUD_KEY_ELEVATION, hud_number(e));
+        d = draw_box(box, &count);
+        CHECK(count == 2 && d[0].shadow_y > previous.shadow_y && d[0].sigma >= previous.sigma);
+        CHECK((d[0].color & 0xFF) >= (previous.color & 0xFF) && (d[0].color & 0xFF) < 0x80);
+        previous = d[0];
+    }
+
+    /* Sunken: an inner shadow over the background. A fraction is fine. */
+    store_set(s, box, HUD_KEY_ELEVATION, hud_number(-4.5));
+    d = draw_box(box, &count);
+    CHECK(count == 2 && d[0].kind == HUD_DRAW_BOX && d[1].kind == HUD_DRAW_INNER_SHADOW);
+    CHECK(is_drawn(d + 1, 1, 10, d[1].color) && d[1].shadow_x == 0 && d[1].shadow_y > 0);
+
+    /* Without a background, only the shadow. */
+    store_set(s, box, HUD_KEY_BACKGROUND, hud_none());
+    d = draw_box(box, &count);
+    CHECK(count == 1 && d[0].kind == HUD_DRAW_INNER_SHADOW);
+
+    /* The node's shadow replaces the standard one, in logical units with
+       blur twice the standard deviation, on the side the elevation says. */
+    store_set(s, box, HUD_KEY_SHADOW, hud_number(0xFF000080));
+    store_set(s, box, HUD_KEY_SHADOW_X, hud_number(-3));
+    store_set(s, box, HUD_KEY_SHADOW_Y, hud_number(1.5));
+    store_set(s, box, HUD_KEY_SHADOW_BLUR, hud_number(6));
+    d = draw_box(box, &count);
+    CHECK(count == 1 && d[0].kind == HUD_DRAW_INNER_SHADOW && d[0].color == 0xFF000080);
+    CHECK(d[0].shadow_x == -6 && d[0].shadow_y == 3 && d[0].sigma == 6);
+    store_set(s, box, HUD_KEY_ELEVATION, hud_number(2));
+    d = draw_box(box, &count);
+    CHECK(count == 1 && d[0].kind == HUD_DRAW_SHADOW && d[0].color == 0xFF000080 && d[0].sigma == 6);
+    /* Also for a flush surface. */
+    store_set(s, box, HUD_KEY_ELEVATION, hud_none());
+    d = draw_box(box, &count);
+    CHECK(count == 1 && d[0].kind == HUD_DRAW_SHADOW && d[0].color == 0xFF000080);
+    /* No color is no shadow, and its other values may be missing. */
+    store_set(s, box, HUD_KEY_SHADOW, hud_number(0));
+    store_set(s, box, HUD_KEY_SHADOW_X, hud_none());
+    store_set(s, box, HUD_KEY_SHADOW_Y, hud_none());
+    store_set(s, box, HUD_KEY_SHADOW_BLUR, hud_none());
+    store_set(s, box, HUD_KEY_ELEVATION, hud_number(24));
+    draw_box(box, &count);
+    CHECK(count == 0);
+
+    /* primitives_draw draws a box's shadow too. */
+    store_set(s, box, HUD_KEY_SHADOW, hud_none());
+    d = draw(true, box, &count);
+    CHECK(count == 1 && d[0].kind == HUD_DRAW_SHADOW);
+}
+
+/* A cutting box casts its shadow outside before it cuts, and inside after
+   its background, within its clip. */
+static void test_draw_cutting_shadow(void)
+{
+    size_t count, clip_count;
+    const hud_draw *d;
+    hud_handle window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("cs"));
+    hud_handle panel = store_create(s, window, HUD_NO_HANDLE, HUD_LAYOUT_TYPES + 2, HUD_STR(""));
+    hud_placed placed = {panel, {1, 2, 30, 40}, HUD_NO_CLIP};
+    store_set(s, panel, HUD_KEY_BACKGROUND, hud_number(0x445566FF));
+    store_set(s, panel, HUD_KEY_RADIUS, hud_number(5));
+    store_set(s, panel, HUD_KEY_ELEVATION, hud_number(3));
+    paint_begin(p, 2);
+    primitives_draw_cutting_box(s, p, placed);
+    d = paint_list(p, &count);
+    paint_clips(p, &clip_count);
+    CHECK(count == 2 && clip_count == 1);
+    CHECK(d[0].kind == HUD_DRAW_SHADOW && d[0].clip == 0 && d[0].radius == 10);
+    CHECK(d[1].kind == HUD_DRAW_BOX && d[1].clip == 1);
+
+    store_set(s, panel, HUD_KEY_ELEVATION, hud_number(-3));
+    paint_begin(p, 2);
+    primitives_draw_cutting_box(s, p, placed);
+    d = paint_list(p, &count);
+    CHECK(count == 2 && d[0].kind == HUD_DRAW_BOX && d[1].kind == HUD_DRAW_INNER_SHADOW && d[1].clip == 1);
+    CHECK(d[1].radius == 10);
+}
+
 int main(void)
 {
     test_types();
@@ -396,6 +511,8 @@ int main(void)
     test_draw_heading();
     test_draw_divider();
     test_draw_cutting_box();
+    test_draw_shadow();
+    test_draw_cutting_shadow();
     text_free(engine);
     paint_free(p);
     store_free(s);

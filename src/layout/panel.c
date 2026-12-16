@@ -4,6 +4,8 @@ static const hud_property properties[] = {
     {HUD_STR("padding"), HUD_KEY_PADDING, HUD_PROPERTY_SIZE},
     {HUD_STR("background"), HUD_KEY_BACKGROUND, HUD_PROPERTY_COLOR},
     {HUD_STR("radius"), HUD_KEY_RADIUS, HUD_PROPERTY_SIZE},
+    {HUD_STR("elevation"), HUD_KEY_ELEVATION, HUD_PROPERTY_ELEVATION},
+    {HUD_STR("shadow"), HUD_KEY_SHADOW, HUD_PROPERTY_SHADOW},
 };
 
 const hud_type layout_panel_type = {

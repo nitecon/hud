@@ -244,6 +244,184 @@ static void end_group(canvas *c)
     c->saved_count = g->saved;
 }
 
+/* Shadows.
+
+   A shadow's strength at a pixel comes from d, the signed distance from the
+   pixel's center to the moved outline, negative inside it: the share of a
+   gaussian of standard deviation sigma that lies beyond -d, cdf(-d / sigma).
+   Along a straight edge that is the edge blurred exactly. A shape less than
+   three standard deviations across lets light in from its far side too,
+   which the factor `finite` gives for each axis, as the blurred far edge at
+   the near one. A raised shadow is then scaled by how much of the pixel the
+   outline leaves uncovered, so it never shows through its own surface. An
+   inner shadow is 1 less that strength, scaled by how much of the pixel the
+   outline covers: so it is strongest where the moved outline does not reach.
+
+   cdf is exactly 0 or 1 beyond three standard deviations, so each row is
+   cut into spans: those the shadow cannot reach or the outline hides are
+   skipped, those where it is even are filled, and only the soft edge is
+   worked out pixel by pixel. The spans are chosen a pixel inside what they
+   are sure of, so the result is the same as working out every pixel. */
+
+/* A rounded rectangle about its center: half its width and height less the
+   radius, and the radius. */
+typedef struct {
+    double cx, cy, hx, hy, radius;
+} rounded;
+
+static rounded rounded_of(hud_rect rect, double radius, double dx, double dy)
+{
+    double half = (rect.width < rect.height ? rect.width : rect.height) / 2;
+    radius = radius > 0 ? radius < half ? radius : half : 0;
+    return (rounded){rect.x + dx + rect.width / 2.0, rect.y + dy + rect.height / 2.0, rect.width / 2.0 - radius,
+                     rect.height / 2.0 - radius, radius};
+}
+
+/* The signed distance from (x, y) to the rounded rectangle, negative inside. */
+static double distance(const rounded *r, double x, double y)
+{
+    double qx = (x < r->cx ? r->cx - x : x - r->cx) - r->hx;
+    double qy = (y < r->cy ? r->cy - y : y - r->cy) - r->hy;
+    if (qx > 0 && qy > 0)
+        return sqrt(qx * qx + qy * qy) - r->radius;
+    return (qx > qy ? qx : qy) - r->radius;
+}
+
+/* The x range, *x0 to *x1, at height y where the distance is at most m.
+   False if there is none. */
+static bool row_span(const rounded *r, double m, double y, double *x0, double *x1)
+{
+    double rho = r->radius + m, qy = (y < r->cy ? r->cy - y : y - r->cy) - r->hy;
+    if (!(qy <= rho))
+        return false;
+    double half = r->hx + (rho > 0 && qy > 0 ? sqrt(rho * rho - qy * qy) : rho);
+    if (half < 0)
+        return false;
+    *x0 = r->cx - half;
+    *x1 = r->cx + half;
+    return true;
+}
+
+/* The whole number nearest below v, limited to lo to hi. */
+static int whole_within(double v, int lo, int hi)
+{
+    if (!(v > lo))
+        return lo;
+    if (!(v < hi))
+        return hi;
+    return (int)floor(v);
+}
+
+/* A span of pixels, x0 to x1, exclusive. */
+typedef struct {
+    int x0, x1;
+} span;
+
+/* The pixels within lo to hi whose centers may be at most m from the
+   rounded rectangle on row y, or are surely so. */
+static span may_be_within(const rounded *r, double m, int y, int lo, int hi)
+{
+    double x0, x1;
+    if (!row_span(r, m, y + 0.5, &x0, &x1))
+        return (span){lo, lo};
+    return (span){whole_within(x0 - 1, lo, hi), whole_within(x1 + 2, lo, hi)};
+}
+
+static span surely_within(const rounded *r, double m, int y, int lo, int hi)
+{
+    double x0, x1;
+    if (!row_span(r, m, y + 0.5, &x0, &x1) || !(x1 - x0 > 3))
+        return (span){lo, lo};
+    return (span){whole_within(ceil(x0 + 0.5), lo, hi), whole_within(x1 - 0.5, lo, hi)};
+}
+
+static bool in(span s, int x)
+{
+    return x >= s.x0 && x < s.x1;
+}
+
+/* The share of a standard gaussian below z. erf is approximated by
+   Abramowitz and Stegun 7.1.27, within 0.0005 with only arithmetic, so it is
+   the same everywhere. It is scaled to reach exactly 0 and 1 at three
+   standard deviations. */
+static double cdf(double z)
+{
+    double x = (z < 0 ? -z : z) * 0.70710678118654752;
+    if (!(x < 2.1213203435596426))
+        return z < 0 ? 0 : 1;
+    double q = 1 + x * (0.278393 + x * (0.230389 + x * (0.000972 + x * 0.078108)));
+    q *= q;
+    q *= q;
+    double e = (1 - 1 / q) / 0.9968416542921555; /* the same at three standard deviations */
+    if (e > 1)
+        e = 1;
+    return z < 0 ? 0.5 - 0.5 * e : 0.5 + 0.5 * e;
+}
+
+static void fill_span(uint32_t *row, int from, int to, uint32_t rgb, uint32_t alpha, double share)
+{
+    uint32_t a = (uint32_t)(alpha * share + 0.5);
+    if (a)
+        fill(row, from, to, rgb, a);
+}
+
+static void shadow(uint32_t *pixels, int width, bounds b, const hud_draw *d)
+{
+    uint32_t alpha = d->color & 0xFF, rgb = d->color >> 8;
+    bool inner = d->kind == HUD_DRAW_INNER_SHADOW;
+    if (alpha == 0 || !(d->rect.width > 0 && d->rect.height > 0))
+        return;
+    double sigma = d->sigma >= 0.5f ? d->sigma : 0.5, reach = 3 * sigma;
+    hud_clip outline = {d->rect, d->radius, 0};
+    rounded o = rounded_of(d->rect, d->radius, 0, 0), s = rounded_of(d->rect, d->radius, d->shadow_x, d->shadow_y);
+    double finite = (2 * cdf(d->rect.width / sigma) - 1) * (2 * cdf(d->rect.height / sigma) - 1);
+
+    /* The rows it can reach. */
+    double top = inner ? d->rect.y : s.cy - s.hy - s.radius - reach - 1;
+    double bottom = inner ? d->rect.y + d->rect.height : s.cy + s.hy + s.radius + reach + 1;
+    int y0 = whole_within(top, b.y0, b.y1), y1 = whole_within(bottom + 1, b.y0, b.y1);
+
+    for (int y = y0; y < y1; y++) {
+        uint32_t *row = pixels + (size_t)y * (size_t)width;
+        span reached = may_be_within(&s, reach, y, b.x0, b.x1), even = surely_within(&s, -reach, y, b.x0, b.x1);
+        span touched = may_be_within(&o, 0.5, y, b.x0, b.x1), covered = surely_within(&o, -0.5, y, b.x0, b.x1);
+        /* Where any span starts or ends, in order. */
+        int cuts[10] = {b.x0, b.x1, reached.x0, reached.x1, even.x0, even.x1,
+                        touched.x0, touched.x1, covered.x0, covered.x1};
+        for (int i = 1; i < 10; i++)
+            for (int j = i; j > 0 && cuts[j] < cuts[j - 1]; j--) {
+                int t = cuts[j];
+                cuts[j] = cuts[j - 1];
+                cuts[j - 1] = t;
+            }
+        for (int i = 0; i + 1 < 10; i++) {
+            int from = cuts[i], to = cuts[i + 1];
+            if (from >= to)
+                continue;
+            bool r = in(reached, from), e = in(even, from), t = in(touched, from), c = in(covered, from);
+            if (inner ? !t : c || !r)
+                continue;
+            if (inner && c && e) {
+                fill_span(row, from, to, rgb, alpha, 1 - finite);
+                continue;
+            }
+            if (inner && c && !r) {
+                fill_span(row, from, to, rgb, alpha, 1);
+                continue;
+            }
+            if (!inner && e && !t) {
+                fill_span(row, from, to, rgb, alpha, finite);
+                continue;
+            }
+            for (int x = from; x < to; x++) {
+                double strength = finite * cdf(-distance(&s, x + 0.5, y + 0.5) / sigma);
+                double cover = clip_coverage(&outline, x, y);
+                fill_span(row, x, x + 1, rgb, alpha, inner ? cover * (1 - strength) : strength * (1 - cover));
+            }
+        }
+    }
+}
+
 static bool in_chain(const hud_clip *clips, uint32_t clip, uint32_t wanted)
 {
     for (; clip; clip = clips[clip - 1].parent)
@@ -290,6 +468,8 @@ void software_draw(uint32_t *pixels, int width, int height, const hud_draw *list
         bounds b = c.depth ? c.groups[c.depth - 1].within : image;
         if (list[i].kind == HUD_DRAW_GLYPH)
             glyph(pixels, width, b, &list[i], atlas, atlas_width);
+        else if (list[i].kind == HUD_DRAW_SHADOW || list[i].kind == HUD_DRAW_INNER_SHADOW)
+            shadow(pixels, width, b, &list[i]);
         else
             draw(pixels, width, b, &list[i]);
     }

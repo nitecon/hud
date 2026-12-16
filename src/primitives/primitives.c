@@ -56,11 +56,12 @@ static float text_size(const hud_store *store, hud_handle node)
     return 0;
 }
 
-void primitives_measure(const hud_store *store, text_engine *engine, hud_handle node, float *width, float *height)
+void primitives_measure(const hud_store *store, text_engine *engine, hud_handle node, float line, float *width,
+                        float *height)
 {
     *width = *height = 0;
     if (store_type(store, node) == primitives_divider_type.id) {
-        *width = *height = 1;
+        *width = *height = line;
         return;
     }
     float size = text_size(store, node);
@@ -90,22 +91,64 @@ bool primitives_draw(const hud_store *store, hud_paint *paint, text_engine *engi
                       (uint32_t)number(store, placed.node, HUD_KEY_COLOR, TEXT_COLOR));
 }
 
+/* A shadow in logical units. blur is twice the gaussian's standard deviation. */
+typedef struct {
+    float x, y, blur;
+    uint32_t color;
+} shadow;
+
+/* The standard shadow at an elevation, the one place it is decided. The
+   light is above the window, so a shadow falls straight down, further and
+   softer the higher a surface is. Sunken surfaces are a little stronger, as
+   an inner shadow has less room to show. */
+static shadow standard_shadow(float elevation)
+{
+    float e = elevation < 0 ? -elevation : elevation;
+    float strength = elevation < 0 ? 0.32f + 0.01f * e : 0.2f + 0.005f * e;
+    if (e == 0)
+        return (shadow){0, 0, 0, 0};
+    return (shadow){0, e / 2, e, (uint32_t)(strength * 255 + 0.5f)};
+}
+
+/* Draws the node's shadow if it falls on this side of its outline: inside
+   for a sunken surface, and outside otherwise. */
+static void draw_shadow(const hud_store *store, hud_paint *paint, hud_placed placed, float elevation, bool inside)
+{
+    if ((elevation < 0) != inside)
+        return;
+    const hud_value *color = store_get(store, placed.node, HUD_KEY_SHADOW);
+    bool custom = color && color->type == HUD_VALUE_NUMBER;
+    if (elevation == 0 && !custom)
+        return;
+    shadow s = standard_shadow(elevation);
+    if (custom)
+        s = (shadow){(float)number(store, placed.node, HUD_KEY_SHADOW_X, 0),
+                     (float)number(store, placed.node, HUD_KEY_SHADOW_Y, 0),
+                     (float)number(store, placed.node, HUD_KEY_SHADOW_BLUR, 0), (uint32_t)color->as.number};
+    paint_shadow(paint, placed.rect, (float)number(store, placed.node, HUD_KEY_RADIUS, 0), s.x, s.y, s.blur / 2,
+                 s.color, inside);
+}
+
 void primitives_draw_box(const hud_store *store, hud_paint *paint, hud_placed placed)
 {
     const hud_value *background = store_get(store, placed.node, HUD_KEY_BACKGROUND);
-
-    if (!background || background->type != HUD_VALUE_NUMBER)
-        return;
-    paint_box(paint, placed.rect, (float)number(store, placed.node, HUD_KEY_RADIUS, 0),
-              (uint32_t)background->as.number);
+    float elevation = (float)number(store, placed.node, HUD_KEY_ELEVATION, 0);
+    draw_shadow(store, paint, placed, elevation, false);
+    if (background && background->type == HUD_VALUE_NUMBER)
+        paint_box(paint, placed.rect, (float)number(store, placed.node, HUD_KEY_RADIUS, 0),
+                  (uint32_t)background->as.number);
+    draw_shadow(store, paint, placed, elevation, true);
 }
 
 void primitives_draw_cutting_box(const hud_store *store, hud_paint *paint, hud_placed placed)
 {
+    float elevation = (float)number(store, placed.node, HUD_KEY_ELEVATION, 0);
+    draw_shadow(store, paint, placed, elevation, false);
     paint_cut(paint, placed.rect, (float)number(store, placed.node, HUD_KEY_RADIUS, 0));
     const hud_value *background = store_get(store, placed.node, HUD_KEY_BACKGROUND);
     if (background && background->type == HUD_VALUE_NUMBER)
         paint_box(paint, placed.rect, 0, (uint32_t)background->as.number);
+    draw_shadow(store, paint, placed, elevation, true);
 }
 
 void primitives_draw_line(hud_paint *paint, hud_rect rect)

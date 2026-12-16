@@ -14,7 +14,7 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("button")));
     CHECK(type->id == 0x200);
     CHECK(type->has_children == true);
-    CHECK(type->property_count == 5);
+    CHECK(type->property_count == 7);
     CHECK(type->event_count == 1);
     CHECK(hud_str_equal(type->properties[0].name, HUD_STR("padding")) && type->properties[0].key == HUD_KEY_PADDING &&
           type->properties[0].kind == HUD_PROPERTY_SIZE);
@@ -24,8 +24,12 @@ static void test_types(void)
           type->properties[2].kind == HUD_PROPERTY_COLOR);
     CHECK(hud_str_equal(type->properties[3].name, HUD_STR("radius")) && type->properties[3].key == HUD_KEY_RADIUS &&
           type->properties[3].kind == HUD_PROPERTY_SIZE);
-    CHECK(hud_str_equal(type->properties[4].name, HUD_STR("disabled")) && type->properties[4].key == HUD_KEY_DISABLED &&
-          type->properties[4].kind == HUD_PROPERTY_BOOL);
+    CHECK(hud_str_equal(type->properties[4].name, HUD_STR("elevation")) && type->properties[4].key == HUD_KEY_ELEVATION &&
+          type->properties[4].kind == HUD_PROPERTY_ELEVATION);
+    CHECK(hud_str_equal(type->properties[5].name, HUD_STR("shadow")) && type->properties[5].key == HUD_KEY_SHADOW &&
+          type->properties[5].kind == HUD_PROPERTY_SHADOW);
+    CHECK(hud_str_equal(type->properties[6].name, HUD_STR("disabled")) && type->properties[6].key == HUD_KEY_DISABLED &&
+          type->properties[6].kind == HUD_PROPERTY_BOOL);
     CHECK(hud_str_equal(type->events[0].name, HUD_STR("click")) && type->events[0].key == HUD_KEY_ON_CLICK);
     CHECK(type->padding == 10 && type->gap == 10);
 
@@ -95,6 +99,12 @@ static void test_draw(void)
     store_set(s, button, HUD_KEY_RADIUS, hud_number(4));
     d = draw(button, &count);
     CHECK(is_drawn(d, count, 8, 0x336699FF));
+
+    /* A raised button casts its shadow beneath its background. */
+    store_set(s, button, HUD_KEY_ELEVATION, hud_number(4));
+    d = draw(button, &count);
+    CHECK(count == 2 && d[0].kind == HUD_DRAW_SHADOW && d[0].radius == 8 && is_drawn(d + 1, 1, 8, 0x336699FF));
+    store_set(s, button, HUD_KEY_ELEVATION, hud_none());
 
     /* Nodes of other modules, and invalid handles, draw nothing. */
     store_set(s, panel, HUD_KEY_BACKGROUND, hud_number(0x336699FF));

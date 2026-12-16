@@ -52,6 +52,17 @@ static void test_rounding(void)
     CHECK(snaps_to(2, (hud_rect){5, 7, 100, 50}, 10, 14, 210, 114));
 }
 
+/* An edge a rounding error below a half pixel counts as a half, so edges
+   meant to be whole pixels apart are, but a value clearly below a half is
+   not rounded up. */
+static void test_half_pixels(void)
+{
+    float third = 4.0f / 3; /* 31 + third is 48.4999981 pixels at 1.5 */
+    CHECK(snaps_to(1.5f, (hud_rect){0, 31, 2, third}, 0, 47, 3, 49));
+    CHECK(snaps_to(1, (hud_rect){0.497f, -0.503f, 1, 1}, 1, 0, 2, 1));
+    CHECK(snaps_to(1, (hud_rect){0.49f, -0.51f, 1, 1}, 0, -1, 1, 0));
+}
+
 /* Neighbours placed edge to edge, as layout places them, still touch in pixels. */
 static void test_neighbours_touch(void)
 {
@@ -216,6 +227,50 @@ static void test_line(void)
     CHECK(count == 0);
 }
 
+static void test_shadow(void)
+{
+    size_t count;
+    const hud_draw *d;
+
+    /* Snapped as a box, with the offset and blur in pixels, and a blur
+       below half a pixel as half a pixel. */
+    paint_begin(p, 1.5f);
+    paint_shadow(p, (hud_rect){1, 3, 20, 10}, 4, 0, 2, 3, 0x00000040, false);
+    paint_shadow(p, (hud_rect){1, 3, 20, 10}, 100, -1, 0.5f, 0, 0x11223344, true);
+    d = list(&count);
+    CHECK(count == 2);
+    CHECK(d[0].rect.x == 2 && d[0].rect.y == 5 && d[0].rect.width == 30 && d[0].rect.height == 15);
+    CHECK(d[0].kind == HUD_DRAW_SHADOW && d[0].radius == 6 && d[0].color == 0x00000040 && d[0].clip == 0);
+    CHECK(d[0].shadow_x == 0 && d[0].shadow_y == 3 && d[0].sigma == 4.5f);
+    CHECK(d[1].kind == HUD_DRAW_INNER_SHADOW && d[1].radius == 7.5f && d[1].color == 0x11223344);
+    CHECK(d[1].shadow_x == -1.5f && d[1].shadow_y == 0.75f && d[1].sigma == 0.5f);
+
+    /* Nothing for an empty outline or a transparent color. */
+    paint_begin(p, 1);
+    paint_shadow(p, (hud_rect){0, 0, 0, 10}, 0, 0, 2, 3, 0x000000FF, false);
+    paint_shadow(p, (hud_rect){0, 0, 10, 10}, 0, 0, 2, 3, 0x00000000, true);
+    list(&count);
+    CHECK(count == 0);
+
+    /* A shadow is kept while what it can reach, three standard deviations
+       past the moved outline, is in its clip's rectangle, and an inner one
+       while its outline is. */
+    hud_placed placed[] = {{{1, 1}, {0, 0, 0, 0}, HUD_NO_CLIP}, {{2, 1}, {0, 0, 0, 0}, 0}};
+    paint_begin(p, 1);
+    paint_node(p, placed, 0);
+    paint_cut(p, (hud_rect){0, 0, 100, 100}, 0);
+    paint_node(p, placed, 1);
+    paint_shadow(p, (hud_rect){110, 0, 10, 10}, 0, -2, 0, 3, 0x000001FF, false);  /* reaches 99 */
+    paint_shadow(p, (hud_rect){110, 0, 10, 10}, 0, 0, 0, 3, 0x000002FF, false);   /* reaches 101: dropped */
+    paint_shadow(p, (hud_rect){0, 110, 10, 10}, 0, 0, -2, 3, 0x000003FF, false);
+    paint_shadow(p, (hud_rect){0, -19, 10, 10}, 0, 0, 0, 3, 0x000004FF, false);   /* dropped */
+    paint_shadow(p, (hud_rect){95, 0, 10, 10}, 0, 20, 0, 3, 0x000005FF, true);
+    paint_shadow(p, (hud_rect){100, 0, 10, 10}, 0, -20, 0, 3, 0x000006FF, true); /* dropped */
+    d = list(&count);
+    CHECK(count == 3 && d[0].color == 0x000001FF && d[1].color == 0x000003FF && d[2].color == 0x000005FF);
+    CHECK(d[0].clip == 1 && d[1].clip == 1 && d[2].clip == 1);
+}
+
 static bool is_clip(const hud_clip *c, float x, float y, float width, float height, float radius, uint32_t parent)
 {
     return c->rect.x == x && c->rect.y == y && c->rect.width == width && c->rect.height == height &&
@@ -338,7 +393,7 @@ static bool is_cut(float scale, float x, float y, const char *string, float size
         if (!(x1 > x0 && y1 > y0))
             continue;
         hud_draw want = {{x0, y0, x1 - x0, y1 - y0}, 0, 0x11223380, HUD_DRAW_GLYPH,
-                         g[i].atlas_x + cut_x, g[i].atlas_y + cut_y, 0};
+                         g[i].atlas_x + cut_x, g[i].atlas_y + cut_y, 0, 0, 0, 0};
         if (n >= count || memcmp(&d[n++], &want, sizeof want) != 0)
             return false;
     }
@@ -476,6 +531,7 @@ int main(void)
     paint_free(NULL);
     p = paint_new();
     test_rounding();
+    test_half_pixels();
     test_neighbours_touch();
     test_radius();
     test_skipped();
@@ -483,6 +539,7 @@ int main(void)
     test_order_and_reuse();
     test_line();
     test_clips();
+    test_shadow();
 
     engine = text_new();
     test_text_place();

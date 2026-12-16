@@ -38,6 +38,14 @@ int main(void)
     property = hud_find_property(&bare, HUD_STR("area"));
     CHECK(property && property->key == HUD_KEY_AREA && property->kind == HUD_PROPERTY_AREA);
     CHECK(HUD_AREA_CENTER == 0); /* an unset area is the centre */
+    property = hud_find_property(&bare, HUD_STR("x"));
+    CHECK(property && property->key == HUD_KEY_X && property->kind == HUD_PROPERTY_POSITION);
+    property = hud_find_property(&bare, HUD_STR("y"));
+    CHECK(property && property->key == HUD_KEY_Y && property->kind == HUD_PROPERTY_POSITION);
+    CHECK(!hud_find_property(&bare, HUD_STR("elevation")) && !hud_find_property(&bare, HUD_STR("shadow")));
+    /* A shadow's keys follow its color's. */
+    CHECK(HUD_KEY_SHADOW_X == HUD_KEY_SHADOW + 1 && HUD_KEY_SHADOW_Y == HUD_KEY_SHADOW + 2 &&
+          HUD_KEY_SHADOW_BLUR == HUD_KEY_SHADOW + 3 && HUD_MAX_ELEVATION == 24);
     property = hud_find_property(&full, HUD_STR("padding"));
     CHECK(property && property->key == HUD_KEY_PADDING);
     CHECK(!hud_find_property(&bare, HUD_STR("padding")));
@@ -57,11 +65,14 @@ int main(void)
     CHECK(numbers[1] == 7);
     free(numbers);
 
-    /* Draw items are ten 32-bit fields with no padding, and one left at
+    /* Draw items are thirteen 32-bit fields with no padding, and one left at
        zero is a box in no clip. */
-    CHECK(sizeof(hud_draw) == 10 * sizeof(uint32_t));
-    hud_draw item = {{1, 2, 3, 4}, 0, 0, 0, 0, 0, 0};
-    CHECK(item.kind == HUD_DRAW_BOX && HUD_DRAW_GLYPH != HUD_DRAW_BOX && item.clip == 0);
+    CHECK(sizeof(hud_draw) == 13 * sizeof(uint32_t));
+    hud_draw item = {{1, 2, 3, 4}, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    CHECK(item.kind == HUD_DRAW_BOX && HUD_DRAW_GLYPH != HUD_DRAW_BOX && item.clip == 0 && item.sigma == 0);
+    CHECK(HUD_DRAW_SHADOW != HUD_DRAW_BOX && HUD_DRAW_SHADOW != HUD_DRAW_GLYPH &&
+          HUD_DRAW_INNER_SHADOW != HUD_DRAW_SHADOW && HUD_DRAW_INNER_SHADOW != HUD_DRAW_BOX &&
+          HUD_DRAW_INNER_SHADOW != HUD_DRAW_GLYPH);
 
     /* Spacing is defined once, and types without it default to none. */
     CHECK(HUD_DEFAULT_SPACING == 10 && bare.padding == 0 && bare.gap == 0);

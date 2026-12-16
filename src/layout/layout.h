@@ -15,12 +15,18 @@ struct text_engine;
 hud_layout *layout_new(void);
 void layout_free(hud_layout *layout); /* NULL is allowed */
 
-/* Places everything in the window, within its padding, parents before their
-   children and siblings in order. The result does not include the window
-   itself, and is valid until the next call. An invalid or empty window gives
-   a count of 0. Text is measured with the engine. */
+/* Places everything in the window, within its padding, which is by default 0
+   when the root is a dock and 10 otherwise, for drawing at the scale, in device pixels per logical unit, above zero. Lines are a whole
+   number of pixels thick at that scale, at least one.
+
+   The list is in the order the nodes are drawn and clicked in: each node is
+   followed by everything in it, and the children of a node by elevation,
+   lowest first, with elevations below 0 counting as 0 and equal ones in the
+   host's order. They are arranged in the host's order. The result does not
+   include the window itself, and is valid until the next call. An invalid or
+   empty window gives a count of 0. Text is measured with the engine. */
 const hud_placed *layout_arrange(hud_layout *layout, const struct hud_store *store, struct text_engine *engine,
-                                 hud_handle window, size_t *count);
+                                 float scale, hud_handle window, size_t *count);
 
 /* Finds a type of this module by name. NULL for a name the module does not own. */
 const hud_type *layout_type(hud_str name);

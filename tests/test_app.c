@@ -561,6 +561,35 @@ static void test_platform_label(void)
     CHECK(white && blue && between);
 }
 
+/* Two buttons on a canvas that overlap at x 60 to 110: "a" is listed first
+   but raised, so it is on top, until it is not. */
+#define DEPTH_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'canvas'," \
+                   "'children':[{'type':'button','id':'a','on':['click'],'width':100,'height':50,'elevation':4}," \
+                   "{'type':'button','id':'b','on':['click'],'x':50,'width':100,'height':50}]}}}\n"
+#define DEPTH_PATCH "{'jsonrpc':'2.0','id':4,'method':'view.patch','params':{'window':'main','ops':" \
+                    "[{'op':'set','node':'a','props':{'elevation':null}}]}}\n"
+
+static void test_platform_depth(void)
+{
+    static const step steps[] = {
+        INPUT(INIT OPEN DEPTH_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1.5f},
+        CLICK(80, 30),  /* a, on top */
+        CLICK(20, 30),  /* a */
+        CLICK(130, 30), /* b */
+        CLICK(80, 62),  /* in a's shadow, beneath it: nothing */
+        INPUT(DEPTH_PATCH),
+        CLICK(80, 30),  /* b, now listed later at the same elevation */
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(steps, INIT_REPLY OPEN_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':15}}\n"
+                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':20,'node':'a','type':'click'}}\n"
+                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':22,'node':'a','type':'click'}}\n"
+                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':26,'node':'b','type':'click'}}\n"
+                            "{'jsonrpc':'2.0','id':4,'result':{'revision':28}}\n"
+                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':31,'node':'b','type':'click'}}\n") == 0);
+}
+
 static void test_platform_windows(void)
 {
     static const step steps[] = {
@@ -626,6 +655,7 @@ int main(void)
     test_platform_window();
     test_platform_click();
     test_platform_label();
+    test_platform_depth();
     test_platform_windows();
     test_platform_failures();
     for (int i = 0; i < fake_window_count; i++)

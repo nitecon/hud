@@ -1,5 +1,6 @@
 #include "layout.h"
 #include "paint.h"
+#include "primitives.h"
 #include "store.h"
 #include "test.h"
 #include "text.h"
@@ -41,7 +42,7 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("panel")));
     CHECK(type->id == 0x102);
     CHECK(type->has_children == true);
-    CHECK(type->property_count == 3);
+    CHECK(type->property_count == 5);
     CHECK(type->event_count == 0);
     CHECK(hud_str_equal(type->properties[0].name, HUD_STR("padding")) && type->properties[0].key == HUD_KEY_PADDING &&
           type->properties[0].kind == HUD_PROPERTY_SIZE);
@@ -49,6 +50,10 @@ static void test_types(void)
           type->properties[1].kind == HUD_PROPERTY_COLOR);
     CHECK(hud_str_equal(type->properties[2].name, HUD_STR("radius")) && type->properties[2].key == HUD_KEY_RADIUS &&
           type->properties[2].kind == HUD_PROPERTY_SIZE);
+    CHECK(hud_str_equal(type->properties[3].name, HUD_STR("elevation")) && type->properties[3].key == HUD_KEY_ELEVATION &&
+          type->properties[3].kind == HUD_PROPERTY_ELEVATION);
+    CHECK(hud_str_equal(type->properties[4].name, HUD_STR("shadow")) && type->properties[4].key == HUD_KEY_SHADOW &&
+          type->properties[4].kind == HUD_PROPERTY_SHADOW);
     CHECK(type->padding == 10 && type->gap == 0);
 
     type = layout_type(HUD_STR("dock"));
@@ -56,7 +61,7 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("dock")));
     CHECK(type->id == 0x103);
     CHECK(type->has_children == true);
-    CHECK(type->property_count == 4);
+    CHECK(type->property_count == 6);
     CHECK(type->event_count == 0);
     CHECK(hud_str_equal(type->properties[0].name, HUD_STR("padding")) && type->properties[0].key == HUD_KEY_PADDING &&
           type->properties[0].kind == HUD_PROPERTY_SIZE);
@@ -66,10 +71,26 @@ static void test_types(void)
           type->properties[2].kind == HUD_PROPERTY_COLOR);
     CHECK(hud_str_equal(type->properties[3].name, HUD_STR("radius")) && type->properties[3].key == HUD_KEY_RADIUS &&
           type->properties[3].kind == HUD_PROPERTY_SIZE);
+    CHECK(hud_str_equal(type->properties[4].name, HUD_STR("elevation")) && type->properties[4].key == HUD_KEY_ELEVATION &&
+          type->properties[4].kind == HUD_PROPERTY_ELEVATION);
+    CHECK(hud_str_equal(type->properties[5].name, HUD_STR("shadow")) && type->properties[5].key == HUD_KEY_SHADOW &&
+          type->properties[5].kind == HUD_PROPERTY_SHADOW);
+    CHECK(type->padding == 0 && type->gap == 0);
+
+    /* A canvas has only padding of its own. Its children have x and y. */
+    type = layout_type(HUD_STR("canvas"));
+    CHECK(type);
+    CHECK(hud_str_equal(type->name, HUD_STR("canvas")));
+    CHECK(type->id == 0x104);
+    CHECK(type->has_children == true);
+    CHECK(type->property_count == 1);
+    CHECK(type->event_count == 0);
+    CHECK(hud_str_equal(type->properties[0].name, HUD_STR("padding")) && type->properties[0].key == HUD_KEY_PADDING &&
+          type->properties[0].kind == HUD_PROPERTY_SIZE);
     CHECK(type->padding == 0 && type->gap == 0);
 
     /* IDs are in this module's range and unique. */
-    static const char *const names[] = {"row", "column", "panel", "dock"};
+    static const char *const names[] = {"row", "column", "panel", "dock", "canvas"};
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
         hud_str name = {names[i], strlen(names[i])};
         type = layout_type(name);
@@ -91,18 +112,19 @@ static void test_types(void)
     CHECK(layout_type_by_id(layout_type(HUD_STR("column"))->id) == layout_type(HUD_STR("column")));
     CHECK(layout_type_by_id(layout_type(HUD_STR("panel"))->id) == layout_type(HUD_STR("panel")));
     CHECK(layout_type_by_id(layout_type(HUD_STR("dock"))->id) == layout_type(HUD_STR("dock")));
+    CHECK(layout_type_by_id(layout_type(HUD_STR("canvas"))->id) == layout_type(HUD_STR("canvas")));
     CHECK(!layout_type_by_id(0));
     CHECK(!layout_type_by_id(1));
     CHECK(!layout_type_by_id(0x200));
     CHECK(!layout_type_by_id(0x300));
-    CHECK(!layout_type_by_id(0x104));
+    CHECK(!layout_type_by_id(0x105));
 }
 
 /* Measuring and arranging */
 
 #define NONE HUD_NO_HANDLE
 
-enum { ROW = HUD_LAYOUT_TYPES, COLUMN, PANEL, DOCK };
+enum { ROW = HUD_LAYOUT_TYPES, COLUMN, PANEL, DOCK, CANVAS };
 enum { BUTTON = HUD_WIDGET_TYPES, BOX = HUD_PRIMITIVE_TYPES, TEXT, HEADING, DIVIDER };
 
 static hud_store *s;
@@ -147,9 +169,15 @@ static void set(hud_handle node, uint16_t key, double value)
     store_set(s, node, key, hud_number(value));
 }
 
+/* Arranges for drawing at the scale. */
+static void arrange_at(hud_handle window, float scale)
+{
+    placed = layout_arrange(l, s, engine, scale, window, &count);
+}
+
 static void arrange(hud_handle window)
 {
-    placed = layout_arrange(l, s, engine, window, &count);
+    arrange_at(window, 1);
 }
 
 static bool is_at(size_t i, hud_handle node, float x, float y, float width, float height)
@@ -251,6 +279,21 @@ static void test_window_padding(void)
     store_set(s, w, HUD_KEY_PADDING, hud_none());
     arrange(w);
     CHECK(is_at(0, root, 10, 10, 180, 80));
+
+    /* Sections reach the window's edges, unless it has a padding. */
+    hud_handle w2 = window_new("w2", 200, 100);
+    hud_handle dock = add(w2, layout_type(HUD_STR("dock"))->id);
+    arrange(w2);
+    CHECK(is_at(0, dock, 0, 0, 200, 100));
+    set(w2, HUD_KEY_PADDING, 10);
+    arrange(w2);
+    CHECK(is_at(0, dock, 10, 10, 180, 80));
+    /* A dock further in changes nothing. */
+    hud_handle w3 = window_new("w3", 200, 100);
+    hud_handle panel = add(w3, PANEL);
+    add(panel, layout_type(HUD_STR("dock"))->id);
+    arrange(w3);
+    CHECK(is_at(0, panel, 10, 10, 180, 80));
     end();
 }
 
@@ -868,6 +911,271 @@ static void test_clips(void)
     end();
 }
 
+/* A canvas places its children where they say, at their own size. */
+static void test_canvas(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 200);
+    hud_handle column = add(w, COLUMN);
+    hud_handle canvas = add(column, CANVAS);
+    hud_handle a = add_sized(canvas, BOX, 50, 40);
+    set(a, HUD_KEY_X, 10);
+    set(a, HUD_KEY_Y, 20);
+    hud_handle b = add_sized(canvas, BOX, 30, 30); /* at 0, 0 */
+    hud_handle c = add(canvas, PANEL);             /* its natural size: padding round a box */
+    set(c, HUD_KEY_X, -5);
+    set(c, HUD_KEY_Y, 100);
+    hud_handle in_c = add_sized(c, BOX, 6, 4);
+    hud_handle d = add_sized(canvas, BOX, 20, 10);
+    set(d, HUD_KEY_X, 200);
+    set(d, HUD_KEY_MARGIN, 3);
+    hud_handle after = add_sized(column, BOX, 10, 10);
+    set(after, HUD_KEY_X, 50); /* means nothing outside a canvas */
+    arrange(w);
+    /* Its natural height reaches the lowest child, 100 + 24. */
+    CHECK(is_at(1, canvas, 0, 0, 300, 124));
+    CHECK(is_at(2, a, 10, 20, 50, 40));
+    CHECK(is_at(3, b, 0, 0, 30, 30));
+    CHECK(is_at(4, c, -5, 100, 26, 24));
+    CHECK(is_at(5, in_c, 5, 110, 6, 4));
+    CHECK(is_at(6, d, 203, 3, 20, 10));
+    CHECK(is_at(7, after, 0, 134, 10, 10));
+    /* It does not cut, and grow does nothing in it. */
+    CHECK(placed[2].clip == HUD_NO_CLIP && placed[5].clip == 4);
+    set(a, HUD_KEY_GROW, 1);
+    arrange(w);
+    CHECK(is_at(2, a, 10, 20, 50, 40));
+
+    /* Padding moves its children in. */
+    set(canvas, HUD_KEY_PADDING, 4);
+    arrange(w);
+    CHECK(is_at(1, canvas, 0, 0, 300, 132));
+    CHECK(is_at(2, a, 14, 24, 50, 40));
+    CHECK(is_at(4, c, -1, 104, 26, 24));
+
+    /* Its natural width reaches the rightmost child, and what is left of
+       its top left adds nothing. */
+    hud_handle w2 = window_bare("w2", 300, 200);
+    hud_handle row = add(w2, ROW);
+    hud_handle canvas2 = add(row, CANVAS);
+    hud_handle left = add_sized(canvas2, BOX, 20, 5);
+    set(left, HUD_KEY_X, -30);
+    set(left, HUD_KEY_Y, -1000000);
+    hud_handle right = add_sized(canvas2, BOX, 25, 5);
+    set(right, HUD_KEY_X, 15);
+    arrange(w2);
+    CHECK(is_at(1, canvas2, 0, 0, 40, 200));
+    CHECK(is_at(2, left, -30, -1000000, 20, 5));
+    set(right, HUD_KEY_X, -100);
+    arrange(w2);
+    CHECK(is_at(1, canvas2, 0, 0, 0, 200));
+    end();
+}
+
+static bool in_order(const hud_handle *order, size_t n)
+{
+    if (count != n)
+        return false;
+    for (size_t i = 0; i < n; i++)
+        if (!hud_handle_equal(placed[i].node, order[i]))
+            return false;
+    return true;
+}
+
+/* Where the node is in the list, or count. */
+static size_t index_of(hud_handle node)
+{
+    size_t i = 0;
+    while (i < count && !hud_handle_equal(placed[i].node, node))
+        i++;
+    return i;
+}
+
+/* Children are listed by elevation, those below 0 as 0 and equal ones in
+   order, each with what is in it straight after it, and are still arranged
+   in order. */
+static void test_elevation_order(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 300);
+    hud_handle row = add(w, ROW);
+    hud_handle a = add_sized(row, PANEL, 20, 20);
+    hud_handle a1 = add(a, BOX);
+    hud_handle a2 = add(a, BOX);
+    hud_handle b = add_sized(row, BOX, 20, 20);
+    hud_handle c = add_sized(row, BOX, 20, 20);
+    hud_handle d = add_sized(row, BOX, 20, 20);
+    hud_handle e = add_sized(row, BOX, 20, 20);
+    hud_handle f = add_sized(row, PANEL, 20, 20);
+    hud_handle f1 = add(f, BOX);
+    set(a, HUD_KEY_ELEVATION, 8);
+    set(a2, HUD_KEY_ELEVATION, 24); /* above a1, but within a */
+    set(b, HUD_KEY_ELEVATION, 2);
+    set(d, HUD_KEY_ELEVATION, -4);
+    set(e, HUD_KEY_ELEVATION, 2);
+    set(f1, HUD_KEY_ELEVATION, 24); /* cannot rise above anything outside f */
+    arrange(w);
+    hud_handle order[] = {row, c, d, f, f1, b, e, a, a1, a2};
+    CHECK(in_order(order, 10));
+    /* Arranged in the host's order, 30 apart along the row. */
+    hud_handle by_place[] = {a, b, c, d, e, f};
+    for (size_t i = 0; i < 6; i++)
+        CHECK(placed[index_of(by_place[i])].rect.x == 30.0f * (float)i);
+    /* Clips name the new places. */
+    CHECK(placed[index_of(f1)].clip == index_of(f) && placed[index_of(a1)].clip == index_of(a));
+    CHECK(placed[index_of(a2)].clip == index_of(a) && placed[index_of(a)].clip == HUD_NO_CLIP);
+
+    /* Patches: a is no longer raised, a fraction above 2 counts, and b and
+       e are removed. */
+    store_set(s, a, HUD_KEY_ELEVATION, hud_none());
+    set(c, HUD_KEY_ELEVATION, 2.5);
+    arrange(w);
+    hud_handle patched[] = {row, a, a1, a2, d, f, f1, b, e, c};
+    CHECK(in_order(patched, 10));
+    store_delete(s, b);
+    store_delete(s, e);
+    store_delete(s, c);
+    arrange(w);
+    hud_handle removed[] = {row, a, a1, a2, d, f, f1};
+    CHECK(in_order(removed, 7));
+    CHECK(placed[index_of(f1)].clip == 5 && placed[index_of(a2)].clip == 1);
+
+    /* Without anything raised, nothing moves, and the same memory is used. */
+    store_set(s, a2, HUD_KEY_ELEVATION, hud_none());
+    store_set(s, f1, HUD_KEY_ELEVATION, hud_none());
+    arrange(w);
+    const hud_placed *first = placed;
+    CHECK(in_order(removed, 7));
+    arrange(w);
+    CHECK(placed == first && in_order(removed, 7));
+
+    /* The window's own children too. */
+    hud_handle w2 = window_bare("w2", 100, 100);
+    hud_handle low = add(w2, PANEL);
+    hud_handle high = add(w2, PANEL);
+    hud_handle inside = add(high, BOX);
+    set(low, HUD_KEY_ELEVATION, 1);
+    arrange(w2);
+    hud_handle roots[] = {high, inside, low};
+    CHECK(in_order(roots, 3) && placed[1].clip == 0);
+    end();
+}
+
+/* Many nodes, deep and wide, with raised ones among them. */
+static void test_elevation_many(void)
+{
+    enum { DEPTH = 100000, WIDE = 5000 };
+    begin();
+    hud_handle w = window_bare("deep", 480, 320);
+    hud_handle node = w;
+    for (int i = 0; i < DEPTH; i++)
+        node = add(node, PANEL);
+    hud_handle low = add(store_parent(s, node), BOX);
+    set(node, HUD_KEY_ELEVATION, 3); /* above low, its sibling */
+    arrange(w);
+    CHECK(count == DEPTH + 1 && hud_handle_equal(placed[DEPTH - 1].node, low));
+    CHECK(hud_handle_equal(placed[DEPTH].node, node) && placed[DEPTH].clip == DEPTH - 2);
+
+    /* Siblings with many elevations, in reverse: each rises above those
+       before it, and ties keep their order. */
+    hud_handle w2 = window_bare("wide", 480, 320);
+    hud_handle canvas = add(w2, CANVAS);
+    for (int i = 0; i < WIDE; i++)
+        set(add(canvas, BOX), HUD_KEY_ELEVATION, 24 - i % 49);
+    arrange(w2);
+    CHECK(count == WIDE + 1);
+    float last = -1;
+    for (size_t i = 1; i < count; i++) {
+        float e = (float)store_get(s, placed[i].node, HUD_KEY_ELEVATION)->as.number;
+        e = e > 0 ? e : 0;
+        CHECK(e >= last);
+        if (e == last)
+            CHECK(placed[i - 1].node.index < placed[i].node.index);
+        last = e;
+    }
+    end();
+}
+
+/* A raised or sunken section of a dock has no divider line. */
+static void test_dock_elevation(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 200);
+    hud_handle dock = add(w, DOCK);
+    hud_handle header = add_area(dock, BOX, HUD_AREA_TOP, -1, 20);
+    hud_handle tree = add_area(dock, BOX, HUD_AREA_LEFT, 30, -1);
+    hud_handle one = add_area(dock, BOX, HUD_AREA_CENTER, -1, -1);
+    hud_handle two = add_area(dock, BOX, HUD_AREA_CENTER, -1, -1);
+    hud_handle three = add_area(dock, BOX, HUD_AREA_CENTER, -1, -1);
+    set(header, HUD_KEY_ELEVATION, 4);
+    set(tree, HUD_KEY_ELEVATION, -4);
+    set(two, HUD_KEY_ELEVATION, 1);
+    arrange(w);
+    /* No line below the header, right of the tree, or either side of two. */
+    CHECK(is_at(index_of(header), header, 0, 0, 300, 20));
+    CHECK(is_at(index_of(tree), tree, 0, 20, 30, 180));
+    CHECK(is_at(index_of(one), one, 30, 20, 90, 180));
+    CHECK(is_at(index_of(two), two, 120, 20, 90, 180));
+    CHECK(is_at(index_of(three), three, 210, 20, 90, 180));
+    /* Flush again, they have their lines. */
+    store_set(s, header, HUD_KEY_ELEVATION, hud_number(0));
+    store_set(s, tree, HUD_KEY_ELEVATION, hud_none());
+    store_set(s, two, HUD_KEY_ELEVATION, hud_none());
+    arrange(w);
+    CHECK(is_at(2, tree, 0, 21, 30, 179));
+    CHECK(is_near(5, three, 31 + 2 * 269 / 3.0f + 1, 21, 269 / 3.0f - 1, 179));
+    end();
+}
+
+/* Lines are a whole number of pixels thick, at least one, so at any scale
+   every line is as thick, and none covers a section. */
+static void test_line_thickness(void)
+{
+    begin();
+    hud_handle w = window_new("w", 800, 800);
+    set(w, HUD_KEY_PADDING, 7);
+    hud_handle dock = add(w, DOCK);
+    for (int i = 0; i < 60; i++) {
+        hud_handle section = add_area(dock, BOX, (hud_area)(1 + i % 4), -1, -1);
+        set(section, i % 4 < 2 ? HUD_KEY_HEIGHT : HUD_KEY_WIDTH, 1 + (i * 7) % 5 + (i % 3) * 0.5);
+        set(section, HUD_KEY_BACKGROUND, 0x123456FF);
+    }
+    hud_handle column = add_area(dock, COLUMN, HUD_AREA_CENTER, -1, -1);
+    add(column, BOX);
+    hud_handle divider = add(column, DIVIDER);
+    static const float scales[] = {0.5f, 1, 1.25f, 1.5f, 1.75f, 2, 2.5f, 3};
+    hud_paint *paint = paint_new();
+    for (size_t k = 0; k < sizeof scales / sizeof *scales; k++) {
+        float scale = scales[k], pixels = scale < 1 ? 1 : (float)(int)(scale + 0.5f);
+        size_t n, lines = 0;
+        arrange_at(w, scale);
+        CHECK(near(placed[index_of(divider)].rect.height, pixels / scale));
+        paint_begin(paint, scale);
+        for (size_t i = 0; i < count; i++) {
+            paint_node(paint, placed, i);
+            layout_draw(l, s, paint, i);
+            CHECK(primitives_draw(s, paint, engine, placed[i]));
+            if (store_type(s, placed[i].node) == BOX)
+                paint_box(paint, placed[i].rect, 0, 0x123456FF);
+        }
+        const hud_draw *d = paint_list(paint, &n);
+        for (size_t i = 0; i < n; i++) {
+            if (d[i].color == 0x123456FF)
+                continue;
+            lines++;
+            CHECK((d[i].rect.width < d[i].rect.height ? d[i].rect.width : d[i].rect.height) == pixels);
+            for (size_t j = 0; j < n; j++) {
+                hud_rect a = d[i].rect, b = d[j].rect;
+                CHECK(d[j].color != 0x123456FF || !(a.x < b.x + b.width && b.x < a.x + a.width &&
+                                                    a.y < b.y + b.height && b.y < a.y + a.height));
+            }
+        }
+        CHECK(lines == 61);
+    }
+    paint_free(paint);
+    end();
+}
+
 /* Drawing */
 
 static hud_paint *p;
@@ -887,7 +1195,7 @@ static bool is_clip(const hud_clip *c, float x, float y, float width, float heig
 /* Arranges the window and paints every node with layout_draw at scale 2. */
 static const hud_draw *draw_window(hud_handle window, size_t *n)
 {
-    arrange(window);
+    arrange_at(window, 2);
     paint_begin(p, 2);
     for (size_t i = 0; i < count; i++) {
         paint_node(p, placed, i);
@@ -1020,6 +1328,27 @@ static void test_draw_dock(void)
     end();
 }
 
+/* A raised panel's shadow is drawn before it cuts, so only what it is in
+   cuts the shadow. A sunken one's is within its own clip, over its
+   background. */
+static void test_draw_shadow(void)
+{
+    size_t n;
+    begin();
+    hud_handle w = window_bare("w", 100, 100);
+    hud_handle outer = add(w, PANEL);
+    hud_handle panel = add_sized(outer, PANEL, 30, 40);
+    set(panel, HUD_KEY_BACKGROUND, 0x445566FF);
+    set(panel, HUD_KEY_ELEVATION, 8);
+    const hud_draw *d = draw_window(w, &n);
+    CHECK(n == 2 && d[0].kind == HUD_DRAW_SHADOW && d[0].clip == 1 && is_drawn(&d[0], 20, 20, 60, 80, 0, d[0].color));
+    CHECK(d[1].kind == HUD_DRAW_BOX && d[1].clip == 2);
+    set(panel, HUD_KEY_ELEVATION, -8);
+    d = draw_window(w, &n);
+    CHECK(n == 2 && d[0].kind == HUD_DRAW_BOX && d[1].kind == HUD_DRAW_INNER_SHADOW && d[1].clip == 2);
+    end();
+}
+
 int main(void)
 {
     test_types();
@@ -1045,11 +1374,17 @@ int main(void)
     test_dock_natural();
     test_area_elsewhere();
     test_clips();
+    test_canvas();
+    test_elevation_order();
+    test_elevation_many();
+    test_dock_elevation();
 
     p = paint_new();
     test_draw();
     test_draw_window();
     test_draw_dock();
+    test_line_thickness();
+    test_draw_shadow();
     paint_free(p);
     text_free(engine);
     layout_free(l);

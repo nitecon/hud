@@ -1,6 +1,6 @@
-/* paint: turns boxes and text into a draw list, a flat array of rounded
-   rectangles and glyphs in device pixels, back to front, and the list of
-   clips they are cut to. */
+/* paint: turns boxes, shadows and text into a draw list, a flat array of
+   rounded rectangles, shadows and glyphs in device pixels, back to front,
+   and the list of clips they are cut to. */
 #ifndef HUD_PAINT_H
 #define HUD_PAINT_H
 
@@ -33,6 +33,15 @@ void paint_cut(hud_paint *paint, hud_rect rect, float radius);
    rectangle or a fully transparent color. Every item is left out if it is
    wholly outside the rectangle of its clip. */
 void paint_box(hud_paint *paint, hud_rect rect, float radius, uint32_t color);
+
+/* Adds the shadow of a surface whose outline is the rounded rectangle, given
+   in logical units and snapped as paint_box snaps it: the outline moved by
+   (x, y), blurred with a gaussian of standard deviation sigma, in the color.
+   It shows outside the outline, or inside it if inside is true. Nothing is
+   added for an empty outline or a fully transparent color, nor if what the
+   shadow can reach is wholly outside its clip's rectangle. */
+void paint_shadow(hud_paint *paint, hud_rect rect, float radius, float x, float y, float sigma, uint32_t color,
+                  bool inside);
 
 /* Adds a line: a rectangle snapped as paint_box snaps it, but at least one
    pixel on each side, so that it shows at any scale. Nothing is added for an
