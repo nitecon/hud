@@ -352,7 +352,7 @@ The view is a tree of nodes that hud keeps between frames. Each node's type name
 |---|---|
 | Layouts: window structure | `dock` (sections around a centre, [§7.5](#75-surfaces-sections-and-depth)), `split` (two areas with a draggable gutter between them), `panel` (one surface), `popup` (floats above the window) |
 | Layouts: arrangement | `row`, `column`, `overlay` (stacked), `canvas` (anchored positions), `scroll`, `list` |
-| Widgets | `button`, `checkbox`, `slider`, `text_input`, `progress`, `menu`, `menu_item` |
+| Widgets | `button`, `checkbox`, `slider`, `text_input`, `progress`, `menu`, `menu_item`, `window_buttons` |
 | Primitives | `box`, `text`, `heading`, `image`, `divider`, `gutter`, `spacer` |
 
 `list` is virtualised. The host gives it an item count, and hud sends a `range_needed` event as the user scrolls. The host then inserts only those rows, so a list of a million rows costs about as much as the rows on screen.
@@ -372,7 +372,7 @@ Results are cached. A change only re-measures the affected nodes and stops where
 
 | Type | `padding` | `gap` between children |
 |---|---|---|
-| Window | 10 | |
+| Window | 10, or 0 when its root is a `dock` | |
 | `panel`, `popup` | 10 | |
 | `button`, `menu_item`, `text_input` and other widgets with content | 10 | 10 |
 | `heading` | 10 | |
@@ -385,7 +385,9 @@ Results are cached. A change only re-measures the affected nodes and stops where
 - A node or its style can override any of them, including with 0. The window's padding is set in `window.open`.
 - The value 10 is defined once, in `base`, and is never repeated in individual types.
 
-Nesting rows and columns therefore never pushes content inwards. Only something with an edge of its own, such as a panel or a button, adds padding.
+A window built from sections therefore has its header and status bar right against its edges, as part of the window, while any other content keeps clear of them. Corners are square unless a `radius` is given.
+
+Nesting rows and columns never pushes content inwards. Only something with an edge of its own, such as a panel or a button, adds padding.
 
 ### 7.3 Styles
 
@@ -476,6 +478,19 @@ A **surface** is a node with an outline of its own: `panel`, `dock`, `popup`, `b
 - **Transparent windows** show the desktop behind them. `window.open` takes `transparent`, and nothing is then drawn behind the content. Such a window has no title bar or border from the OS. Snapshots of it keep their alpha.
 
 All drawing uses premultiplied alpha from the start, in both renderers and up to the OS, so a window's pixels have the same form whether it is transparent or not.
+
+### 7.6 Title bars
+
+By default a window has the title bar of its OS. `window.open` with `"title_bar": false` removes it, so the view reaches the top edge and its own header takes the title bar's place, as in many editors. Everything users expect of a window must still work, so the OS stays in charge of it:
+
+- **Moving:** a surface or heading with `"drag_window": true` moves the window. Dragging, double-clicking and right-clicking it do whatever the OS does on a real title bar, including snapping to screen edges. Widgets inside it, such as menus, keep their own clicks.
+- **Resizing:** all edges and corners still resize the window.
+- **Window buttons:** the widget `window_buttons` provides minimise, maximise and close. On Windows and Linux hud draws them. On Windows, hovering over maximise offers the snap layouts. On macOS the system's own three buttons stay, at the left, and the widget keeps space free for them.
+- **Closing** still sends `close_requested`.
+
+On macOS `window_buttons` belongs on the left and elsewhere on the right. It places itself at the proper end of the row it is in, so one view suits every OS.
+
+Transparent windows ([§7.5](#75-surfaces-sections-and-depth)) use the same parts to be moved, resized and closed.
 
 ## 8. Scaling, text and input
 
@@ -705,7 +720,7 @@ hud reads text and draws pixels, which makes it easy to test automatically.
 Each milestone ends with something that runs on all three platforms. Starting with the software renderer proves the HAL on every OS before any GPU work.
 
 1. **Skeleton.** Windows open on all three platforms and show coloured boxes described over stdin. Includes the `row`, `column` and `panel` layouts with default spacing, clicks, headless image tests, CI, and prototypes for application identity and for embedding KosmicKrisp.
-2. **Surfaces, text, images and styles.** First, so that nothing is rebuilt later: spacing by type, clipping, sections, elevation and shadows, opacity, and transparent windows. Then image and SVG loading, font import and fallback, complex scripts, style inheritance and import, themes, views loaded by name, and full scaling support.
+2. **Surfaces, text, images and styles.** First, so that nothing is rebuilt later: spacing by type, clipping, sections, elevation and shadows, title bars drawn by the view, opacity, and transparent windows. Then image and SVG loading, font import and fallback, complex scripts, style inheritance and import, themes, views loaded by name, and full scaling support.
 3. **GPU rendering.** The Vulkan backend on all three platforms, with run-time switching. First check against the performance targets.
 4. **Interaction.** Focus, scrolling, lists, popups, menus, gutters, text fields with IME, clipboard, and animation.
 5. **Desktop integration.** Accessibility, dialogs and the macOS menu bar.
