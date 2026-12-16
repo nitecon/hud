@@ -216,7 +216,7 @@ static void end_group(canvas *c)
 {
     group *g = &c->groups[--c->depth];
     const hud_clip *clip = &c->clips[g->clip - 1];
-    const uint32_t *saved = c->saved + g->saved;
+    size_t saved = g->saved;
     int x[4], y[4];
     corners(c, clip, x, y);
     for (int band = 0; band < 4; band += 2) {
@@ -224,7 +224,7 @@ static void end_group(canvas *c)
             for (int side = 0; side < 4; side += 2) {
                 for (int px = x[side]; px < x[side + 1]; px++) {
                     uint32_t *pixel = &c->pixels[(size_t)py * (size_t)c->width + (size_t)px];
-                    uint32_t before = *saved++;
+                    uint32_t before = c->saved[saved++];
                     double outer = 1;
                     for (size_t i = 0; i < c->depth; i++) {
                         double v = clip_coverage(&c->clips[c->groups[i].clip - 1], px, py);
