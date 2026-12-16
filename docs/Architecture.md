@@ -83,7 +83,11 @@ The default font, default styles and shaders are embedded in the binary.
 |                                                                |
 |  Coordination   app, session                                   |
 |  ------------------------------------------------------------  |
-|  Controls       elements (panel, button, menu, ...), layout    |
+|  Layout         window areas, panels, rows, columns, ...       |
+|  ------------------------------------------------------------  |
+|  Controls       button, menu, text input, ...                  |
+|  ------------------------------------------------------------  |
+|  Elements       box, text, image, gutter, ...                  |
 |  ------------------------------------------------------------  |
 |  UI             input, animation, paint, access                |
 |  ------------------------------------------------------------  |
@@ -155,10 +159,11 @@ hud is built from small modules. Each has one job and knows nothing about the mo
 
 | Layer | Module | Its one job | May use |
 |---|---|---|---|
-| **Coordination** | `app` | Run the main loop and call the other modules in order | any module, HAL |
-| | `session` | Turn protocol messages into changes and queries, and UI events into messages | `elements`, `protocol`, `store`, `state`, `style` |
-| **Controls** | `elements` | Define how each element looks and behaves ([§5.6](#56-elements)) | `input`, `animation`, `paint`, `access`, `state`, `store`, `style`, `text` |
-| | `layout` | Work out the size and position of nodes | `store`, `style`, `text` |
+| **Coordination** | `app` | Run the main loop, passing each node to the module that owns its type | any module, HAL |
+| | `session` | Turn protocol messages into changes and queries, and UI events into messages | `layout`, `controls`, `elements`, `protocol`, `store`, `state`, `style` |
+| **Layout** | `layout` | Arrange controls, elements and other layouts within an area | `controls`, `elements`, `store`, `style` |
+| **Controls** | `controls` | Define the things a user operates | `elements`, `input`, `animation`, `access`, `state`, `store`, `style` |
+| **Elements** | `elements` | Define the small visual pieces everything is built from | `input`, `animation`, `paint`, `access`, `store`, `style`, `text` |
 | **UI** | `input` | Work out which node an input event affects, and how | `store`, `state` |
 | | `animation` | Work out animated values at a given time | `store`, `style` |
 | | `paint` | Turn boxes, text and images into draw list items | `store`, `style`, `text` |
@@ -176,7 +181,7 @@ Every module may use `base`. The HAL backends sit behind the interface in [§10]
 **Rules**
 
 1. **One job.** If a module's job cannot be stated in one short sentence, split it.
-2. **Downward only.** A module uses only what the table lists. Modules in the Blocks, UI and Controls layers never use others in their own layer.
+2. **Downward only.** A module uses only what the table lists. Modules never use others in their own layer, except that `app` uses `session`.
 3. **No circular dependencies**, direct or indirect.
 4. **No hidden links.** A module does not call back into higher layers or share global variables. It takes data in and returns results.
 5. **Logic stays in its own module.** `store` does not decide whether a change is allowed. `state` does not save anything. `protocol` does not know what any method does.
@@ -188,7 +193,7 @@ Every module may use `base`. The HAL backends sit behind the interface in [§10]
 
 1. `input` reads the control's current state from `store`. To `store`, it is just a value.
 2. `input` asks `state` what "normal, then pressed" leads to. `state` answers from its table and remembers nothing.
-3. `input` writes the new value to `store` and returns "button pressed" to `elements`, which decides what a button does about it.
+3. `input` writes the new value to `store` and returns "this node was pressed". `app` passes that to `controls`, which decides what a button does about it.
 
 **Enforcement.** Each module is its own CMake library that declares its dependencies:
 
@@ -197,27 +202,35 @@ Every module may use `base`. The HAL backends sit behind the interface in [§10]
 
 The build cannot judge whether logic is in the right module. That remains a matter for review.
 
-### 5.6 Elements
+### 5.6 Layouts, controls and elements
 
-An **element** is a small, self-contained piece of UI, such as a panel, a gutter, a button or a menu. The UI layer below provides general services and does not know which elements exist. Each element uses those services to define one specific thing.
+Everything visible in a window is one of three kinds of node:
 
-Every element is one source file that fills in the same small table:
+| Kind | What it is | Examples | Built from |
+|---|---|---|---|
+| **Layout** | Divides an area and places things in it | main window areas, panel, row, split | Controls, elements and other layouts |
+| **Control** | Something the user operates or reads a value from | button, menu, text input | Elements |
+| **Element** | The smallest visual piece, with no meaning of its own | box, text, image, gutter | UI services |
+
+Each window has one root layout, chosen by the host. A main window would typically use `dock`, and a small tool window might use a single `panel`. Layouts nest inside each other, and controls and elements go inside layouts.
+
+Each layout, control and element is one source file that fills in the same small table:
 
 | Part | What it defines |
 |---|---|
 | Name and properties | The type name used in views, and which properties are valid |
-| Parts | The child nodes it creates for itself, if any |
-| Layout settings | How its children are arranged, and its natural size |
+| Measure | Its size for a given amount of available space |
 | Behaviour | What it does when `input` reports something, such as a drag |
-| Painting | What it draws, using `paint` |
-| Accessibility | Its role and state, using `access` |
+| Painting | What it draws |
+| Accessibility | Its role and state |
 
-Two rules keep elements independent:
+Three rules keep them independent:
 
-- **Elements are combined in the node tree, not in code.** A menu is a popup containing a panel containing menu items. The menu creates those as child nodes by type name, and never calls the panel's code.
-- **Elements and `layout` do not call each other.** An element records its layout settings and natural size on its node in `store`. `layout` reads those and writes back positions. It never needs to know whether a node is a button or a menu, and no circular dependency can form.
+- **Calls go down.** `layout` asks a control for its size, and the control asks its elements. A control never asks `layout` for anything.
+- **Only elements draw.** Layouts and controls draw through elements and never use `paint` directly. Every border, label and highlight therefore looks the same everywhere.
+- **Anything else is combined in the node tree, not in code.** A menu needs a popup, which is a layout and sits above it. The menu adds a `popup` child node by type name, and `layout` handles that node like any other. The menu's code never calls `layout`. In the same way, files within one module do not call each other.
 
-Adding an element means adding one file, its tests, and one line in the list of elements. No other layer changes.
+Adding a layout, control or element means adding one file, its tests, and one line in that module's list. No other layer changes.
 
 ## 6. Protocol
 
@@ -310,23 +323,22 @@ Patch operations are `set`, `insert`, `remove` and `move`. Nodes are addressed b
 
 ### 7.1 Nodes
 
-The view is a tree of nodes that hud keeps between frames. Each node's type names an element ([§5.6](#56-elements)). The v1 set is small:
+The view is a tree of nodes that hud keeps between frames. Each node's type names a layout, control or element ([§5.6](#56-layouts-controls-and-elements)). The v1 set is small:
 
-| Group | Types |
+| Kind | Types |
 |---|---|
-| Layout | `row`, `column`, `overlay` (stacked), `canvas` (anchored positions), `scroll`, `list` |
-| Structure | `panel` (a surface with background, border and shadow), `gutter` (a draggable divider between two areas) |
-| Content | `text`, `image`, `spacer` |
-| Controls | `button`, `checkbox`, `slider`, `text_input`, `progress` |
-| Floating | `popup` (the base for tooltips and drop-downs), `menu`, `menu_item` |
+| Layouts: window structure | `dock` (a centre area with optional top, bottom, left and right areas), `split` (two areas with a draggable gutter between them), `panel` (one area with background, border and shadow), `popup` (floats above the window) |
+| Layouts: arrangement | `row`, `column`, `overlay` (stacked), `canvas` (anchored positions), `scroll`, `list` |
+| Controls | `button`, `checkbox`, `slider`, `text_input`, `progress`, `menu`, `menu_item` |
+| Elements | `box`, `text`, `image`, `gutter`, `spacer` |
 
 `list` is virtualised. The host gives it an item count, and hud sends a `range_needed` event as the user scrolls. The host then inserts only those rows, so a list of a million rows costs about as much as the rows on screen.
 
-### 7.2 Layout
+### 7.2 Measuring and arranging
 
 Layout runs in two steps:
 
-1. **Measure:** each parent tells its children the space available, and each child returns the size it wants.
+1. **Measure:** each parent tells its children the space available, and each child returns the size it wants. Wrapped text can therefore report the right height for the width it is given.
 2. **Arrange:** each parent gives its children their final rectangles.
 
 A child's size is fixed, fitted to its content, or a share of the remaining space, with optional minimum and maximum. This covers normal application layouts without a constraint solver.
@@ -424,7 +436,7 @@ The OS bridges arrive in a later milestone, but the data is in the design from d
 
 1. **Update:** apply queued messages and advance animations.
 2. **Layout:** only for nodes marked as changed.
-3. **Paint:** walk the visible nodes, letting each element add its items to a flat **draw list**.
+3. **Paint:** walk the visible nodes, adding their elements to a flat **draw list**.
 4. **Draw:** the backend groups the list into as few GPU calls as possible.
 
 If nothing changed, none of this happens and hud sleeps until the OS or the host wakes it.
@@ -566,8 +578,7 @@ docs/            design and protocol documentation
 src/
   main.c         startup and shutdown
   app/  session/
-  elements/      one file per element
-  layout/
+  layout/  controls/  elements/      one file per type
   input/  animation/  paint/  access/
   state/  store/  style/  text/  image/  protocol/
   base/
@@ -602,7 +613,7 @@ hud reads text and draws pixels, which makes it easy to test automatically.
 
 Each milestone ends with something that runs on all three platforms. Starting with the software renderer proves the HAL on every OS before any GPU work.
 
-1. **Skeleton.** Windows open on all three platforms and show coloured boxes described over stdin. Includes basic layout, clicks, headless image tests, CI, and prototypes for application identity and for embedding KosmicKrisp.
+1. **Skeleton.** Windows open on all three platforms and show coloured boxes described over stdin. Includes the `row`, `column` and `panel` layouts, clicks, headless image tests, CI, and prototypes for application identity and for embedding KosmicKrisp.
 2. **Text, images and styles.** Image and SVG loading, font import and fallback, complex scripts, style inheritance and import, themes, and full scaling support.
 3. **GPU rendering.** The Vulkan backend on all three platforms, with run-time switching. First check against the performance targets.
 4. **Interaction.** Focus, scrolling, lists, popups, menus, gutters, text fields with IME, clipboard, and animation.
