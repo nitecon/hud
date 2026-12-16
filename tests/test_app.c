@@ -1,6 +1,3 @@
-/* The Windows C runtime marks the standard tmpfile as unsafe. */
-#define _CRT_SECURE_NO_WARNINGS
-
 #include "app.h"
 #include "protocol.h"
 #include "test.h"
@@ -31,18 +28,23 @@ static FILE *file_with(const char *text, size_t len)
 }
 
 /* Runs app_run over the input and leaves what it wrote in output. */
-static int run_bytes(const char *input, size_t len)
+static int run_image(const char *input, size_t len, const char *image_path, float image_scale)
 {
     FILE *in = file_with(input, len);
     FILE *out = tmpfile();
     CHECK(out);
-    int code = app_run(in, out);
+    int code = app_run(in, out, image_path, image_scale);
     rewind(out);
     size_t got = fread(output, 1, MAX_TEXT - 1, out);
     output[got] = 0;
     fclose(in);
     fclose(out);
     return code;
+}
+
+static int run_bytes(const char *input, size_t len)
+{
+    return run_image(input, len, NULL, 1);
 }
 
 /* Runs the input, written with ', and checks the output, also with '. */
@@ -133,9 +135,9 @@ static void test_nul_bytes(void)
     CHECK(strcmp(output, want) == 0);
 }
 
-static void test_too_long(void)
+/* Runs app_run over more than the protocol buffer holds, with no newline. */
+static int run_too_long(const char *image_path)
 {
-    /* More than the protocol buffer holds, with no newline. */
     static char block[1 << 16];
     memset(block, 'x', sizeof block);
     FILE *in = tmpfile();
@@ -144,9 +146,125 @@ static void test_too_long(void)
     for (size_t i = 0; i <= PROTOCOL_MAX_BUFFER / sizeof block; i++)
         CHECK(fwrite(block, 1, sizeof block, in) == sizeof block);
     rewind(in);
-    CHECK(app_run(in, out) == 1);
+    int code = app_run(in, out, image_path, 1);
     fclose(in);
     fclose(out);
+    return code;
+}
+
+static void test_too_long(void)
+{
+    CHECK(run_too_long(NULL) == 1);
+}
+
+/* Images */
+
+#define IMAGE "test_app.bmp"
+
+/* Runs the input, written with ', with an image, and returns the exit code. */
+static int run_to(const char *input, const char *path, float scale)
+{
+    char sent[MAX_TEXT];
+    snprintf(sent, sizeof sent, "%s", input);
+    unquote(sent);
+    remove(IMAGE);
+    return run_image(sent, strlen(sent), path, scale);
+}
+
+static int run_quoted(const char *input, float scale)
+{
+    return run_to(input, IMAGE, scale);
+}
+
+static bool image_exists(void)
+{
+    FILE *file = fopen(IMAGE, "rb");
+    if (file)
+        fclose(file);
+    return file != NULL;
+}
+
+/* Reads a little-endian number. */
+static uint32_t number_at(const unsigned char *at, int bytes)
+{
+    uint32_t value = 0;
+    for (int i = bytes; i-- > 0;)
+        value = value << 8 | at[i];
+    return value;
+}
+
+#define WINDOW(w, h) "{'jsonrpc':'2.0','id':2,'method':'window.open','params':{'window':'main','title':'M','width':" #w ",'height':" #h "}}\n"
+
+static void test_image_errors(void)
+{
+    /* No window, or one opened and closed. */
+    CHECK(run_quoted(INIT, 1) == 1);
+    CHECK(run_quoted(INIT WINDOW(5, 3) "{'jsonrpc':'2.0','id':3,'method':'window.close','params':{'window':'main'}}\n", 1) == 1);
+    CHECK(!image_exists());
+
+    /* Two windows. */
+    CHECK(run_quoted(INIT WINDOW(5, 3)
+                     "{'jsonrpc':'2.0','id':3,'method':'window.open','params':{'window':'b','title':'B','width':5,'height':3}}\n", 1) == 1);
+    CHECK(!image_exists());
+
+    /* Too big, by scale or by size, and the largest allowed. */
+    CHECK(run_quoted(INIT WINDOW(8193, 1), 2) == 1);
+    CHECK(run_quoted(INIT WINDOW(1, 16385), 1) == 1);
+    CHECK(run_quoted(INIT WINDOW(1000000, 1000000), 4) == 1);
+    CHECK(!image_exists());
+    CHECK(run_quoted(INIT WINDOW(16384, 1), 1) == 0 && image_exists());
+    CHECK(run_quoted(INIT WINDOW(8192, 1), 2) == 0 && image_exists());
+
+    /* The file cannot be written. */
+    CHECK(run_to(INIT WINDOW(5, 3), "no such folder/" IMAGE, 1) == 1);
+
+    /* An error while serving writes no image. */
+    remove(IMAGE);
+    CHECK(run_too_long(IMAGE) == 1);
+    CHECK(!image_exists());
+}
+
+static void test_image(void)
+{
+    /* A red panel with a box of half-transparent blue inside its padding. */
+    CHECK(run_quoted(INIT WINDOW(5, 3)
+                     "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':"
+                     "{'type':'panel','padding':1,'background':'#FF0000','children':[{'type':'box','background':'#0000FF80'}]}}}\n",
+                     1) == 0);
+
+    /* 5 pixels of 3 bytes, padded to 16, in 3 rows from the bottom. */
+    unsigned char file[200];
+    FILE *in = fopen(IMAGE, "rb");
+    CHECK(in);
+    size_t size = fread(file, 1, sizeof file, in);
+    fclose(in);
+    CHECK(size == 54 + 16 * 3);
+    CHECK(file[0] == 'B' && file[1] == 'M' && number_at(file + 2, 4) == size);
+    CHECK(number_at(file + 10, 4) == 54 && number_at(file + 14, 4) == 40);
+    CHECK(number_at(file + 18, 4) == 5 && number_at(file + 22, 4) == 3);
+    CHECK(number_at(file + 26, 2) == 1 && number_at(file + 28, 2) == 24 && number_at(file + 30, 4) == 0);
+    for (int y = 0; y < 3; y++) {
+        const unsigned char *row = file + 54 + 16 * (2 - y);
+        for (int x = 0; x < 5; x++) {
+            bool inside = y == 1 && x >= 1 && x <= 3;
+            uint32_t want = inside ? 0x7F0080 : 0xFF0000;
+            CHECK(number_at(row + 3 * x, 3) == want);
+        }
+        CHECK(row[15] == 0);
+    }
+
+    /* Scaled sizes are rounded: 7.5 and 4.5 pixels. With nothing in the
+       window, it stays white. */
+    CHECK(run_quoted(INIT WINDOW(5, 3), 1.5f) == 0);
+    in = fopen(IMAGE, "rb");
+    CHECK(in);
+    size = fread(file, 1, sizeof file, in);
+    fclose(in);
+    CHECK(size == 54 + 24 * 5);
+    CHECK(number_at(file + 18, 4) == 8 && number_at(file + 22, 4) == 5);
+    for (size_t i = 0; i < 5; i++)
+        CHECK(number_at(file + 54 + 24 * i, 3) == 0xFFFFFF && number_at(file + 54 + 24 * i + 21, 3) == 0xFFFFFF);
+    remove(IMAGE);
 }
 
 int main(void)
@@ -158,5 +276,7 @@ int main(void)
     test_unfinished_line();
     test_nul_bytes();
     test_too_long();
+    test_image_errors();
+    test_image();
     return 0;
 }

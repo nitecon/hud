@@ -328,6 +328,18 @@ hud_handle store_next_sibling(const hud_store *store, hud_handle handle)
     return handle_of(store, read_node(store, handle)->next);
 }
 
+hud_handle store_next_root(const hud_store *store, hud_handle after)
+{
+    uint32_t i = resolve(store, after);
+    if (!is_no_handle(after) && !(i && !store->nodes[i].parent))
+        return HUD_NO_HANDLE;
+    for (i++; i < store->count; i++) {
+        if (store->nodes[i].live && !store->nodes[i].parent)
+            return handle_of(store, i);
+    }
+    return HUD_NO_HANDLE;
+}
+
 hud_handle store_find(const hud_store *store, hud_handle root, hud_str id)
 {
     uint32_t scope = resolve(store, root);

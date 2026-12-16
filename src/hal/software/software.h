@@ -1,0 +1,14 @@
+/* software: the renderer that draws a draw list with the CPU. */
+#ifndef HUD_SOFTWARE_H
+#define HUD_SOFTWARE_H
+
+#include "base.h"
+
+/* Draws the list, in order, onto an image of width x height pixels, stored in
+   rows from the top without padding. Each pixel is 0xAARRGGBB and is treated
+   as opaque, so every pixel drawn on has an alpha of FF. Edges are rounded to
+   the nearest whole pixel; the parts outside the image are left out. The same
+   input gives the same pixels on every platform. */
+void software_draw(uint32_t *pixels, int width, int height, const hud_draw *list, size_t count);
+
+#endif
