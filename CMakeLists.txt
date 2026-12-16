@@ -45,9 +45,26 @@ function(hud_module name)
   add_test(NAME ${name} COMMAND test_${name})
 endfunction()
 
+# yyjson is vendored and unmodified, so our warnings do not apply to it. Only
+# the reader and writer are used. The depth limit makes the reader reject
+# nesting deeper than 256 levels.
+add_library(yyjson STATIC third_party/yyjson/yyjson.c)
+target_include_directories(yyjson SYSTEM PUBLIC third_party/yyjson)
+target_compile_definitions(yyjson PUBLIC
+  YYJSON_DISABLE_INCR_READER=1
+  YYJSON_DISABLE_FILE=1
+  YYJSON_DISABLE_UTILS=1
+  YYJSON_DISABLE_NON_STANDARD=1
+  YYJSON_READER_DEPTH_LIMIT=256)
+target_compile_options(yyjson PRIVATE -w)
+
 hud_module(base)
 hud_module(state)
 hud_module(store)
+
+# yyjson is private to protocol, so it is not passed to hud_module.
+hud_module(protocol)
+target_link_libraries(protocol PRIVATE yyjson)
 
 add_executable(hud src/main.c)
 target_compile_definitions(hud PRIVATE HUD_VERSION="${PROJECT_VERSION}")
