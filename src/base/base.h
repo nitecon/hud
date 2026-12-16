@@ -53,4 +53,53 @@ hud_value hud_number(double value);
 hud_value hud_string(hud_str value);
 bool hud_value_equal(hud_value a, hud_value b);
 
+/* Keys of the values kept on nodes. Shared, because several modules read them. */
+typedef enum {
+    HUD_KEY_WIDTH = 1, HUD_KEY_HEIGHT, HUD_KEY_GROW,
+    HUD_KEY_PADDING, HUD_KEY_GAP,
+    HUD_KEY_BACKGROUND, HUD_KEY_RADIUS,
+    HUD_KEY_DISABLED,
+    HUD_KEY_ON_CLICK
+} hud_key;
+
+/* What the host may give a property. */
+typedef enum {
+    HUD_PROPERTY_BOOL,
+    HUD_PROPERTY_SIZE,   /* a number, zero or more */
+    HUD_PROPERTY_COLOR   /* "#RRGGBB" or "#RRGGBBAA" */
+} hud_property_kind;
+
+typedef struct {
+    hud_str name;
+    hud_key key;
+    hud_property_kind kind;
+} hud_property;
+
+/* key: a bool, true when the host asked for the event. */
+typedef struct {
+    hud_str name;
+    hud_key key;
+} hud_event;
+
+/* The public description of a layout, widget or primitive (architecture 5.7). */
+typedef struct {
+    uint16_t id;          /* unique across modules; see the ranges below */
+    hud_str name;
+    bool has_children;
+    const hud_property *properties;   /* besides the common ones */
+    size_t property_count;
+    const hud_event *events;
+    size_t event_count;
+} hud_type;
+
+/* Type IDs start here for each module, so the owner of a node is known from its type. */
+enum { HUD_LAYOUT_TYPES = 0x100, HUD_WIDGET_TYPES = 0x200, HUD_PRIMITIVE_TYPES = 0x300 };
+
+/* Finds a property of this type, including those every type has (width,
+   height, grow). NULL if there is none. */
+const hud_property *hud_find_property(const hud_type *type, hud_str name);
+
+/* Finds an event of this type. NULL if there is none. */
+const hud_event *hud_find_event(const hud_type *type, hud_str name);
+
 #endif

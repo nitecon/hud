@@ -66,6 +66,10 @@ hud_module(store)
 hud_module(protocol)
 target_link_libraries(protocol PRIVATE yyjson)
 
+hud_module(primitives)
+hud_module(widgets)
+hud_module(layout)
+
 add_executable(hud src/main.c)
 target_compile_definitions(hud PRIVATE HUD_VERSION="${PROJECT_VERSION}")
 add_test(NAME version COMMAND hud --version)

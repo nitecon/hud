@@ -1,0 +1,14 @@
+#include "widgets.h"
+#include "widgets_types.h"
+
+static const hud_type *const types[] = {
+    &widgets_button_type,
+};
+
+const hud_type *widgets_type(hud_str name)
+{
+    for (size_t i = 0; i < sizeof types / sizeof *types; i++)
+        if (hud_str_equal(types[i]->name, name))
+            return types[i];
+    return NULL;
+}

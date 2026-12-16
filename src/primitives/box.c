@@ -1,0 +1,14 @@
+#include "primitives_types.h"
+
+static const hud_property properties[] = {
+    {HUD_STR("background"), HUD_KEY_BACKGROUND, HUD_PROPERTY_COLOR},
+    {HUD_STR("radius"), HUD_KEY_RADIUS, HUD_PROPERTY_SIZE},
+};
+
+const hud_type primitives_box_type = {
+    .id = HUD_PRIMITIVE_TYPES + 0,
+    .name = HUD_STR("box"),
+    .has_children = false,
+    .properties = properties,
+    .property_count = sizeof properties / sizeof *properties,
+};

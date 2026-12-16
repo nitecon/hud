@@ -19,6 +19,33 @@ int main(void)
     CHECK(hud_value_equal(hud_string(HUD_STR("a")), hud_string(HUD_STR("a"))));
     CHECK(!hud_value_equal(hud_string(HUD_STR("a")), hud_string(HUD_STR("b"))));
 
+    static const hud_property props[] = {
+        {HUD_STR("padding"), HUD_KEY_PADDING, HUD_PROPERTY_SIZE},
+    };
+    static const hud_event events[] = {
+        {HUD_STR("click"), HUD_KEY_ON_CLICK},
+    };
+    const hud_type full = {.id = 1, .name = HUD_STR("full"), .properties = props, .property_count = 1,
+                           .events = events, .event_count = 1};
+    const hud_type bare = {.id = 2, .name = HUD_STR("bare")};
+
+    const hud_property *property = hud_find_property(&full, HUD_STR("grow"));
+    CHECK(property && property->key == HUD_KEY_GROW && property->kind == HUD_PROPERTY_SIZE);
+    property = hud_find_property(&bare, HUD_STR("width"));
+    CHECK(property && property->key == HUD_KEY_WIDTH);
+    property = hud_find_property(&full, HUD_STR("padding"));
+    CHECK(property && property->key == HUD_KEY_PADDING);
+    CHECK(!hud_find_property(&bare, HUD_STR("padding")));
+    CHECK(!hud_find_property(&full, HUD_STR("gap")));
+    CHECK(!hud_find_property(&full, HUD_STR("")));
+    CHECK(!hud_find_property(&bare, HUD_STR("")));
+
+    const hud_event *event = hud_find_event(&full, HUD_STR("click"));
+    CHECK(event && event->key == HUD_KEY_ON_CLICK);
+    CHECK(!hud_find_event(&full, HUD_STR("hover")));
+    CHECK(!hud_find_event(&full, HUD_STR("")));
+    CHECK(!hud_find_event(&bare, HUD_STR("click")));
+
     int *numbers = hud_realloc(NULL, 2, sizeof *numbers);
     numbers[1] = 7;
     numbers = hud_realloc(numbers, 1000, sizeof *numbers);

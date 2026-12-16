@@ -60,3 +60,29 @@ bool hud_value_equal(hud_value a, hud_value b)
     }
     return false;
 }
+
+/* The properties every type has. */
+static const hud_property common_properties[] = {
+    {HUD_STR("width"), HUD_KEY_WIDTH, HUD_PROPERTY_SIZE},
+    {HUD_STR("height"), HUD_KEY_HEIGHT, HUD_PROPERTY_SIZE},
+    {HUD_STR("grow"), HUD_KEY_GROW, HUD_PROPERTY_SIZE},
+};
+
+const hud_property *hud_find_property(const hud_type *type, hud_str name)
+{
+    for (size_t i = 0; i < sizeof common_properties / sizeof *common_properties; i++)
+        if (hud_str_equal(common_properties[i].name, name))
+            return &common_properties[i];
+    for (size_t i = 0; i < type->property_count; i++)
+        if (hud_str_equal(type->properties[i].name, name))
+            return &type->properties[i];
+    return NULL;
+}
+
+const hud_event *hud_find_event(const hud_type *type, hud_str name)
+{
+    for (size_t i = 0; i < type->event_count; i++)
+        if (hud_str_equal(type->events[i].name, name))
+            return &type->events[i];
+    return NULL;
+}
