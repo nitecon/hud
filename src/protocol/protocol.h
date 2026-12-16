@@ -33,14 +33,16 @@ typedef enum { PROTOCOL_SCALAR, PROTOCOL_ARRAY, PROTOCOL_OBJECT } protocol_kind;
 
 protocol_kind protocol_kind_of(const protocol_json *json);
 
-/* Null, array and object give hud_none(). Numbers become doubles. */
+/* Null, array and object give hud_none(), and so does NULL. Numbers become
+   doubles. */
 hud_value protocol_scalar(const protocol_json *json);
 
-/* Returns NULL if the member is absent or the value is not an object. */
+/* Returns NULL if the member is absent or the value is not an object,
+   including NULL. */
 const protocol_json *protocol_member(const protocol_json *object, hud_str name);
 
-/* Walks an array or object in order. For arrays *key is empty. Scalars have no
-   items. */
+/* Walks an array or object in order. For arrays *key is empty. Scalars and
+   NULL have no items. */
 typedef struct {
     const protocol_json *container;
     const protocol_json *next;
@@ -55,7 +57,8 @@ typedef enum {
     PROTOCOL_PARSE_ERROR = -32700,
     PROTOCOL_INVALID_REQUEST = -32600,
     PROTOCOL_METHOD_NOT_FOUND = -32601, /* for callers; never returned by protocol_parse */
-    PROTOCOL_INVALID_PARAMS = -32602
+    PROTOCOL_INVALID_PARAMS = -32602,
+    PROTOCOL_NOT_ALLOWED = -32000 /* for callers: not allowed in the current state */
 } protocol_status;
 
 typedef struct {

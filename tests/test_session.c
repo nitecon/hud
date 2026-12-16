@@ -1,0 +1,705 @@
+#include "session.h"
+#include "store.h"
+#include "test.h"
+
+#include <string.h>
+
+/* Test text uses ' for ", to keep it readable. Replies are compared as exact
+   strings. */
+
+static hud_store *store;
+static hud_session *session;
+static int next_id;
+static char sent[1 << 16], want[1 << 16];
+
+static void unquote(char *text)
+{
+    for (; *text; text++)
+        if (*text == '\'')
+            *text = '"';
+}
+
+/* Sends a line and checks the reply, given without its newline; "" for none. */
+static void check(int at, const char *line, const char *reply)
+{
+    hud_str got = session_receive(session, (hud_str){line, strlen(line)});
+    size_t len = strlen(reply);
+    bool same = len ? got.len == len + 1 && memcmp(got.data, reply, len) == 0 && got.data[len] == '\n'
+                    : got.len == 0;
+    if (!same) {
+        fprintf(stderr, "test_session.c:%d:\n  sent: %s\n  want: %s\n  got:  %.*s\n", at, line, reply,
+                (int)got.len, got.data);
+        exit(1);
+    }
+}
+
+static void raw(int at, const char *line, const char *reply)
+{
+    snprintf(sent, sizeof sent, "%s", line);
+    snprintf(want, sizeof want, "%s", reply);
+    unquote(sent);
+    unquote(want);
+    check(at, sent, want);
+}
+
+static void request(const char *method, const char *params)
+{
+    if (params)
+        snprintf(sent, sizeof sent, "{'jsonrpc':'2.0','id':%d,'method':'%s','params':%s}", next_id, method, params);
+    else
+        snprintf(sent, sizeof sent, "{'jsonrpc':'2.0','id':%d,'method':'%s'}", next_id, method);
+    unquote(sent);
+}
+
+static void ok(int at, const char *method, const char *params, const char *result)
+{
+    next_id++;
+    request(method, params);
+    snprintf(want, sizeof want, "{'jsonrpc':'2.0','id':%d,'result':%s}", next_id, result);
+    unquote(want);
+    check(at, sent, want);
+}
+
+/* The error message is plain text, also with ' for ". */
+static void fail(int at, const char *method, const char *params, int code, const char *message)
+{
+    next_id++;
+    request(method, params);
+    int len = snprintf(want, sizeof want, "{'jsonrpc':'2.0','id':%d,'error':{'code':%d,'message':'", next_id, code);
+    unquote(want);
+    for (const char *c = message; *c; c++) {
+        if (*c == '\'' || *c == '\\')
+            want[len++] = '\\';
+        want[len++] = *c == '\'' ? '"' : *c;
+    }
+    memcpy(want + len, "\"}}", 4);
+    check(at, sent, want);
+}
+
+#define RAW(line, reply) raw(__LINE__, line, reply)
+#define OK(method, params, result) ok(__LINE__, method, params, result)
+#define FAIL(method, params, message) fail(__LINE__, method, params, -32602, message)
+#define FAIL_CODE(method, params, code, message) fail(__LINE__, method, params, code, message)
+
+static void begin(void)
+{
+    store = store_new();
+    session = session_new(store);
+    next_id = 0;
+}
+
+static void end(void)
+{
+    session_free(session);
+    store_free(store);
+}
+
+/* Begins with an initialized session and a window "main" at revision 4. */
+static void begin_main(void)
+{
+    begin();
+    OK("hud.initialize", "{'protocol':1,'app':{'id':'test','name':'Test'}}",
+       "{'protocol':1,'version':'" HUD_VERSION "'}");
+    OK("window.open", "{'window':'main','title':'Main','width':480,'height':320}", "{'revision':4}");
+}
+
+/* Begins as begin_main, with this view at revision 8. */
+static void begin_view(void)
+{
+    begin_main();
+    OK("view.set",
+       "{'window':'main','root':{'type':'column','id':'col','children':["
+       "{'type':'row','id':'r1'},{'type':'row','id':'r2'},{'type':'box','id':'b'}]}}",
+       "{'revision':8}");
+}
+
+/* Store helpers */
+
+static hud_handle window(const char *name)
+{
+    return store_find(store, HUD_NO_HANDLE, (hud_str){name, strlen(name)});
+}
+
+static hud_handle node(const char *window_name, const char *id)
+{
+    return store_find(store, window(window_name), (hud_str){id, strlen(id)});
+}
+
+static const hud_value *value(const char *id, hud_key key)
+{
+    return store_get(store, node("main", id), (uint16_t)key);
+}
+
+/* The IDs of a node's children, separated by commas. */
+static const char *children(const char *id)
+{
+    static char text[256];
+    size_t len = 0;
+    text[0] = 0;
+    for (hud_handle c = store_first_child(store, node("main", id)); store_exists(store, c);
+         c = store_next_sibling(store, c)) {
+        hud_str child = store_id(store, c);
+        len += (size_t)snprintf(text + len, sizeof text - len, "%s%.*s", len ? "," : "", (int)child.len, child.data);
+    }
+    return text;
+}
+
+/* Everything in a tree, for comparing before and after. Returns the length. */
+static size_t dump(hud_handle n, char *out, size_t size, size_t len)
+{
+    hud_str id = store_id(store, n);
+    len += (size_t)snprintf(out + len, size - len, "%u:%.*s{", store_type(store, n), (int)id.len, id.data);
+    for (unsigned key = 1; key <= HUD_KEY_TITLE; key++) {
+        const hud_value *v = store_get(store, n, (uint16_t)key);
+        if (v)
+            len += (size_t)snprintf(out + len, size - len, "%u=%d/%g/%.*s@%llu,", key, (int)v->type,
+                                    v->type == HUD_VALUE_NUMBER ? v->as.number : 0,
+                                    v->type == HUD_VALUE_STRING ? (int)v->as.string.len : 0,
+                                    v->type == HUD_VALUE_STRING ? v->as.string.data : "",
+                                    (unsigned long long)store_value_revision(store, n, (uint16_t)key));
+    }
+    for (hud_handle c = store_first_child(store, n); store_exists(store, c); c = store_next_sibling(store, c))
+        len = dump(c, out, size, len);
+    CHECK(len + 2 < size);
+    return len + (size_t)snprintf(out + len, size - len, "}");
+}
+
+/* out holds SNAPSHOT_SIZE bytes. */
+enum { SNAPSHOT_SIZE = 4096 };
+
+static void snapshot(const char *window_name, char *out)
+{
+    hud_handle w = window(window_name);
+    size_t len = (size_t)snprintf(out, SNAPSHOT_SIZE, "%llu ", (unsigned long long)store_revision(store, w));
+    dump(w, out, SNAPSHOT_SIZE, len);
+}
+
+/* Tests */
+
+static void test_example(void)
+{
+    begin();
+    OK("hud.initialize", "{'protocol':1,'app':{'id':'com.example.notes','name':'Notes'}}",
+       "{'protocol':1,'version':'" HUD_VERSION "'}");
+    OK("window.open", "{'window':'main','title':'Notes','width':480,'height':320}", "{'revision':4}");
+    OK("view.set",
+       "{'window':'main','root':{'type':'column','padding':16,'gap':8,'children':["
+       "{'id':'status','type':'box','background':'#336699'},"
+       "{'id':'save','type':'button','on':['click'],'children':[{'type':'box'}]}]}}",
+       "{'revision':12}");
+
+    /* The host answers a click with a patch, as a notification. */
+    RAW("{'jsonrpc':'2.0','method':'view.patch','params':{'window':'main','ops':["
+        "{'op':'set','node':'status','props':{'background':'#33AA55'}},"
+        "{'op':'set','node':'save','props':{'disabled':true}}]}}",
+        "");
+    CHECK(value("status", HUD_KEY_BACKGROUND)->as.number == (double)0x33AA55FF);
+    CHECK(value("save", HUD_KEY_DISABLED)->as.boolean);
+
+    OK("state.get", "{'window':'main','since':3}", "{'revision':14,'window':{'height':320}}");
+
+    /* What the store holds. */
+    hud_handle w = window("main");
+    CHECK(store_type(store, w) == HUD_WINDOW_TYPE);
+    CHECK(hud_value_equal(*store_get(store, w, HUD_KEY_TITLE), hud_string(HUD_STR("Notes"))));
+    hud_handle column = store_first_child(store, w);
+    CHECK(store_type(store, column) == 0x101 && store_id(store, column).len == 0);
+    CHECK(hud_value_equal(*store_get(store, column, HUD_KEY_PADDING), hud_number(16)));
+    CHECK(hud_value_equal(*store_get(store, column, HUD_KEY_GAP), hud_number(8)));
+    CHECK(store_type(store, node("main", "save")) == 0x200);
+    CHECK(value("save", HUD_KEY_ON_CLICK)->as.boolean);
+    CHECK(store_type(store, store_first_child(store, node("main", "save"))) == 0x300);
+    end();
+}
+
+static void test_state_rules(void)
+{
+    begin();
+    FAIL_CODE("window.open", "{'window':'main','title':'','width':1,'height':1}", -32000,
+              "window.open is not allowed while waiting for hud.initialize");
+    FAIL_CODE("view.set", "{}", -32000, "view.set is not allowed while waiting for hud.initialize");
+    FAIL_CODE("view.patch", "{}", -32000, "view.patch is not allowed while waiting for hud.initialize");
+    FAIL_CODE("window.close", "{}", -32000, "window.close is not allowed while waiting for hud.initialize");
+    FAIL_CODE("state.get", "{}", -32000, "state.get is not allowed while waiting for hud.initialize");
+    FAIL_CODE("window.frob", "{}", -32601, "unknown method 'window.frob'");
+
+    /* A failed hud.initialize leaves the connection waiting. */
+    FAIL("hud.initialize", "{'protocol':2,'app':{'id':'a','name':'b'}}", "protocol: only version 1 is supported");
+    FAIL_CODE("state.get", "{}", -32000, "state.get is not allowed while waiting for hud.initialize");
+
+    OK("hud.initialize", "{'protocol':1,'app':{'id':'a','name':'b'}}", "{'protocol':1,'version':'" HUD_VERSION "'}");
+    FAIL_CODE("hud.initialize", "{'protocol':1,'app':{'id':'a','name':'b'}}", -32000,
+              "hud.initialize is not allowed while ready");
+    FAIL_CODE("window.frob", "{}", -32601, "unknown method 'window.frob'");
+    FAIL_CODE("", NULL, -32601, "unknown method ''");
+    FAIL("state.get", "{}", "window: required");
+    end();
+}
+
+static void test_initialize_errors(void)
+{
+    begin();
+    FAIL("hud.initialize", NULL, "protocol: required");
+    FAIL("hud.initialize", "{}", "protocol: required");
+    FAIL("hud.initialize", "{'protocol':'1','app':{'id':'a','name':'b'}}", "protocol: only version 1 is supported");
+    FAIL("hud.initialize", "{'protocol':1}", "app: required");
+    FAIL("hud.initialize", "{'protocol':1,'app':[]}", "app: must be an object");
+    FAIL("hud.initialize", "{'protocol':1,'app':{'name':'b'}}", "app.id: required");
+    FAIL("hud.initialize", "{'protocol':1,'app':{'id':'','name':'b'}}", "app.id: must be a non-empty string");
+    FAIL("hud.initialize", "{'protocol':1,'app':{'id':'a','name':3}}", "app.name: must be a non-empty string");
+    FAIL("hud.initialize", "{'protocol':1,'app':{'id':'a','name':'b','icon':'x'}}", "app.icon: unknown member");
+    FAIL("hud.initialize", "{'protocol':1,'app':{'id':'a','name':'b'},'extra':true}", "extra: unknown member");
+    RAW("{'jsonrpc':'2.0','id':9,'method':'hud.initialize','params':[1]}",
+        "{'jsonrpc':'2.0','id':9,'error':{'code':-32602,'message':'params: must be an object'}}");
+    end();
+}
+
+static void test_window(void)
+{
+    char before[SNAPSHOT_SIZE], after[SNAPSHOT_SIZE];
+
+    begin_main();
+    OK("state.get", "{'window':'main'}", "{'revision':4,'window':{'width':480,'height':320}}");
+    CHECK(hud_value_equal(*store_get(store, window("main"), HUD_KEY_TITLE), hud_string(HUD_STR("Main"))));
+
+    FAIL("window.open", "{'window':'main','title':'','width':1,'height':1}", "window: 'main' is already open");
+    FAIL("window.open", "{'window':'','title':'','width':1,'height':1}", "window: must be a non-empty string");
+    FAIL("window.open", "{'window':'x','width':1,'height':1}", "title: required");
+    FAIL("window.open", "{'window':'x','title':1,'width':1,'height':1}", "title: must be a string");
+    FAIL("window.open", "{'window':'x','title':'','width':0,'height':1}", "width: must be a number above zero");
+    FAIL("window.open", "{'window':'x','title':'','width':1,'height':-5}", "height: must be a number above zero");
+    FAIL("window.open", "{'window':'x','title':'','width':1}", "height: required");
+    FAIL("window.open", "{'window':'x','title':'','width':1,'height':1,'x':0}", "x: unknown member");
+    CHECK(!store_exists(store, window("x")));
+
+    /* An empty title is allowed. */
+    OK("window.open", "{'window':'x','title':'','width':1.5,'height':1}", "{'revision':4}");
+    CHECK(hud_value_equal(*store_get(store, window("x"), HUD_KEY_WIDTH), hud_number(1.5)));
+
+    snapshot("main", before);
+    FAIL("window.close", "{'window':'nope'}", "window: unknown window 'nope'");
+    FAIL("window.close", "{}", "window: required");
+    FAIL("window.close", "{'window':'main','x':1}", "x: unknown member");
+    snapshot("main", after);
+    CHECK(strcmp(before, after) == 0);
+
+    OK("window.close", "{'window':'x'}", "{}");
+    CHECK(!store_exists(store, window("x")));
+    FAIL("view.set", "{'window':'x','root':{'type':'row'}}", "window: unknown window 'x'");
+    FAIL("state.get", "{'window':'x'}", "window: unknown window 'x'");
+
+    /* A closed name can be opened again. */
+    OK("window.open", "{'window':'x','title':'','width':1,'height':1}", "{'revision':4}");
+    end();
+}
+
+static void test_view_set(void)
+{
+    char before[SNAPSHOT_SIZE], after[SNAPSHOT_SIZE];
+
+    begin_view();
+    CHECK(strcmp(children("col"), "r1,r2,b") == 0);
+
+    /* Replacing the view. */
+    OK("view.set",
+       "{'window':'main','root':{'type':'panel','id':'p','background':'#AABBCC','radius':4,'grow':1,"
+       "'children':[{'type':'button','id':'b','disabled':false,'on':['click','click']}]}}",
+       "{'revision':16}");
+    CHECK(!store_exists(store, node("main", "col")));
+    CHECK(strcmp(children("p"), "b") == 0);
+    CHECK(value("p", HUD_KEY_BACKGROUND)->as.number == (double)0xAABBCCFF);
+    CHECK(hud_value_equal(*value("b", HUD_KEY_DISABLED), hud_bool(false)));
+
+    /* Colours in either case, with and without alpha. null sets nothing. */
+    OK("view.set",
+       "{'window':'main','root':{'type':'row','children':[{'type':'box','id':'a','background':'#aabbcc80'},"
+       "{'type':'box','id':'c','background':'#00000000','radius':null}]}}",
+       "{'revision':22}");
+    CHECK(value("a", HUD_KEY_BACKGROUND)->as.number == (double)0xAABBCC80);
+    CHECK(value("c", HUD_KEY_BACKGROUND)->as.number == 0);
+    CHECK(!value("c", HUD_KEY_RADIUS));
+
+    snapshot("main", before);
+    FAIL("view.set", "{'window':'main'}", "root: required");
+    FAIL("view.set", "{'window':'main','root':[]}", "root: must be an object");
+    FAIL("view.set", "{'window':'main','root':{}}", "root.type: required");
+    FAIL("view.set", "{'window':'main','root':{'type':5}}", "root.type: must be a string");
+    FAIL("view.set", "{'window':'main','root':{'type':'button'}}", "root.type: must be a layout, not 'button'");
+    FAIL("view.set", "{'window':'main','root':{'type':'box'}}", "root.type: must be a layout, not 'box'");
+    FAIL("view.set", "{'window':'main','root':{'type':'colunm'}}", "root.type: unknown type 'colunm'");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','id':''}}", "root.id: must be a non-empty string");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','colour':'#000000'}}",
+         "root.colour: not a property of row");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','padding':-1}}",
+         "root.padding: must be a number, zero or more");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','padding':'1'}}",
+         "root.padding: must be a number, zero or more");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','on':['click']}}", "root.on[0]: row has no event 'click'");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':{}}}", "root.children: must be an array");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[1]}}", "root.children[0]: must be an object");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'row'},{'type':'colunm'}]}}",
+         "root.children[1].type: unknown type 'colunm'");
+    FAIL("view.set",
+         "{'window':'main','root':{'type':'row','children':[{'type':'row'},{'type':'column','padding':true}]}}",
+         "root.children[1].padding: must be a number, zero or more");
+    FAIL("view.set",
+         "{'window':'main','root':{'type':'row','children':[{'type':'row','children':[{'type':'box','children':[]}]}]}}",
+         "root.children[0].children[0].children: box cannot have children");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'button','on':'click'}]}}",
+         "root.children[0].on: must be an array");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'button','on':['click',1]}]}}",
+         "root.children[0].on[1]: must be a string");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'button','on':['hover']}]}}",
+         "root.children[0].on[0]: button has no event 'hover'");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'button','disabled':1}]}}",
+         "root.children[0].disabled: must be true or false");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'box','id':'a'},{'type':'box','id':'a'}]}}",
+         "root.children[1].id: 'a' is already used in this window");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','id':'a','children':[{'type':'box','id':'a'}]}}",
+         "root.children[0].id: 'a' is already used in this window");
+    static const char *const bad_colors[] = {"'#abc'", "'aabbcc'", "'#aabbc'", "'#aabbccd'", "'#gg0000'", "'#aabbcc0g'", "1"};
+    for (size_t i = 0; i < sizeof bad_colors / sizeof *bad_colors; i++) {
+        char params[256];
+        snprintf(params, sizeof params, "{'window':'main','root':{'type':'panel','background':%s}}", bad_colors[i]);
+        FAIL("view.set", params, "root.background: must be a color, '#RRGGBB' or '#RRGGBBAA'");
+    }
+    FAIL("view.set", "{'window':'main','root':{'type':'row'},'x':1}", "x: unknown member");
+    FAIL("view.set", "{'root':{'type':'row'}}", "window: required");
+
+    /* None of the failures changed the view. */
+    snapshot("main", after);
+    CHECK(strcmp(before, after) == 0);
+    end();
+}
+
+static void test_patch(void)
+{
+    begin_view();
+    OK("view.patch", "{'window':'main','ops':[]}", "{'revision':8}");
+
+    /* insert without and with before */
+    OK("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'r1','node':{'type':'box','id':'x'}}]}",
+       "{'revision':9}");
+    OK("view.patch",
+       "{'window':'main','ops':[{'op':'insert','parent':'r1','before':'x','node':{'type':'box','id':'y'}}]}",
+       "{'revision':10}");
+    CHECK(strcmp(children("r1"), "y,x") == 0);
+
+    /* move without and with before */
+    OK("view.patch", "{'window':'main','ops':[{'op':'move','node':'x','parent':'r2'}]}", "{'revision':11}");
+    OK("view.patch", "{'window':'main','ops':[{'op':'move','node':'b','parent':'r2','before':'x'}]}",
+       "{'revision':12}");
+    CHECK(strcmp(children("r1"), "y") == 0);
+    CHECK(strcmp(children("r2"), "b,x") == 0);
+    CHECK(strcmp(children("col"), "r1,r2") == 0);
+
+    /* Later ops see the effects of earlier ones. */
+    OK("view.patch",
+       "{'window':'main','ops':["
+       "{'op':'insert','parent':'r1','node':{'type':'box','id':'z'}},"
+       "{'op':'set','node':'z','props':{'background':'#000000'}},"
+       "{'op':'move','node':'z','parent':'r2','before':'x'},"
+       "{'op':'insert','parent':'r1','before':'y','node':{'type':'box','id':'w'}}]}",
+       "{'revision':16}");
+    CHECK(strcmp(children("r1"), "w,y") == 0);
+    CHECK(strcmp(children("r2"), "b,z,x") == 0);
+    CHECK(value("z", HUD_KEY_BACKGROUND)->as.number == (double)0x000000FF);
+
+    /* set, and null restores the default. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'r2','props':{'padding':0,'gap':3}}]}",
+       "{'revision':18}");
+    CHECK(hud_value_equal(*value("r2", HUD_KEY_PADDING), hud_number(0)));
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'r2','props':{'padding':null}}]}",
+       "{'revision':19}");
+    CHECK(!value("r2", HUD_KEY_PADDING));
+    CHECK(hud_value_equal(*value("r2", HUD_KEY_GAP), hud_number(3)));
+
+    /* remove takes everything below, so its IDs are free again. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'remove','node':'r1'}]}", "{'revision':20}");
+    CHECK(!store_exists(store, node("main", "y")));
+    OK("view.patch",
+       "{'window':'main','ops':[{'op':'insert','parent':'r2','node':{'type':'row','id':'y','children':[{'type':'box','id':'w'}]}},"
+       "{'op':'remove','node':'w'},{'op':'insert','parent':'y','node':{'type':'box','id':'w'}}]}",
+       "{'revision':24}");
+    CHECK(strcmp(children("r2"), "b,z,x,y") == 0);
+    CHECK(strcmp(children("y"), "w") == 0);
+    end();
+}
+
+static void test_patch_errors(void)
+{
+    char before[SNAPSHOT_SIZE], after[SNAPSHOT_SIZE];
+
+    begin_view();
+    OK("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'r1','node':{'type':'row','id':'inner'}}]}",
+       "{'revision':9}");
+    snapshot("main", before);
+
+    FAIL("view.patch", "{'window':'nope','ops':[]}", "window: unknown window 'nope'");
+    FAIL("view.patch", "{'window':'main'}", "ops: required");
+    FAIL("view.patch", "{'window':'main','ops':{}}", "ops: must be an array");
+    FAIL("view.patch", "{'window':'main','ops':[1]}", "ops[0]: must be an object");
+    FAIL("view.patch", "{'window':'main','ops':[{}]}", "ops[0].op: required");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'frob'}]}", "ops[0].op: unknown operation 'frob'");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'remove','node':'b','extra':1}]}", "ops[0].extra: unknown member");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'remove','node':'b','props':{}}]}", "ops[0].props: unknown member");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'remove'}]}", "ops[0].node: required");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'remove','node':''}]}", "ops[0].node: must be a non-empty string");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'remove','node':'nope'}]}", "ops[0].node: unknown node 'nope'");
+
+    /* set */
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'b'}]}", "ops[0].props: required");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'b','props':[]}]}", "ops[0].props: must be an object");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'nope','props':{}}]}", "ops[0].node: unknown node 'nope'");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'b','props':{'colour':1}}]}",
+         "ops[0].props.colour: not a property of box");
+    static const char *const not_props[] = {"type", "id", "on", "children"};
+    for (size_t i = 0; i < 4; i++) {
+        char params[256], message[256];
+        snprintf(params, sizeof params, "{'window':'main','ops':[{'op':'set','node':'b','props':{'%s':'x'}}]}", not_props[i]);
+        snprintf(message, sizeof message, "ops[0].props.%s: not a property of box", not_props[i]);
+        FAIL("view.patch", params, message);
+    }
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'b','props':{'radius':-1}}]}",
+         "ops[0].props.radius: must be a number, zero or more");
+
+    /* insert */
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','node':{'type':'box'}}]}", "ops[0].parent: required");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'main','node':{'type':'box'}}]}",
+         "ops[0].parent: unknown node 'main'");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'r1'}]}", "ops[0].node: required");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'b','node':{'type':'box'}}]}",
+         "ops[0].parent: box cannot have children");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'r1','before':'b','node':{'type':'box'}}]}",
+         "ops[0].before: not a child of the parent");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'r1','before':'nope','node':{'type':'box'}}]}",
+         "ops[0].before: unknown node 'nope'");
+    FAIL("view.patch",
+         "{'window':'main','ops':[{'op':'insert','parent':'r1','node':{'type':'box'}},"
+         "{'op':'insert','parent':'r1','node':{'type':'colunm'}}]}",
+         "ops[1].node.type: unknown type 'colunm'");
+    FAIL("view.patch",
+         "{'window':'main','ops':[{'op':'insert','parent':'r1','node':{'type':'box'}},"
+         "{'op':'insert','parent':'r2','node':{'type':'row','children':[{'type':'row'},{'type':'row','gap':'x'}]}}]}",
+         "ops[1].node.children[1].gap: must be a number, zero or more");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'r1','node':{'type':'box','id':'b'}}]}",
+         "ops[0].node.id: 'b' is already used in this window");
+
+    /* move */
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'r1'}]}", "ops[0].parent: required");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'r1','parent':'r1'}]}",
+         "ops[0].parent: cannot move a node inside itself");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'r1','parent':'inner'}]}",
+         "ops[0].parent: cannot move a node inside itself");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'col','parent':'r2'}]}",
+         "ops[0].parent: cannot move a node inside itself");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'b','parent':'r1','before':'b'}]}",
+         "ops[0].before: cannot be the node being moved");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'b','parent':'col','before':'b'}]}",
+         "ops[0].before: cannot be the node being moved");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'b','parent':'r2','before':'inner'}]}",
+         "ops[0].before: not a child of the parent");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'r2','parent':'b'}]}",
+         "ops[0].parent: box cannot have children");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'b','parent':'r1','node2':1}]}",
+         "ops[0].node2: unknown member");
+
+    /* A patch whose last op fails changes nothing, including the revision. */
+    FAIL("view.patch",
+         "{'window':'main','ops':["
+         "{'op':'set','node':'b','props':{'background':'#111111','radius':2}},"
+         "{'op':'insert','parent':'r2','node':{'type':'box','id':'q'}},"
+         "{'op':'remove','node':'inner'},"
+         "{'op':'move','node':'b','parent':'r1'},"
+         "{'op':'set','node':'col','props':{'padding':null}},"
+         "{'op':'set','node':'q','props':{'radius':'big'}}]}",
+         "ops[5].props.radius: must be a number, zero or more");
+    snapshot("main", after);
+    CHECK(strcmp(before, after) == 0);
+    OK("state.get", "{'window':'main'}", "{'revision':9,'window':{'width':480,'height':320}}");
+
+    /* A failed view.set keeps the old view. */
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'box','id':'b'},{'type':'nope'}]}}",
+         "root.children[1].type: unknown type 'nope'");
+    snapshot("main", after);
+    CHECK(strcmp(before, after) == 0);
+    end();
+}
+
+static void test_state_get(void)
+{
+    begin_main();
+    OK("state.get", "{'window':'main'}", "{'revision':4,'window':{'width':480,'height':320}}");
+    OK("state.get", "{'window':'main','since':0}", "{'revision':4,'window':{'width':480,'height':320}}");
+    OK("state.get", "{'window':'main','since':2}", "{'revision':4,'window':{'width':480,'height':320}}");
+    OK("state.get", "{'window':'main','since':3}", "{'revision':4,'window':{'height':320}}");
+    OK("state.get", "{'window':'main','since':4}", "{'revision':4,'window':{}}");
+    OK("state.get", "{'window':'main','since':1000}", "{'revision':4,'window':{}}");
+
+    /* Other changes raise the revision but not the window's values. */
+    OK("view.set", "{'window':'main','root':{'type':'row'}}", "{'revision':5}");
+    OK("state.get", "{'window':'main','since':4}", "{'revision':5,'window':{}}");
+
+    FAIL("state.get", "{'window':'main','since':-1}", "since: must be a whole number, zero or more");
+    FAIL("state.get", "{'window':'main','since':1.5}", "since: must be a whole number, zero or more");
+    FAIL("state.get", "{'window':'main','since':'1'}", "since: must be a whole number, zero or more");
+    FAIL("state.get", "{'window':'main','since':1e300}", "since: must be a whole number, zero or more");
+    FAIL("state.get", "{'window':'main','nodes':[]}", "nodes: unknown member");
+    FAIL("state.get", "{}", "window: required");
+    end();
+}
+
+static void test_notifications(void)
+{
+    begin();
+    /* Before hud.initialize, a failing notification has no reply. */
+    RAW("{'jsonrpc':'2.0','method':'view.set','params':{}}", "");
+    RAW("{'jsonrpc':'2.0','method':'hud.initialize','params':{'protocol':1,'app':{'id':'a','name':'b'}}}", "");
+    RAW("{'jsonrpc':'2.0','method':'window.open','params':{'window':'main','title':'','width':10,'height':10}}", "");
+    CHECK(store_exists(store, window("main")));
+
+    /* Failures without an id are logged, not answered. */
+    RAW("{'jsonrpc':'2.0','method':'window.open','params':{'window':'main','title':'','width':10,'height':10}}", "");
+    RAW("{'jsonrpc':'2.0','method':'view.set','params':{'window':'main','root':{'type':'nope'}}}", "");
+    RAW("{'jsonrpc':'2.0','method':'no.such','params':{}}", "");
+    RAW("{'jsonrpc':'2.0','method':'view.set','params':[]}", "");
+    CHECK(!store_exists(store, store_first_child(store, window("main"))));
+
+    /* Parse errors and invalid requests are answered with a null id. */
+    RAW("{'jsonrpc':'2.0','method'", "{'jsonrpc':'2.0','id':null,'error':{'code':-32700,'message':'not valid JSON'}}");
+    RAW("", "{'jsonrpc':'2.0','id':null,'error':{'code':-32700,'message':'not valid JSON'}}");
+    RAW("{'jsonrpc':'2.0'}",
+        "{'jsonrpc':'2.0','id':null,'error':{'code':-32600,'message':'not a valid JSON-RPC 2.0 request'}}");
+    RAW("[{'jsonrpc':'2.0','id':1,'method':'state.get'}]",
+        "{'jsonrpc':'2.0','id':null,'error':{'code':-32600,'message':'not a valid JSON-RPC 2.0 request'}}");
+    RAW("{'jsonrpc':'2.0','id':[],'method':'state.get'}",
+        "{'jsonrpc':'2.0','id':null,'error':{'code':-32600,'message':'not a valid JSON-RPC 2.0 request'}}");
+    /* An invalid request with a usable id is answered with it. */
+    RAW("{'jsonrpc':'1.0','id':'abc','method':'state.get'}",
+        "{'jsonrpc':'2.0','id':'abc','error':{'code':-32600,'message':'not a valid JSON-RPC 2.0 request'}}");
+    /* String ids work like numbers. */
+    RAW("{'jsonrpc':'2.0','id':'r1','method':'window.close','params':{'window':'main'}}",
+        "{'jsonrpc':'2.0','id':'r1','result':{}}");
+    end();
+}
+
+static void test_windows_share_ids(void)
+{
+    begin_main();
+    OK("window.open", "{'window':'other','title':'Other','width':100,'height':50}", "{'revision':4}");
+    const char *view = "{'type':'row','id':'r','children':[{'type':'box','id':'main'},{'type':'box','id':'other'}]}";
+    char params[512];
+    snprintf(params, sizeof params, "{'window':'main','root':%s}", view);
+    OK("view.set", params, "{'revision':7}");
+    snprintf(params, sizeof params, "{'window':'other','root':%s}", view);
+    OK("view.set", params, "{'revision':7}");
+
+    OK("view.patch", "{'window':'other','ops':[{'op':'set','node':'main','props':{'radius':3}}]}", "{'revision':8}");
+    CHECK(hud_value_equal(*store_get(store, node("other", "main"), HUD_KEY_RADIUS), hud_number(3)));
+    CHECK(!store_get(store, node("main", "main"), HUD_KEY_RADIUS));
+    OK("state.get", "{'window':'other'}", "{'revision':8,'window':{'width':100,'height':50}}");
+    OK("state.get", "{'window':'main'}", "{'revision':7,'window':{'width':480,'height':320}}");
+
+    /* A node may not be moved to another window: its parent is looked up in this one. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'remove','node':'other'}]}", "{'revision':8}");
+    CHECK(store_exists(store, node("other", "other")));
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'main','parent':'x'}]}",
+         "ops[0].parent: unknown node 'x'");
+
+    OK("window.close", "{'window':'main'}", "{}");
+    CHECK(store_exists(store, node("other", "r")));
+    end();
+}
+
+static void test_hostile_text(void)
+{
+    char params[4096], message[1024], name[512];
+
+    begin_main();
+
+    /* Long text is cut, with ... to show it. */
+    memset(name, 'a', 200);
+    name[200] = 0;
+    snprintf(params, sizeof params, "{'window':'main','root':{'type':'%s'}}", name);
+    snprintf(message, sizeof message, "root.type: unknown type '%.64s...'", name);
+    FAIL("view.set", params, message);
+
+    /* Exactly 64 bytes is not cut. */
+    name[64] = 0;
+    snprintf(params, sizeof params, "{'window':'%s'}", name);
+    snprintf(message, sizeof message, "window: unknown window '%s'", name);
+    FAIL("state.get", params, message);
+
+    /* A two-byte character at the limit is left out whole. */
+    memset(name, 'a', 63);
+    memcpy(name + 63, "\xC3\xA9tail", 7);
+    snprintf(params, sizeof params, "{'window':'%s'}", name);
+    snprintf(message, sizeof message, "window: unknown window '%.63s...'", name);
+    FAIL("state.get", params, message);
+
+    /* One that just fits is kept. */
+    memset(name, 'a', 62);
+    memcpy(name + 62, "\xC3\xA9", 3);
+    snprintf(params, sizeof params, "{'window':'%s'}", name);
+    snprintf(message, sizeof message, "window: unknown window '%s'", name);
+    FAIL("state.get", params, message);
+
+    /* A four-byte character across the limit. */
+    memset(name, 'a', 62);
+    memcpy(name + 62, "\xF0\x9F\x98\x80", 5);
+    snprintf(params, sizeof params, "{'window':'%s'}", name);
+    snprintf(message, sizeof message, "window: unknown window '%.62s...'", name);
+    FAIL("state.get", params, message);
+
+    /* NUL and other control characters become ?. */
+    FAIL("view.set", "{'window':'main','root':{'type':'a\\u0000b\\nc'}}", "root.type: unknown type 'a?b?c'");
+    FAIL("state.get", "{'window':'main','x\\u0000y':1}", "x?y: unknown member");
+    FAIL_CODE("a\\u0000b", "{}", -32601, "unknown method 'a?b'");
+
+    /* Quotes and backslashes in host text are escaped in the reply. */
+    FAIL("state.get", "{'window':'q\\'\\\\'}", "window: unknown window 'q'\\'");
+
+    /* Long member names in the path are cut too. */
+    memset(name, 'k', 100);
+    name[100] = 0;
+    snprintf(params, sizeof params, "{'window':'main','root':{'type':'row','%s':1}}", name);
+    snprintf(message, sizeof message, "root.%.64s...: not a property of row", name);
+    FAIL("view.set", params, message);
+
+    /* A path longer than the message is cut, and the reply is still valid. */
+    size_t len = (size_t)snprintf(params, sizeof params, "{'window':'main','root':");
+    for (int i = 0; i < 100; i++)
+        len += (size_t)snprintf(params + len, sizeof params - len, "{'type':'row','children':[");
+    len += (size_t)snprintf(params + len, sizeof params - len, "{'type':'nope'}");
+    for (int i = 0; i < 100; i++)
+        len += (size_t)snprintf(params + len, sizeof params - len, "]}");
+    snprintf(params + len, sizeof params - len, "}");
+    next_id++;
+    request("view.set", params);
+    hud_str got = session_receive(session, (hud_str){sent, strlen(sent)});
+    const char *start = "{\"jsonrpc\":\"2.0\",\"id\":";
+    CHECK(got.len > 500 && memcmp(got.data, start, strlen(start)) == 0 && got.data[got.len - 1] == '\n');
+    char *reply = malloc(got.len + 1);
+    memcpy(reply, got.data, got.len);
+    reply[got.len] = 0;
+    CHECK(strstr(reply, "-32602") && strstr(reply, "\"message\":\"root.children[0].children[0]."));
+    free(reply);
+    CHECK(!store_exists(store, store_first_child(store, window("main"))));
+    end();
+}
+
+int main(void)
+{
+    test_example();
+    test_state_rules();
+    test_initialize_errors();
+    test_window();
+    test_view_set();
+    test_patch();
+    test_patch_errors();
+    test_state_get();
+    test_notifications();
+    test_windows_share_ids();
+    test_hostile_text();
+    return 0;
+}

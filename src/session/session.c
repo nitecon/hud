@@ -1,0 +1,286 @@
+#include "session_private.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "state.h"
+
+/* Values only the methods check */
+
+static bool is_positive_size(hud_value v)
+{
+    return session_is_size(v) && v.as.number > 0;
+}
+
+static bool is_whole(hud_value v)
+{
+    return session_is_size(v) && v.as.number <= 9007199254740992.0 &&
+           v.as.number == (double)(uint64_t)v.as.number;
+}
+
+static bool is_version_1(hud_value v)
+{
+    return v.type == HUD_VALUE_NUMBER && v.as.number == 1;
+}
+
+/* Methods. Each writes its result after success. */
+
+static void write_revision(hud_session *s, hud_handle window)
+{
+    protocol_begin_object(s->writer);
+    protocol_key(s->writer, HUD_STR("revision"));
+    protocol_value(s->writer, hud_number((double)store_revision(s->store, window)));
+    protocol_end_object(s->writer);
+}
+
+static bool initialize(hud_session *s, const protocol_json *params)
+{
+    static const char *const members[] = {"protocol", "app", NULL};
+    static const char *const app_members[] = {"id", "name", NULL};
+    hud_value value;
+    size_t mark;
+
+    if (!session_only_members(s, params, members) ||
+        !session_scalar_member(s, params, "protocol", true, is_version_1, "only version 1 is supported", &value))
+        return false;
+
+    /* The app is checked but not kept: nothing needs it yet. */
+    const protocol_json *app = session_enter(s, params, "app", &mark);
+    bool ok = session_require(s, app, PROTOCOL_OBJECT) && session_only_members(s, app, app_members) &&
+              session_scalar_member(s, app, "id", true, session_is_name, SESSION_NAME, &value) &&
+              session_scalar_member(s, app, "name", true, session_is_name, SESSION_NAME, &value);
+    session_path_pop(s, mark);
+    if (!ok)
+        return false;
+
+    protocol_begin_object(s->writer);
+    protocol_key(s->writer, HUD_STR("protocol"));
+    protocol_value(s->writer, hud_number(1));
+    protocol_key(s->writer, HUD_STR("version"));
+    protocol_value(s->writer, hud_string(HUD_STR(HUD_VERSION)));
+    protocol_end_object(s->writer);
+    return true;
+}
+
+static bool window_open(hud_session *s, const protocol_json *params)
+{
+    static const char *const members[] = {"window", "title", "width", "height", NULL};
+    static const char *const size = "must be a number above zero";
+    hud_value name, title, width, height;
+
+    if (!session_only_members(s, params, members) ||
+        !session_scalar_member(s, params, "window", true, session_is_name, SESSION_NAME, &name) ||
+        !session_scalar_member(s, params, "title", true, session_is_string, "must be a string", &title) ||
+        !session_scalar_member(s, params, "width", true, is_positive_size, size, &width) ||
+        !session_scalar_member(s, params, "height", true, is_positive_size, size, &height))
+        return false;
+
+    if (store_exists(s->store, store_find(s->store, HUD_NO_HANDLE, name.as.string))) {
+        session_path_key(s, HUD_STR("window"));
+        session_fail_quoted(s, "", name.as.string);
+        session_add(s, HUD_STR(" is already open"));
+        return false;
+    }
+
+    hud_handle window = store_create(s->store, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, name.as.string);
+    store_set(s->store, window, HUD_KEY_TITLE, title);
+    store_set(s->store, window, HUD_KEY_WIDTH, width);
+    store_set(s->store, window, HUD_KEY_HEIGHT, height);
+    write_revision(s, window);
+    return true;
+}
+
+static bool window_close(hud_session *s, const protocol_json *params)
+{
+    static const char *const members[] = {"window", NULL};
+    hud_handle window;
+
+    if (!session_only_members(s, params, members) || !session_node_member(s, params, "window", HUD_NO_HANDLE, true, &window))
+        return false;
+    store_delete(s->store, window);
+    protocol_begin_object(s->writer);
+    protocol_end_object(s->writer);
+    return true;
+}
+
+static bool view_set(hud_session *s, const protocol_json *params)
+{
+    static const char *const members[] = {"window", "root", NULL};
+    hud_handle window;
+    size_t mark;
+
+    if (!session_only_members(s, params, members) || !session_node_member(s, params, "window", HUD_NO_HANDLE, true, &window))
+        return false;
+
+    while (store_exists(s->store, store_first_child(s->store, window)))
+        store_delete(s->store, store_first_child(s->store, window));
+
+    const protocol_json *root = session_enter(s, params, "root", &mark);
+    bool ok = root ? session_create_node(s, root, window, window, HUD_NO_HANDLE, true) : session_fail(s, "required");
+    session_path_pop(s, mark);
+    if (ok)
+        write_revision(s, window);
+    return ok;
+}
+
+static bool view_patch(hud_session *s, const protocol_json *params)
+{
+    static const char *const members[] = {"window", "ops", NULL};
+    hud_handle window;
+    size_t mark;
+
+    if (!session_only_members(s, params, members) || !session_node_member(s, params, "window", HUD_NO_HANDLE, true, &window))
+        return false;
+
+    const protocol_json *ops = session_enter(s, params, "ops", &mark);
+    protocol_iterator items = protocol_iterate(ops);
+    hud_str key;
+    const protocol_json *op;
+    bool ok = session_require(s, ops, PROTOCOL_ARRAY);
+
+    for (size_t i = 0; ok && protocol_next(&items, &key, &op); i++) {
+        size_t op_mark = session_path_index(s, i);
+        ok = session_apply_op(s, op, window);
+        session_path_pop(s, op_mark);
+    }
+    session_path_pop(s, mark);
+    if (ok)
+        write_revision(s, window);
+    return ok;
+}
+
+static bool state_get(hud_session *s, const protocol_json *params)
+{
+    static const char *const members[] = {"window", "since", NULL};
+    static const struct {
+        hud_str name;
+        hud_key key;
+    } values[] = {{HUD_STR("width"), HUD_KEY_WIDTH}, {HUD_STR("height"), HUD_KEY_HEIGHT}};
+    hud_handle window;
+    hud_value since = hud_number(0);
+
+    if (!session_only_members(s, params, members) ||
+        !session_node_member(s, params, "window", HUD_NO_HANDLE, true, &window) ||
+        !session_scalar_member(s, params, "since", false, is_whole, "must be a whole number, zero or more", &since))
+        return false;
+
+    protocol_begin_object(s->writer);
+    protocol_key(s->writer, HUD_STR("revision"));
+    protocol_value(s->writer, hud_number((double)store_revision(s->store, window)));
+    protocol_key(s->writer, HUD_STR("window"));
+    protocol_begin_object(s->writer);
+    for (size_t i = 0; i < sizeof values / sizeof *values; i++) {
+        uint16_t key = (uint16_t)values[i].key;
+        const hud_value *value = store_get(s->store, window, key);
+        if (value && store_value_revision(s->store, window, key) > (uint64_t)since.as.number) {
+            protocol_key(s->writer, values[i].name);
+            protocol_value(s->writer, *value);
+        }
+    }
+    protocol_end_object(s->writer);
+    protocol_end_object(s->writer);
+    return true;
+}
+
+typedef struct {
+    const char *name;
+    bool (*run)(hud_session *s, const protocol_json *params);
+} method;
+
+static const method methods[] = {
+    {"hud.initialize", initialize},
+    {"window.open", window_open},
+    {"window.close", window_close},
+    {"view.set", view_set},
+    {"view.patch", view_patch},
+    {"state.get", state_get},
+};
+
+/* Messages */
+
+static bool handle(hud_session *s, const protocol_message *message, protocol_status status)
+{
+    const method *m = NULL;
+    for (size_t i = 0; i < sizeof methods / sizeof *methods; i++)
+        if (hud_str_equal(message->method, session_cstr(methods[i].name)))
+            m = &methods[i];
+
+    if (!m) {
+        session_error_begin(s, PROTOCOL_METHOD_NOT_FOUND);
+        session_add(s, HUD_STR("unknown method "));
+        session_add_quoted(s, message->method);
+        return false;
+    }
+
+    int next = CONNECTION_READY;
+    bool allowed = m->run == initialize
+                       ? state_next(&state_connection, s->connection, CONNECTION_INITIALIZE, &next)
+                       : s->connection == CONNECTION_READY;
+    if (!allowed) {
+        session_error_begin(s, PROTOCOL_NOT_ALLOWED);
+        session_add(s, session_cstr(m->name));
+        session_add(s, HUD_STR(" is not allowed while "));
+        session_add(s, session_cstr(state_name(&state_connection, s->connection)));
+        return false;
+    }
+    if (status == PROTOCOL_INVALID_PARAMS) {
+        session_path_key(s, HUD_STR("params"));
+        return session_fail(s, "must be an object");
+    }
+
+    protocol_begin_result(s->writer, message->id);
+    store_begin(s->store);
+    bool ok = m->run(s, message->params);
+    if (ok) {
+        store_commit(s->store);
+        s->connection = next;
+    } else {
+        store_rollback(s->store);
+    }
+    return ok;
+}
+
+hud_session *session_new(hud_store *store)
+{
+    hud_session *s = hud_realloc(NULL, 1, sizeof *s);
+    *s = (hud_session){.store = store, .writer = protocol_writer_new(), .connection = CONNECTION_WAITING};
+    return s;
+}
+
+void session_free(hud_session *s)
+{
+    if (!s)
+        return;
+    protocol_writer_free(s->writer);
+    free(s);
+}
+
+hud_str session_receive(hud_session *s, hud_str line)
+{
+    protocol_message message;
+    protocol_status status = protocol_parse(line, &message);
+    /* JSON-RPC answers these even without an id. */
+    bool always_reply = status == PROTOCOL_PARSE_ERROR || status == PROTOCOL_INVALID_REQUEST;
+    hud_str reply = {"", 0};
+    bool ok = false;
+
+    s->path.len = 0;
+    if (always_reply) {
+        session_error_begin(s, status);
+        session_add(s, status == PROTOCOL_PARSE_ERROR ? HUD_STR("not valid JSON")
+                                              : HUD_STR("not a valid JSON-RPC 2.0 request"));
+    } else {
+        ok = handle(s, &message, status);
+    }
+
+    if (ok && message.id) {
+        reply = protocol_finish(s->writer);
+    } else if (!ok && (message.id || always_reply)) {
+        protocol_write_error(s->writer, message.id, s->code, (hud_str){s->message.data, s->message.len});
+        reply = protocol_finish(s->writer);
+    } else if (!ok) {
+        fprintf(stderr, "hud: %.*s\n", (int)s->message.len, s->message.data);
+    }
+    protocol_message_free(&message);
+    return reply;
+}

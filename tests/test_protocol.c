@@ -362,6 +362,10 @@ static void test_read_scalars(void)
     CHECK(protocol_member(p, S("")) == NULL);
     CHECK(protocol_member(protocol_member(p, S("a")), S("s")) == NULL);
     CHECK(protocol_member(protocol_member(p, S("i")), S("s")) == NULL);
+
+    /* NULL, as for an absent member. */
+    CHECK(hud_value_equal(protocol_scalar(NULL), hud_none()));
+    CHECK(protocol_member(NULL, S("s")) == NULL);
     protocol_message_free(&message);
 }
 
@@ -416,6 +420,8 @@ static void test_iterate(void)
     it = protocol_iterate(protocol_member(message.params, S("empty")));
     CHECK(it.remaining == 0 && !protocol_next(&it, &key, &value));
     it = protocol_iterate(protocol_member(message.params, S("num")));
+    CHECK(it.remaining == 0 && !protocol_next(&it, &key, &value));
+    it = protocol_iterate(NULL);
     CHECK(it.remaining == 0 && !protocol_next(&it, &key, &value));
     protocol_message_free(&message);
 }

@@ -59,7 +59,8 @@ typedef enum {
     HUD_KEY_PADDING, HUD_KEY_GAP,
     HUD_KEY_BACKGROUND, HUD_KEY_RADIUS,
     HUD_KEY_DISABLED,
-    HUD_KEY_ON_CLICK
+    HUD_KEY_ON_CLICK,
+    HUD_KEY_TITLE
 } hud_key;
 
 /* What the host may give a property. */
@@ -91,6 +92,9 @@ typedef struct {
     const hud_event *events;
     size_t event_count;
 } hud_type;
+
+/* The store type of a window, the root of each tree. */
+enum { HUD_WINDOW_TYPE = 1 };
 
 /* Type IDs start here for each module, so the owner of a node is known from its type. */
 enum { HUD_LAYOUT_TYPES = 0x100, HUD_WIDGET_TYPES = 0x200, HUD_PRIMITIVE_TYPES = 0x300 };

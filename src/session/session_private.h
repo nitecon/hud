@@ -1,0 +1,65 @@
+/* Private to session: what its files share. */
+#ifndef HUD_SESSION_PRIVATE_H
+#define HUD_SESSION_PRIVATE_H
+
+#include "protocol.h"
+#include "session.h"
+#include "store.h"
+
+enum { SESSION_BUFFER_SIZE = 512 };
+
+/* Text that is cut, between characters, when full. */
+typedef struct {
+    char data[SESSION_BUFFER_SIZE];
+    size_t len;
+} session_buffer;
+
+struct hud_session {
+    hud_store *store;
+    protocol_writer *writer;
+    int connection;
+    session_buffer path; /* where the value being read is, such as root.children[1] */
+    protocol_status code;
+    session_buffer message; /* the error, when there is one */
+};
+
+#define SESSION_NAME "must be a non-empty string"
+
+/* session_read.c */
+
+hud_str session_cstr(const char *text);
+
+/* The path. Each push returns a mark to restore it with session_path_pop. */
+size_t session_path_key(hud_session *s, hud_str name);
+size_t session_path_index(hud_session *s, size_t index);
+void session_path_pop(hud_session *s, size_t mark);
+
+/* Errors. A message starts with the path, and is added to in pieces. Host
+   text is quoted, and cut if long. */
+void session_error_begin(hud_session *s, protocol_status code);
+void session_add(hud_session *s, hud_str text);
+void session_add_quoted(hud_session *s, hud_str host_text);
+bool session_fail(hud_session *s, const char *problem); /* INVALID_PARAMS; returns false */
+bool session_fail_quoted(hud_session *s, const char *problem, hud_str host_text);
+
+bool session_is_name(hud_value v);
+bool session_is_string(hud_value v);
+bool session_is_size(hud_value v);
+
+/* Members. The path names the object they are in. */
+bool session_require(hud_session *s, const protocol_json *json, protocol_kind kind);
+bool session_only_members(hud_session *s, const protocol_json *object, const char *const *names);
+const protocol_json *session_enter(hud_session *s, const protocol_json *object, const char *name,
+                                   size_t *mark);
+bool session_scalar_member(hud_session *s, const protocol_json *object, const char *name, bool required,
+                           bool (*check)(hud_value), const char *problem, hud_value *value);
+bool session_node_member(hud_session *s, const protocol_json *object, const char *name,
+                         hud_handle window, bool required, hud_handle *node);
+
+/* session_view.c */
+
+bool session_create_node(hud_session *s, const protocol_json *json, hud_handle window,
+                         hud_handle parent, hud_handle before, bool must_be_layout);
+bool session_apply_op(hud_session *s, const protocol_json *op, hud_handle window);
+
+#endif

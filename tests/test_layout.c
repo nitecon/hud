@@ -62,5 +62,15 @@ int main(void)
     CHECK(!layout_type(HUD_STR("rows")));
     CHECK(!layout_type(HUD_STR("button")));
     CHECK(!layout_type(HUD_STR("box")));
+
+    /* Lookup by ID finds the same type, and nothing outside the module. */
+    CHECK(layout_type_by_id(layout_type(HUD_STR("row"))->id) == layout_type(HUD_STR("row")));
+    CHECK(layout_type_by_id(layout_type(HUD_STR("column"))->id) == layout_type(HUD_STR("column")));
+    CHECK(layout_type_by_id(layout_type(HUD_STR("panel"))->id) == layout_type(HUD_STR("panel")));
+    CHECK(!layout_type_by_id(0));
+    CHECK(!layout_type_by_id(1));
+    CHECK(!layout_type_by_id(0x200));
+    CHECK(!layout_type_by_id(0x300));
+    CHECK(!layout_type_by_id(0x103));
     return 0;
 }

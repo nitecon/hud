@@ -69,9 +69,12 @@ target_link_libraries(protocol PRIVATE yyjson)
 hud_module(primitives)
 hud_module(widgets)
 hud_module(layout)
+hud_module(session layout widgets primitives protocol store state)
 
 add_executable(hud src/main.c)
-target_compile_definitions(hud PRIVATE HUD_VERSION="${PROJECT_VERSION}")
+# The session test compares the version in replies, so it needs it too.
+set_property(TARGET hud session test_session APPEND PROPERTY
+  COMPILE_DEFINITIONS HUD_VERSION="${PROJECT_VERSION}")
 add_test(NAME version COMMAND hud --version)
 set_tests_properties(version PROPERTIES
   PASS_REGULAR_EXPRESSION "^hud ${PROJECT_VERSION}[\r\n]+$")

@@ -38,5 +38,13 @@ int main(void)
     CHECK(!primitives_type(HUD_STR("column")));
     CHECK(!primitives_type(HUD_STR("panel")));
     CHECK(!primitives_type(HUD_STR("button")));
+
+    /* Lookup by ID finds the same type, and nothing outside the module. */
+    CHECK(primitives_type_by_id(primitives_type(HUD_STR("box"))->id) == primitives_type(HUD_STR("box")));
+    CHECK(!primitives_type_by_id(0));
+    CHECK(!primitives_type_by_id(1));
+    CHECK(!primitives_type_by_id(0x100));
+    CHECK(!primitives_type_by_id(0x200));
+    CHECK(!primitives_type_by_id(0x301));
     return 0;
 }

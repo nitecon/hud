@@ -1,0 +1,284 @@
+#include "session_private.h"
+
+#include "layout.h"
+#include "primitives.h"
+#include "widgets.h"
+
+/* Types */
+
+static const hud_type *type_by_name(hud_str name)
+{
+    const hud_type *type = layout_type(name);
+    if (!type)
+        type = widgets_type(name);
+    if (!type)
+        type = primitives_type(name);
+    return type;
+}
+
+static const hud_type *type_of(const hud_store *store, hud_handle node)
+{
+    uint16_t id = store_type(store, node);
+    const hud_type *type = layout_type_by_id(id);
+    if (!type)
+        type = widgets_type_by_id(id);
+    if (!type)
+        type = primitives_type_by_id(id);
+    return type;
+}
+
+/* "#RRGGBB" or "#RRGGBBAA" to 0xRRGGBBAA. */
+static bool parse_color(hud_str text, uint32_t *color)
+{
+    uint32_t value = 0;
+
+    if ((text.len != 7 && text.len != 9) || text.data[0] != '#')
+        return false;
+    for (size_t i = 1; i < text.len; i++) {
+        char c = text.data[i];
+        uint32_t digit;
+        if (c >= '0' && c <= '9')
+            digit = (uint32_t)(c - '0');
+        else if (c >= 'a' && c <= 'f')
+            digit = (uint32_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F')
+            digit = (uint32_t)(c - 'A' + 10);
+        else
+            return false;
+        value = value << 4 | digit;
+    }
+    *color = text.len == 7 ? value << 8 | 0xFF : value;
+    return true;
+}
+
+static bool cannot_have_children(hud_session *s, const hud_type *type)
+{
+    session_fail(s, "");
+    session_add(s, type->name);
+    session_add(s, HUD_STR(" cannot have children"));
+    return false;
+}
+
+/* Nodes */
+
+/* Sets a property from the host. The path names it. */
+static bool set_property(hud_session *s, const hud_type *type, hud_handle node, hud_str name,
+                         const protocol_json *json)
+{
+    const hud_property *property = hud_find_property(type, name);
+    hud_value value = protocol_scalar(json);
+    uint32_t color;
+
+    if (!property) {
+        session_fail(s, "not a property of ");
+        session_add(s, type->name);
+        return false;
+    }
+
+    /* null restores the default. */
+    bool is_null = protocol_kind_of(json) == PROTOCOL_SCALAR && value.type == HUD_VALUE_NONE;
+    if (!is_null) {
+        switch (property->kind) {
+        case HUD_PROPERTY_BOOL:
+            if (value.type != HUD_VALUE_BOOL)
+                return session_fail(s, "must be true or false");
+            break;
+        case HUD_PROPERTY_SIZE:
+            if (!session_is_size(value))
+                return session_fail(s, "must be a number, zero or more");
+            break;
+        case HUD_PROPERTY_COLOR:
+            if (value.type != HUD_VALUE_STRING || !parse_color(value.as.string, &color))
+                return session_fail(s, "must be a color, \"#RRGGBB\" or \"#RRGGBBAA\"");
+            value = hud_number(color);
+            break;
+        }
+    }
+    store_set(s->store, node, (uint16_t)property->key, value);
+    return true;
+}
+
+static bool set_events(hud_session *s, const hud_type *type, hud_handle node, const protocol_json *json)
+{
+    protocol_iterator items = protocol_iterate(json);
+    hud_str key;
+    const protocol_json *item;
+    bool ok = session_require(s, json, PROTOCOL_ARRAY);
+
+    for (size_t i = 0; ok && protocol_next(&items, &key, &item); i++) {
+        size_t mark = session_path_index(s, i);
+        hud_value name = protocol_scalar(item);
+        const hud_event *event = session_is_string(name) ? hud_find_event(type, name.as.string) : NULL;
+
+        if (event) {
+            store_set(s->store, node, (uint16_t)event->key, hud_bool(true));
+        } else if (!session_is_string(name)) {
+            ok = session_fail(s, "must be a string");
+        } else {
+            ok = session_fail(s, "");
+            session_add(s, type->name);
+            session_add(s, HUD_STR(" has no event "));
+            session_add_quoted(s, name.as.string);
+        }
+        session_path_pop(s, mark);
+    }
+    return ok;
+}
+
+static bool add_children(hud_session *s, const hud_type *type, hud_handle node, hud_handle window,
+                         const protocol_json *json)
+{
+    protocol_iterator items = protocol_iterate(json);
+    hud_str key;
+    const protocol_json *item;
+
+    if (!type->has_children)
+        return cannot_have_children(s, type);
+    bool ok = session_require(s, json, PROTOCOL_ARRAY);
+    for (size_t i = 0; ok && protocol_next(&items, &key, &item); i++) {
+        size_t mark = session_path_index(s, i);
+        ok = session_create_node(s, item, window, node, HUD_NO_HANDLE, false);
+        session_path_pop(s, mark);
+    }
+    return ok;
+}
+
+/* Creates the node that json describes, and everything in it, at the given
+   place. The path names json. */
+bool session_create_node(hud_session *s, const protocol_json *json, hud_handle window,
+                         hud_handle parent, hud_handle before, bool must_be_layout)
+{
+    hud_value type_name = hud_none(), id = hud_string(HUD_STR(""));
+    size_t mark;
+
+    if (!session_require(s, json, PROTOCOL_OBJECT) ||
+        !session_scalar_member(s, json, "type", true, session_is_string, "must be a string", &type_name))
+        return false;
+
+    const hud_type *type = type_by_name(type_name.as.string);
+    if (!type || (must_be_layout && !layout_type(type_name.as.string))) {
+        session_path_key(s, HUD_STR("type"));
+        return session_fail_quoted(s, type ? "must be a layout, not " : "unknown type ", type_name.as.string);
+    }
+
+    if (!session_scalar_member(s, json, "id", false, session_is_name, SESSION_NAME, &id))
+        return false;
+    if (store_exists(s->store, store_find(s->store, window, id.as.string))) {
+        session_path_key(s, HUD_STR("id"));
+        session_fail_quoted(s, "", id.as.string);
+        session_add(s, HUD_STR(" is already used in this window"));
+        return false;
+    }
+
+    hud_handle node = store_create(s->store, parent, before, type->id, id.as.string);
+    protocol_iterator members = protocol_iterate(json);
+    hud_str key;
+    const protocol_json *value;
+    bool ok = true;
+
+    while (ok && protocol_next(&members, &key, &value)) {
+        if (hud_str_equal(key, HUD_STR("type")) || hud_str_equal(key, HUD_STR("id")))
+            continue;
+        mark = session_path_key(s, key);
+        if (hud_str_equal(key, HUD_STR("on")))
+            ok = set_events(s, type, node, value);
+        else if (hud_str_equal(key, HUD_STR("children")))
+            ok = add_children(s, type, node, window, value);
+        else
+            ok = set_property(s, type, node, key, value);
+        session_path_pop(s, mark);
+    }
+    return ok;
+}
+
+/* Patch operations. The path names the operation. */
+
+/* Reads where a node goes: a parent that can have children, and optionally a
+   child of it to go before. moving is the node being moved, if any. */
+static bool place_members(hud_session *s, const protocol_json *op, hud_handle window,
+                          hud_handle moving, hud_handle *parent, hud_handle *before)
+{
+    if (!session_node_member(s, op, "parent", window, true, parent) ||
+        !session_node_member(s, op, "before", window, false, before))
+        return false;
+
+    const hud_type *type = type_of(s->store, *parent);
+    if (!type->has_children) {
+        session_path_key(s, HUD_STR("parent"));
+        return cannot_have_children(s, type);
+    }
+    for (hud_handle h = *parent; store_exists(s->store, h); h = store_parent(s->store, h)) {
+        if (hud_handle_equal(h, moving)) {
+            session_path_key(s, HUD_STR("parent"));
+            return session_fail(s, "cannot move a node inside itself");
+        }
+    }
+    if (!hud_handle_equal(*before, HUD_NO_HANDLE)) {
+        if (hud_handle_equal(*before, moving)) {
+            session_path_key(s, HUD_STR("before"));
+            return session_fail(s, "cannot be the node being moved");
+        }
+        if (!hud_handle_equal(store_parent(s->store, *before), *parent)) {
+            session_path_key(s, HUD_STR("before"));
+            return session_fail(s, "not a child of the parent");
+        }
+    }
+    return true;
+}
+
+bool session_apply_op(hud_session *s, const protocol_json *op, hud_handle window)
+{
+    static const char *const set_members[] = {"op", "node", "props", NULL};
+    static const char *const insert_members[] = {"op", "parent", "before", "node", NULL};
+    static const char *const remove_members[] = {"op", "node", NULL};
+    static const char *const move_members[] = {"op", "node", "parent", "before", NULL};
+    hud_value kind = hud_none();
+    hud_handle node, parent, before;
+    size_t mark;
+    bool ok;
+
+    if (!session_require(s, op, PROTOCOL_OBJECT) ||
+        !session_scalar_member(s, op, "op", true, session_is_name, SESSION_NAME, &kind))
+        return false;
+
+    if (hud_str_equal(kind.as.string, HUD_STR("set"))) {
+        if (!session_only_members(s, op, set_members) ||
+            !session_node_member(s, op, "node", window, true, &node))
+            return false;
+        const protocol_json *props = session_enter(s, op, "props", &mark);
+        const hud_type *type = type_of(s->store, node);
+        protocol_iterator members = protocol_iterate(props);
+        hud_str key;
+        const protocol_json *value;
+        ok = session_require(s, props, PROTOCOL_OBJECT);
+        while (ok && protocol_next(&members, &key, &value)) {
+            size_t key_mark = session_path_key(s, key);
+            ok = set_property(s, type, node, key, value);
+            session_path_pop(s, key_mark);
+        }
+    } else if (hud_str_equal(kind.as.string, HUD_STR("insert"))) {
+        if (!session_only_members(s, op, insert_members) ||
+            !place_members(s, op, window, HUD_NO_HANDLE, &parent, &before))
+            return false;
+        const protocol_json *json = session_enter(s, op, "node", &mark);
+        ok = json ? session_create_node(s, json, window, parent, before, false) : session_fail(s, "required");
+    } else if (hud_str_equal(kind.as.string, HUD_STR("remove"))) {
+        if (!session_only_members(s, op, remove_members) ||
+            !session_node_member(s, op, "node", window, true, &node))
+            return false;
+        store_delete(s->store, node);
+        return true;
+    } else if (hud_str_equal(kind.as.string, HUD_STR("move"))) {
+        if (!session_only_members(s, op, move_members) ||
+            !session_node_member(s, op, "node", window, true, &node) ||
+            !place_members(s, op, window, node, &parent, &before))
+            return false;
+        store_move(s->store, node, parent, before);
+        return true;
+    } else {
+        session_path_key(s, HUD_STR("op"));
+        return session_fail_quoted(s, "unknown operation ", kind.as.string);
+    }
+    session_path_pop(s, mark);
+    return ok;
+}

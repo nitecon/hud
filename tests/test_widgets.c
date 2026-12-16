@@ -43,5 +43,13 @@ int main(void)
     CHECK(!widgets_type(HUD_STR("column")));
     CHECK(!widgets_type(HUD_STR("panel")));
     CHECK(!widgets_type(HUD_STR("box")));
+
+    /* Lookup by ID finds the same type, and nothing outside the module. */
+    CHECK(widgets_type_by_id(widgets_type(HUD_STR("button"))->id) == widgets_type(HUD_STR("button")));
+    CHECK(!widgets_type_by_id(0));
+    CHECK(!widgets_type_by_id(1));
+    CHECK(!widgets_type_by_id(0x100));
+    CHECK(!widgets_type_by_id(0x300));
+    CHECK(!widgets_type_by_id(0x201));
     return 0;
 }
