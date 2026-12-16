@@ -83,11 +83,11 @@ The default font, default styles and shaders are embedded in the binary.
 |                                                                |
 |  Coordination   app, session                                   |
 |  ------------------------------------------------------------  |
-|  Layout         dock, split, panel, row, column, ...   PUBLIC  |
+|  Layout         dock, panel, row, column, ...          PUBLIC  |
 |  ------------------------------------------------------------  |
 |  Widgets        button, menu, text input, ...          PUBLIC  |
 |  ------------------------------------------------------------  |
-|  Primitives     box, text, image, gutter, ...          PUBLIC  |
+|  Primitives     box, text, image, divider, ...         PUBLIC  |
 |  ------------------------------------------------------------  |
 |  Systems        input, animation, paint, access                |
 |  ------------------------------------------------------------  |
@@ -208,9 +208,9 @@ Everything visible in a window is one of three kinds of node:
 
 | Kind | What it is | Examples | Built from |
 |---|---|---|---|
-| **Layout** | Divides an area and places things in it | main window areas, panel, row, split | Widgets, primitives and other layouts |
+| **Layout** | Divides an area and places things in it | main window areas, panel, row, column | Widgets, primitives and other layouts |
 | **Widget** | Something the user operates or reads a value from | button, menu, text input | Primitives |
-| **Primitive** | The smallest visual piece, with no meaning of its own | box, text, image, gutter | Systems |
+| **Primitive** | The smallest visual piece, with no meaning of its own | box, text, image, divider | Systems |
 
 Each window has one root layout, chosen by the host. A main window would typically use `dock`, and a small tool window might use a single `panel`. Layouts nest inside each other, and widgets and primitives go inside layouts.
 
@@ -350,10 +350,10 @@ The view is a tree of nodes that hud keeps between frames. Each node's type name
 
 | Kind | Types |
 |---|---|
-| Layouts: window structure | `dock` (sections around a centre, [§7.5](#75-surfaces-sections-and-depth)), `split` (two areas with a draggable gutter between them), `panel` (one surface), `popup` (floats above the window) |
+| Layouts: window structure | `dock` (sections around a centre, [§7.5](#75-surfaces-sections-and-depth)), `panel` (one surface), `popup` (floats above the window) |
 | Layouts: arrangement | `row`, `column`, `overlay` (stacked), `canvas` (given positions, [§7.5](#75-surfaces-sections-and-depth)), `scroll`, `list` |
 | Widgets | `button`, `checkbox`, `slider`, `text_input`, `progress`, `menu`, `menu_item`, `window_buttons` |
-| Primitives | `box`, `text`, `heading`, `image`, `divider`, `gutter`, `spacer` |
+| Primitives | `box`, `text`, `heading`, `image`, `divider`, `spacer` |
 
 `list` is virtualised. The host gives it an item count, and hud sends a `range_needed` event as the user scrolls. The host then inserts only those rows, so a list of a million rows costs about as much as the rows on screen.
 
@@ -377,8 +377,8 @@ Results are cached. A change only re-measures the affected nodes and stops where
 | `button`, `menu_item`, `text_input` and other widgets with content | 10 | 10 |
 | `heading` | 10 | |
 | `row`, `column`, `list` | 0 | 10 |
-| `dock`, `split`, `overlay`, `canvas`, `scroll` | 0 | 0 |
-| `text`, `box`, `image`, `divider`, `gutter`, `spacer` | none | |
+| `dock`, `overlay`, `canvas`, `scroll` | 0 | 0 |
+| `text`, `box`, `image`, `divider`, `spacer` | none | |
 
 - `padding` is the space between an item's edge and its content. `margin` is the space around an item, and is 0 for every type.
 - All are in logical units, so they scale with the display ([§8.1](#81-scaling-and-dpi)).
@@ -436,7 +436,7 @@ The host starts animations but never drives them.
 - **Transitions** are part of a style. When the property changes, hud moves smoothly to the new value.
 - **Keyframes** are sent with `animation.play` as a list of times, values and easing curves. hud sends an event on completion if asked.
 
-v1 animates opacity, colour, offset, scale and rotation. None of these affect layout, so animation stays cheap. If the OS asks for reduced motion, hud jumps straight to the final value.
+v1 animates opacity, colour, offset, scale and rotation. None of these affect layout, so animation stays cheap. The one exception is a section that opens or closes ([§7.8](#78-sections-that-open)), which hud moves itself. If the OS asks for reduced motion, hud jumps straight to the final value.
 
 ### 7.5 Surfaces, sections and depth
 
@@ -494,6 +494,86 @@ By default a window has the title bar of its OS. `window.open` with `"title_bar"
 On macOS `window_buttons` belongs on the left and elsewhere on the right. It places itself at the proper end of the row it is in, so one view suits every OS.
 
 Transparent windows ([§7.5](#75-surfaces-sections-and-depth)) use the same parts to be moved, resized and closed.
+
+### 7.7 Resizing sections
+
+A `dock` section along an edge with `"resizable": true` has a **handle** on its inner side. Dragging the handle moves the edge: the section grows and whatever is on the other side makes room, or the reverse. Between two neighbours in the centre, the handle of the first one moves the line between them.
+
+- **The handle** is the divider itself, so it takes no extra space. It can be grabbed a few units to either side, shows a resize cursor, and is highlighted while hovered or dragged. A section with a gap, margin or elevation, which has no divider, still has a handle along its edge.
+- **Limits:** `min` and `max` bound a section's size in the direction it is resized. A handle stops when either side reaches its limit. Without a `min` a section stops at 0.
+- **When the window is resized**, edge sections keep their size and the centre takes the difference. Neighbours in the centre keep their proportions.
+- **Double-clicking** a handle restores the size the host gave.
+
+hud moves the handle and arranges the content itself on every frame, so dragging is smooth however busy the host is. The new size belongs to the interaction state: `state.get` returns it, patches to other properties leave it alone, and setting the section's `width` or `height` replaces it.
+
+**The `resized` event.** Any node can ask for it with `"on": ["resized"]`. It is sent when the node's size changes for any reason: a handle, a section that opens, the window, or a patch.
+
+```json
+{"jsonrpc":"2.0","method":"event","params":{
+  "window":"main","revision":31,"node":"files","type":"resized",
+  "width":240,"height":560,"dragging":true}}
+```
+
+It is sent at most once per frame, with only the latest size. `dragging` is true while a handle is held, and one last event with false follows when it is released. A host that only saves the size can wait for that one.
+
+There is no separate type for a pair of resizable areas, because a `dock` inside a `dock` does the same.
+
+### 7.8 Sections that open
+
+A `dock` section along an edge can have two sizes: closed, its normal size, and open. A menu of icons that flies out to show its titles is one.
+
+| Property | Meaning |
+|---|---|
+| `open_size` | Its width, or height at the top or bottom, when open. This is what makes it a section that opens. |
+| `open` | Whether it is open. False by default. |
+| `open_as` | `"displace"`, the default, moves the neighbouring content aside. `"overlay"` leaves that content where it is and covers it. |
+| `open_on` | `"host"`, the default, changes only when the host sets `open`. `"hover"` also opens it after the pointer rests on it, and closes it after the pointer leaves. |
+
+- **The content is always arranged at the open size** and cut to what shows. With the icons at the left of each row, the titles are simply revealed, without moving or wrapping and without a second view for the closed form.
+- **An overlay** is drawn above its neighbours, with an elevation of 8 unless it has its own. It closes when the user clicks elsewhere or presses Escape.
+- **Opening and closing are animated**, unless the OS asks for reduced motion.
+- **Events:** a node that asks for `open_changed` is told when the user opens or closes it, with the new value.
+- With `resizable` as well, the handle changes the open size.
+
+### 7.9 Drag and drop
+
+Dragging has a source, a target and a **kind**, a name the host makes up, such as `"file"` or `"tab"`. A target accepts only the kinds it lists.
+
+| Property | On | Meaning |
+|---|---|---|
+| `"drag": "file"` | any node | The user can drag it, as this kind |
+| `"drop": ["file"]` | any node | These kinds can be dropped on it |
+| `"drop_between": true` | `row`, `column`, `list` | A drop lands between two children rather than on the whole |
+
+**hud runs the drag and the host decides the result.** hud draws a faded copy of the source beside the pointer, highlights the target under it or shows a line where the drop would land, scrolls areas near their edges, and shows whether a drop is possible. On release the target gets one event, and nothing in the view moves until the host patches it:
+
+```json
+{"jsonrpc":"2.0","method":"event","params":{
+  "window":"main","revision":44,"node":"folder-docs","type":"drop",
+  "kind":"file","source":"readme","before":null,"action":"move"}}
+```
+
+- `before` is sent only with `drop_between`. It is the child the drop lands before, or null for the end.
+- `action` is `move`, or `copy` while the platform's copy key is held.
+- A source and the children of a `drop_between` target must have an ID, as the event names them. `drop` needs no entry in `on`.
+- A drag starts once the pointer has moved 4 units with the button down, so a draggable button can still be clicked. Escape, or a release anywhere else, cancels it.
+- The source may be several items: if the host gives a node `drag_label`, such as "3 files", that text is shown instead of the copy.
+
+**Other programs.** Dropping files from the desktop works like any other drop: the kind is `hud.files`, which hosts cannot use themselves, and the event has `paths` in place of `source`. Dragging between two hud windows uses the same OS mechanism, as does dragging files out to another program, for which the source has `drag_files`, a list of paths. The OS then reports where it landed.
+
+Names starting with `hud.` are reserved for kinds that hud defines.
+
+### 7.10 How these are built
+
+No new module is needed:
+
+| Part | Module |
+|---|---|
+| The states of a drag: pressed, dragging, over a target, released or cancelled | `state` |
+| What the pointer is on: a handle, a source or a target | `input` |
+| Section sizes, limits, opening, and where a handle or a drop line is | `layout` |
+| The handle, highlight and drop line | `primitives` |
+| Cursors, and drags to and from other programs | HAL platform table |
 
 ## 8. Scaling, text and input
 
@@ -723,8 +803,8 @@ hud reads text and draws pixels, which makes it easy to test automatically.
 Each milestone ends with something that runs on all three platforms. Starting with the software renderer proves the HAL on every OS before any GPU work.
 
 1. **Skeleton.** Windows open on all three platforms and show coloured boxes described over stdin. Includes the `row`, `column` and `panel` layouts with default spacing, clicks, headless image tests, CI, and prototypes for application identity and for embedding KosmicKrisp.
-2. **Surfaces, text, images and styles.** First, so that nothing is rebuilt later: spacing by type, clipping, sections, elevation and shadows, title bars drawn by the view, opacity, and transparent windows. Then image and SVG loading, font import and fallback, complex scripts, style inheritance and import, themes, views loaded by name, and full scaling support.
+2. **Surfaces, text, images and styles.** First, so that nothing is rebuilt later: spacing by type, clipping, sections, elevation and shadows, title bars drawn by the view, resizable sections, opacity, sections that open, drag and drop, and transparent windows. Then image and SVG loading, font import and fallback, complex scripts, style inheritance and import, themes, views loaded by name, and full scaling support.
 3. **GPU rendering.** The Vulkan backend on all three platforms, with run-time switching. First check against the performance targets.
-4. **Interaction.** Focus, scrolling, lists, popups, menus, gutters, text fields with IME, clipboard, and animation.
+4. **Interaction.** Focus, scrolling, lists, popups, menus, text fields with IME, clipboard, and animation.
 5. **Desktop integration.** Accessibility, dialogs and the macOS menu bar.
 6. **Version 1.0.** Fuzzing, profiling, assembly where it helps, protocol documentation, and example hosts in Rust and Go.
