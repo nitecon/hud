@@ -83,7 +83,9 @@ The default font, default styles and shaders are embedded in the binary.
 |                                                                |
 |  Coordination   app, session                                   |
 |  ------------------------------------------------------------  |
-|  UI             layout, input, animation, paint, access        |
+|  Controls       elements (panel, button, menu, ...), layout    |
+|  ------------------------------------------------------------  |
+|  UI             input, animation, paint, access                |
 |  ------------------------------------------------------------  |
 |  Blocks         state, store, style, text, image, protocol     |
 |  ------------------------------------------------------------  |
@@ -154,12 +156,13 @@ hud is built from small modules. Each has one job and knows nothing about the mo
 | Layer | Module | Its one job | May use |
 |---|---|---|---|
 | **Coordination** | `app` | Run the main loop and call the other modules in order | any module, HAL |
-| | `session` | Turn protocol messages into changes and queries, and UI events into messages | `protocol`, `store`, `state`, `style` |
-| **UI** | `layout` | Work out the size and position of nodes | `store`, `style`, `text` |
-| | `input` | Work out which node an input event affects, and how | `store`, `state` |
+| | `session` | Turn protocol messages into changes and queries, and UI events into messages | `elements`, `protocol`, `store`, `state`, `style` |
+| **Controls** | `elements` | Define how each element looks and behaves ([§5.6](#56-elements)) | `input`, `animation`, `paint`, `access`, `state`, `store`, `style`, `text` |
+| | `layout` | Work out the size and position of nodes | `store`, `style`, `text` |
+| **UI** | `input` | Work out which node an input event affects, and how | `store`, `state` |
 | | `animation` | Work out animated values at a given time | `store`, `style` |
-| | `paint` | Turn nodes into a draw list | `store`, `style`, `text` |
-| | `access` | Describe nodes for screen readers | `store` |
+| | `paint` | Turn boxes, text and images into draw list items | `store`, `style`, `text` |
+| | `access` | Build the description that screen readers use | `store` |
 | **Blocks** | `state` | Define states and the transitions between them | `base` |
 | | `store` | Create, read, update and delete nodes, windows and assets | `base` |
 | | `style` | Resolve style inheritance, tokens and themes | `base` |
@@ -173,7 +176,7 @@ Every module may use `base`. The HAL backends sit behind the interface in [§10]
 **Rules**
 
 1. **One job.** If a module's job cannot be stated in one short sentence, split it.
-2. **Downward only.** A module uses only what the table lists. Modules in the Blocks and UI layers never use others in their own layer.
+2. **Downward only.** A module uses only what the table lists. Modules in the Blocks, UI and Controls layers never use others in their own layer.
 3. **No circular dependencies**, direct or indirect.
 4. **No hidden links.** A module does not call back into higher layers or share global variables. It takes data in and returns results.
 5. **Logic stays in its own module.** `store` does not decide whether a change is allowed. `state` does not save anything. `protocol` does not know what any method does.
@@ -185,7 +188,7 @@ Every module may use `base`. The HAL backends sit behind the interface in [§10]
 
 1. `input` reads the control's current state from `store`. To `store`, it is just a value.
 2. `input` asks `state` what "normal, then pressed" leads to. `state` answers from its table and remembers nothing.
-3. `input` writes the new value to `store`.
+3. `input` writes the new value to `store` and returns "button pressed" to `elements`, which decides what a button does about it.
 
 **Enforcement.** Each module is its own CMake library that declares its dependencies:
 
@@ -193,6 +196,28 @@ Every module may use `base`. The HAL backends sit behind the interface in [§10]
 - A circular dependency stops CMake from generating the build (`GLOBAL_DEPENDS_NO_CYCLES`).
 
 The build cannot judge whether logic is in the right module. That remains a matter for review.
+
+### 5.6 Elements
+
+An **element** is a small, self-contained piece of UI, such as a panel, a gutter, a button or a menu. The UI layer below provides general services and does not know which elements exist. Each element uses those services to define one specific thing.
+
+Every element is one source file that fills in the same small table:
+
+| Part | What it defines |
+|---|---|
+| Name and properties | The type name used in views, and which properties are valid |
+| Parts | The child nodes it creates for itself, if any |
+| Layout settings | How its children are arranged, and its natural size |
+| Behaviour | What it does when `input` reports something, such as a drag |
+| Painting | What it draws, using `paint` |
+| Accessibility | Its role and state, using `access` |
+
+Two rules keep elements independent:
+
+- **Elements are combined in the node tree, not in code.** A menu is a popup containing a panel containing menu items. The menu creates those as child nodes by type name, and never calls the panel's code.
+- **Elements and `layout` do not call each other.** An element records its layout settings and natural size on its node in `store`. `layout` reads those and writes back positions. It never needs to know whether a node is a button or a menu, and no circular dependency can form.
+
+Adding an element means adding one file, its tests, and one line in the list of elements. No other layer changes.
 
 ## 6. Protocol
 
@@ -285,14 +310,15 @@ Patch operations are `set`, `insert`, `remove` and `move`. Nodes are addressed b
 
 ### 7.1 Nodes
 
-The view is a tree of nodes that hud keeps between frames. The v1 set is small:
+The view is a tree of nodes that hud keeps between frames. Each node's type names an element ([§5.6](#56-elements)). The v1 set is small:
 
 | Group | Types |
 |---|---|
 | Layout | `row`, `column`, `overlay` (stacked), `canvas` (anchored positions), `scroll`, `list` |
+| Structure | `panel` (a surface with background, border and shadow), `gutter` (a draggable divider between two areas) |
 | Content | `text`, `image`, `spacer` |
 | Controls | `button`, `checkbox`, `slider`, `text_input`, `progress` |
-| Floating | `popup` (menus, tooltips, drop-downs) |
+| Floating | `popup` (the base for tooltips and drop-downs), `menu`, `menu_item` |
 
 `list` is virtualised. The host gives it an item count, and hud sends a `range_needed` event as the user scrolls. The host then inserts only those rows, so a list of a million rows costs about as much as the rows on screen.
 
@@ -398,7 +424,7 @@ The OS bridges arrive in a later milestone, but the data is in the design from d
 
 1. **Update:** apply queued messages and advance animations.
 2. **Layout:** only for nodes marked as changed.
-3. **Paint:** walk the visible nodes and write a flat **draw list**.
+3. **Paint:** walk the visible nodes, letting each element add its items to a flat **draw list**.
 4. **Draw:** the backend groups the list into as few GPU calls as possible.
 
 If nothing changed, none of this happens and hud sleeps until the OS or the host wakes it.
@@ -540,7 +566,9 @@ docs/            design and protocol documentation
 src/
   main.c         startup and shutdown
   app/  session/
-  layout/  input/  animation/  paint/  access/
+  elements/      one file per element
+  layout/
+  input/  animation/  paint/  access/
   state/  store/  style/  text/  image/  protocol/
   base/
   hal/
@@ -577,6 +605,6 @@ Each milestone ends with something that runs on all three platforms. Starting wi
 1. **Skeleton.** Windows open on all three platforms and show coloured boxes described over stdin. Includes basic layout, clicks, headless image tests, CI, and prototypes for application identity and for embedding KosmicKrisp.
 2. **Text, images and styles.** Image and SVG loading, font import and fallback, complex scripts, style inheritance and import, themes, and full scaling support.
 3. **GPU rendering.** The Vulkan backend on all three platforms, with run-time switching. First check against the performance targets.
-4. **Interaction.** Focus, scrolling, lists, popups, text fields with IME, clipboard, and animation.
+4. **Interaction.** Focus, scrolling, lists, popups, menus, gutters, text fields with IME, clipboard, and animation.
 5. **Desktop integration.** Accessibility, dialogs and the macOS menu bar.
 6. **Version 1.0.** Fuzzing, profiling, assembly where it helps, protocol documentation, and example hosts in Rust and Go.
