@@ -346,7 +346,7 @@ void protocol_value(protocol_writer *writer, hud_value value)
         json = copy_string(writer, value.as.string);
     } else if (value.type == HUD_VALUE_NUMBER && isfinite(value.as.number)) {
         double number = value.as.number;
-        bool is_whole = fabs(number) <= 9007199254740992.0 && number == floor(number);
+        bool is_whole = fabs(number) <= 9007199254740992.0 && number == (double)(int64_t)number;
         json = is_whole ? yyjson_mut_sint(doc, (int64_t)number) : yyjson_mut_real(doc, number);
     }
     add_value(writer, json);
