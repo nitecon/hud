@@ -1,21 +1,21 @@
 # hud Architecture
 
-**Status:** Draft for review. No code exists yet.
+**Status:** Key decisions agreed. No code exists yet.
 
 hud is a standalone program, written in C with assembly where it pays off, that draws desktop user interfaces for other programs. An application written in Rust, Go or any other language starts hud as a child process and talks to it over stdin and stdout using JSON-RPC 2.0. The application owns the business logic and data. hud owns everything the user sees and touches: windows, layout, text, input, animation and drawing.
 
 ## 1. Key decisions
 
-These choices shape everything else and are expensive to reverse. All are agreed except one detail of D3: which Vulkan translation layer to ship on macOS ([§9.3](#93-vulkan-on-macos)).
+These choices shape everything else and are expensive to reverse.
 
 | # | Decision | Choice | Main trade-off |
 |---|---|---|---|
 | D1 | Who draws the controls? | hud draws every control itself. The OS supplies windows, input, text entry, dialogs and accessibility. ([§3](#3-what-native-means-here)) | Looks the same everywhere, but will not look exactly like a stock Windows or macOS button. |
 | D2 | What does "single binary" mean? | One codebase, one self-contained file per OS, nothing to install. ([§4](#4-what-single-binary-means-here)) | Applications ship the matching file for each OS rather than one file for all. |
-| D3 | Which graphics APIs? | Vulkan everywhere, plus our own software renderer. On macOS, Vulkan runs on top of Metal through a translation layer. ([§9.2](#92-graphics-backends)) | Machines without a Vulkan driver use the software renderer, so it must be good enough for daily use. |
-| D4 | Do we use third-party code? | Yes, where a well-supported library already solves the problem. It is compiled into the binary, and C is preferred. ([§15](#15-third-party-code)) | Two exceptions are not C inside: HarfBuzz and the macOS Vulkan layer. |
+| D3 | Which graphics APIs? | Vulkan everywhere, plus our own software renderer. On macOS, Vulkan runs on top of Metal through the KosmicKrisp driver. ([§9.2](#92-graphics-backends)) | Machines without a Vulkan driver use the software renderer, so it must be good enough for daily use. |
+| D4 | Do we use third-party code? | Yes, where a well-supported library already solves the problem. It is compiled into the binary, and C is preferred. ([§15](#15-third-party-code)) | One exception, HarfBuzz, is C++ inside. |
 | D5 | How are messages framed? | One JSON-RPC message per line. ([§6.1](#61-transport)) | Images, SVGs and fonts go by file path, so a host that embeds them must write them to disk first. |
-| D6 | Which OS versions? | Windows 10 1809+, macOS 12+, Linux with glibc 2.28+, on x86-64 and arm64. | Musl-based distributions such as Alpine are not covered. |
+| D6 | Which OS versions? | Windows 10 1809+ and Linux with glibc 2.28+, on x86-64 and arm64. macOS 26+ on Apple silicon. | Intel Macs, older macOS versions and musl-based Linux distributions such as Alpine are not covered. |
 
 ## 2. Goals and non-goals
 
@@ -63,7 +63,7 @@ What we cannot do is ship one *file* that runs on every OS. Windows, macOS and L
 | Platform | Output | Notes |
 |---|---|---|
 | Windows | `hud.exe` for x86-64 and arm64 | C runtime linked statically. Built as a GUI program so no console window appears. |
-| macOS | `hud`, universal | Contains both architectures. Links only to system frameworks. |
+| macOS | `hud` for arm64 | Links only to system frameworks. Includes the Vulkan driver ([§9.3](#93-vulkan-on-macos)). |
 | Linux | `hud` for x86-64 and arm64 | Links only to glibc. Everything else is loaded at run time if present. |
 
 On Linux, GPU drivers are glibc shared libraries, so a fully static build could not use the GPU. Instead, hud looks for Wayland, X11, Vulkan and D-Bus libraries at startup and uses what it finds. The same file therefore runs on Wayland and X11, with or without a GPU.
@@ -336,25 +336,17 @@ Using one graphics API means one GPU code path to write, test and debug. The cos
 
 - **Windows** does not include Vulkan. It comes with the GPU maker's driver, so it is often missing in virtual machines, in remote sessions and on older GPUs.
 - **Linux** usually has it through Mesa or the GPU maker's driver, but not on older GPUs.
-- **macOS** never has it, so hud includes a translation layer.
+- **macOS** never has it, so hud includes a driver that runs on Metal.
 
 Some real users will therefore always run on the software renderer. It is a supported way to run hud, not an emergency mode. It redraws only the parts of the window that changed, and it is the main place assembly is used ([§12](#12-use-of-assembly)).
 
 ### 9.3 Vulkan on macOS
 
-Two libraries translate Vulkan to Metal:
+hud ships with **KosmicKrisp**, a Vulkan driver built on Apple's Metal 4. It is developed by LunarG as part of Mesa, conforms fully to Vulkan 1.4, and is the option Khronos recommends for macOS. Because it is fully conformant, the Vulkan backend needs no special cases for macOS.
 
-| | MoltenVK | KosmicKrisp |
-|---|---|---|
-| Supports | macOS 12+, Intel and Apple silicon | macOS 26+, Apple silicon only |
-| Vulkan conformance | Subset | Full 1.4 |
-| Status | Deprecated by Khronos in November 2026, community-maintained | Recommended by Khronos, actively developed by LunarG in Mesa |
+KosmicKrisp requires macOS 26 and Apple silicon, which sets hud's minimum on macOS. hud is for new applications, so there are no existing users on older Macs to support. The older alternative, MoltenVK, covers those Macs but was deprecated by Khronos in November 2026.
 
-**Recommendation:** ship MoltenVK in v1, compiled into the binary at a pinned version, and replace it with KosmicKrisp when hud's minimum becomes macOS 26 on Apple silicon.
-
-MoltenVK is the only one that covers the macOS versions we support, and Khronos still recommends it for Macs that KosmicKrisp does not cover. Its deprecation matters less to hud than to most projects because we use a small, fixed part of Vulkan and need no new features. To keep the switch easy, the Vulkan backend uses only features that both support, and CI tests it against both.
-
-The alternative is to ship only KosmicKrisp and use the software renderer on every other Mac. That avoids a deprecated dependency, but gives up GPU drawing on Intel Macs and on macOS 12 to 15.
+**To prove early:** Mesa packages KosmicKrisp as a separate `.dylib`. Its build already produces a static library as an intermediate step, so compiling it into hud looks feasible, but this is not a packaged option. Milestone 1 includes a prototype. If it does not work well, the `.dylib` ships next to `hud` inside the application bundle, and macOS becomes the one platform with two files.
 
 ### 9.4 Choosing and switching at run time
 
@@ -422,7 +414,7 @@ These are goals to test against, not measurements. The first milestones will con
 | CPU use when nothing changes | 0%, with no timers running |
 | Software renderer, typical update in a 1920×1080 window | under 16 ms |
 | Binary size, Windows and Linux | under 5 MB |
-| Binary size, macOS universal | under 25 MB, of which MoltenVK is about 11 MB |
+| Binary size, macOS | set after the KosmicKrisp prototype, since the driver is included |
 
 ## 15. Third-party code
 
@@ -437,7 +429,7 @@ We do not rebuild what already works well and is well supported. The following a
 | PlutoSVG, with PlutoVG | Drawing SVGs to pixels | MIT | C |
 | yyjson | JSON | MIT | C |
 | volk | Finding and loading the Vulkan driver | MIT | C |
-| MoltenVK (macOS only) | Running Vulkan on Metal | Apache 2.0 | Objective-C++ |
+| KosmicKrisp, from Mesa (macOS only) | Running Vulkan on Metal | MIT | Mainly C |
 
 The Inter font is embedded under the SIL Open Font Licence. These licences are compatible with hud's Apache 2.0 licence.
 
@@ -456,7 +448,7 @@ Points to note:
 | IME and text editing | Easy to underestimate, and differs on every OS. | Give it its own milestone, tested by people who use it daily. |
 | Accessibility on three OSs | Large APIs with little shared design. | Build the tree early and deliver one OS at a time. |
 | Vulkan availability and startup time | Some machines have no driver, and loading a driver counts towards the startup target. | Keep the software renderer at full quality. Measure both on real machines in milestone 3. |
-| MoltenVK is deprecated | A future macOS release could break it. | The software renderer keeps applications working. CI also tests KosmicKrisp, so the replacement is ready. |
+| Embedding KosmicKrisp | Compiling it into hud is not a packaged option, and its build depends on Mesa's tools. | Prototype in milestone 1. Fall back to shipping its `.dylib` alongside hud. Pin the Mesa version. |
 | Scope growth | UI toolkits expand without limit. | Add a node type or property only when a real application needs it. |
 
 ## 17. Source layout and build
@@ -497,7 +489,7 @@ hud reads text and draws pixels, which makes it easy to test automatically.
 
 Each milestone ends with something that runs on all three platforms. Starting with the software renderer proves the HAL on every OS before any GPU work.
 
-1. **Skeleton.** Windows open on all three platforms and show coloured boxes described over stdin. Includes basic layout, clicks, headless image tests, CI, and the application identity prototypes.
+1. **Skeleton.** Windows open on all three platforms and show coloured boxes described over stdin. Includes basic layout, clicks, headless image tests, CI, and prototypes for application identity and for embedding KosmicKrisp.
 2. **Text, images and styles.** Image and SVG loading, font import and fallback, complex scripts, style inheritance and import, themes, and full scaling support.
 3. **GPU rendering.** The Vulkan backend on all three platforms, with run-time switching. First check against the performance targets.
 4. **Interaction.** Focus, scrolling, lists, popups, text fields with IME, clipboard, and animation.
