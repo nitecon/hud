@@ -1,5 +1,6 @@
 #include "layout.h"
 #include "layout_types.h"
+#include "primitives.h"
 #include "store.h"
 
 #include <stdlib.h>
@@ -24,6 +25,12 @@ const hud_type *layout_type_by_id(uint16_t id)
         if (types[i]->id == id)
             return types[i];
     return NULL;
+}
+
+void layout_draw(const hud_store *store, struct hud_paint *paint, hud_placed placed)
+{
+    if (store_type(store, placed.node) == layout_panel_type.id)
+        primitives_draw_box(store, paint, placed);
 }
 
 /* Measuring and arranging */

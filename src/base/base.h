@@ -115,6 +115,13 @@ typedef struct {
     hud_rect rect;
 } hud_placed;
 
+/* One rounded rectangle to draw, in device pixels. The color is 0xRRGGBBAA. */
+typedef struct {
+    hud_rect rect;
+    float radius;
+    uint32_t color;
+} hud_draw;
+
 /* Finds a property of this type, including those every type has (width,
    height, grow). NULL if there is none. */
 const hud_property *hud_find_property(const hud_type *type, hud_str name);

@@ -70,9 +70,13 @@ hud_module(store)
 hud_module(protocol)
 target_link_libraries(protocol PRIVATE yyjson)
 
-hud_module(primitives)
-hud_module(widgets)
-hud_module(layout store)
+hud_module(paint)
+hud_module(primitives paint store)
+hud_module(widgets primitives store)
+hud_module(layout primitives store)
+# These tests read the draw list that their module fills through primitives.
+target_link_libraries(test_widgets PRIVATE paint)
+target_link_libraries(test_layout PRIVATE paint)
 hud_module(session layout widgets primitives protocol store state)
 
 hud_module(app session protocol store)

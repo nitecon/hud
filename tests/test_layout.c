@@ -1,4 +1,5 @@
 #include "layout.h"
+#include "paint.h"
 #include "store.h"
 #include "test.h"
 
@@ -451,6 +452,92 @@ static void test_deep_tree_and_reuse(void)
     end();
 }
 
+/* Drawing */
+
+static hud_paint *p;
+
+static bool is_drawn(const hud_draw *d, float x, float y, float width, float height, float radius, uint32_t color)
+{
+    return d->rect.x == x && d->rect.y == y && d->rect.width == width && d->rect.height == height &&
+           d->radius == radius && d->color == color;
+}
+
+/* Draws one node at scale 2 and returns the list. */
+static const hud_draw *draw(hud_handle node, size_t *n)
+{
+    paint_begin(p, 2);
+    layout_draw(s, p, (hud_placed){node, {1, 2, 30, 40}});
+    return paint_list(p, n);
+}
+
+static void test_draw(void)
+{
+    size_t n;
+    const hud_draw *d;
+    begin();
+    hud_handle w = window_new("w", 100, 100);
+    hud_handle panel = add(w, PANEL);
+    hud_handle row = add(panel, ROW);
+    hud_handle column = add(panel, COLUMN);
+    hud_handle button = add(panel, BUTTON);
+    hud_handle box = add(panel, BOX);
+
+    /* A panel draws its background, and nothing without one. */
+    set(panel, HUD_KEY_RADIUS, 3);
+    draw(panel, &n);
+    CHECK(n == 0);
+    store_set(s, panel, HUD_KEY_RADIUS, hud_none());
+    set(panel, HUD_KEY_BACKGROUND, 0x445566FF);
+    d = draw(panel, &n);
+    CHECK(n == 1 && is_drawn(d, 2, 4, 60, 80, 0, 0x445566FF));
+    set(panel, HUD_KEY_RADIUS, 3);
+    d = draw(panel, &n);
+    CHECK(n == 1 && is_drawn(d, 2, 4, 60, 80, 6, 0x445566FF));
+
+    /* Rows and columns draw nothing, even with a background value. */
+    hud_handle others[] = {row, column, button, box, w, NONE, {12345, 1}};
+    for (size_t i = 0; i < sizeof others / sizeof *others; i++) {
+        if (store_exists(s, others[i]))
+            set(others[i], HUD_KEY_BACKGROUND, 0x445566FF);
+        draw(others[i], &n);
+        CHECK(n == 0);
+    }
+    store_delete(s, panel);
+    draw(panel, &n);
+    CHECK(n == 0);
+    end();
+}
+
+/* A window arranged and its nodes drawn in order, at scale 2. */
+static void test_draw_window(void)
+{
+    size_t n;
+    begin();
+    hud_handle w = window_new("w", 480, 320);
+    hud_handle column = add(w, COLUMN);
+    hud_handle bar = add_sized(column, PANEL, -1, 30);
+    hud_handle panel = add(column, PANEL);
+    set(panel, HUD_KEY_GROW, 1);
+    hud_handle inner = add_sized(panel, PANEL, -1, 15.25);
+    set(bar, HUD_KEY_BACKGROUND, 0x202020FF);
+    set(panel, HUD_KEY_BACKGROUND, 0x303030FF);
+    set(panel, HUD_KEY_RADIUS, 8);
+    set(inner, HUD_KEY_BACKGROUND, 0x404040FF);
+    set(column, HUD_KEY_BACKGROUND, 0x101010FF);
+
+    arrange(w);
+    CHECK(count == 4);
+    paint_begin(p, 2);
+    for (size_t i = 0; i < count; i++)
+        layout_draw(s, p, placed[i]);
+    const hud_draw *d = paint_list(p, &n);
+    CHECK(n == 3);
+    CHECK(is_drawn(&d[0], 20, 20, 920, 60, 0, 0x202020FF));
+    CHECK(is_drawn(&d[1], 20, 100, 920, 520, 16, 0x303030FF));
+    CHECK(is_drawn(&d[2], 40, 120, 880, 31, 0, 0x404040FF)); /* 30.5 rounds up */
+    end();
+}
+
 int main(void)
 {
     test_types();
@@ -466,6 +553,11 @@ int main(void)
     test_edges();
     test_order_and_windows();
     test_deep_tree_and_reuse();
+
+    p = paint_new();
+    test_draw();
+    test_draw_window();
+    paint_free(p);
     layout_free(l);
     return 0;
 }

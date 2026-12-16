@@ -1,5 +1,5 @@
-/* layout: arranges the nodes of a window, and describes its own types for
-   validating what the host sends.
+/* layout: arranges the nodes of a window, describes its own types for
+   validating what the host sends, and draws them.
 
    It reads the store and returns results, and never changes the store. */
 #ifndef HUD_LAYOUT_H
@@ -9,6 +9,7 @@
 
 typedef struct hud_layout hud_layout;
 struct hud_store;
+struct hud_paint;
 
 hud_layout *layout_new(void);
 void layout_free(hud_layout *layout); /* NULL is allowed */
@@ -23,5 +24,9 @@ const hud_type *layout_type(hud_str name);
 
 /* Finds a type of this module by ID. NULL for an ID the module does not own. */
 const hud_type *layout_type_by_id(uint16_t id);
+
+/* Draws one node of this module at its place. Its children are separate nodes
+   and are not drawn here. A node the module does not own draws nothing. */
+void layout_draw(const struct hud_store *store, struct hud_paint *paint, hud_placed placed);
 
 #endif

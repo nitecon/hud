@@ -186,7 +186,7 @@ Every module may use `base`. The HAL backends sit behind the interface in [§10]
 4. **No hidden links.** A module does not call back into higher layers or share global variables. It takes data in and returns results.
 5. **Logic stays in its own module.** `store` does not decide whether a change is allowed. `state` does not save anything. `protocol` does not know what any method does.
 6. **One public header per module.** Everything else in the module is private. A third-party library is used by one module only and never appears in its header.
-7. **Testable alone.** Each module's unit tests link only that module and what the table allows.
+7. **Testable alone.** Each module's unit tests link only that module and what the table allows. A test may also link a module it needs in order to see the result, as the `widgets` test does with `paint`. The module itself may not.
 8. **New dependencies are design changes.** They update the table above and are reviewed as such.
 
 **Example: pressing a button.** `state` and `store` never learn about each other. `input` uses both:

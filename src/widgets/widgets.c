@@ -1,5 +1,7 @@
 #include "widgets.h"
 #include "widgets_types.h"
+#include "primitives.h"
+#include "store.h"
 
 static const hud_type *const types[] = {
     &widgets_button_type,
@@ -19,4 +21,10 @@ const hud_type *widgets_type_by_id(uint16_t id)
         if (types[i]->id == id)
             return types[i];
     return NULL;
+}
+
+void widgets_draw(const hud_store *store, struct hud_paint *paint, hud_placed placed)
+{
+    if (store_type(store, placed.node) == widgets_button_type.id)
+        primitives_draw_box(store, paint, placed);
 }
