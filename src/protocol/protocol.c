@@ -352,6 +352,30 @@ void protocol_value(protocol_writer *writer, hud_value value)
     add_value(writer, json);
 }
 
+void protocol_base64(protocol_writer *writer, const uint8_t *bytes, size_t len)
+{
+    static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t groups = (len + 2) / 3;
+    char *text = hud_realloc(NULL, groups, 4);
+
+    /* Each 3 bytes become 4 digits. A short last group is padded. */
+    for (size_t i = 0; i < groups; i++) {
+        size_t left = len - 3 * i;
+        uint32_t bits = (uint32_t)bytes[3 * i] << 16;
+        if (left > 1)
+            bits |= (uint32_t)bytes[3 * i + 1] << 8;
+        if (left > 2)
+            bits |= bytes[3 * i + 2];
+        char *out = text + 4 * i;
+        out[0] = digits[bits >> 18];
+        out[1] = digits[bits >> 12 & 63];
+        out[2] = left > 1 ? digits[bits >> 6 & 63] : '=';
+        out[3] = left > 2 ? digits[bits & 63] : '=';
+    }
+    add_value(writer, copy_string(writer, (hud_str){text, 4 * groups}));
+    free(text);
+}
+
 hud_str protocol_finish(protocol_writer *writer)
 {
     size_t len = 0;

@@ -21,6 +21,8 @@ struct hud_session {
     session_buffer path; /* where the value being read is, such as root.children[1] */
     protocol_status code;
     session_buffer message; /* the error, when there is one */
+    bool snapshot_pending;  /* the reply is begun in the writer, up to the PNG */
+    session_snapshot snapshot;
 };
 
 #define SESSION_NAME "must be a non-empty string"

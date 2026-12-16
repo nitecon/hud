@@ -19,4 +19,21 @@ void session_free(hud_session *session);
    string if there is none. Valid until the next call. */
 hud_str session_receive(hud_session *session, hud_str line);
 
+/* A window.snapshot request waiting for its picture. */
+typedef struct {
+    hud_handle window;
+    int width, height; /* in pixels, from 1 to 8192 */
+    float scale;       /* from 0.5 to 4 */
+} session_snapshot;
+
+/* True if the last session_receive returned no reply because a snapshot
+   request is waiting for its picture, which it describes in *snapshot. The
+   request is dropped by the next session_receive or session_snapshot_reply. */
+bool session_snapshot_pending(const hud_session *session, session_snapshot *snapshot);
+
+/* Answers the waiting snapshot request with the window drawn as a PNG.
+   Returns the complete reply line, valid until the next call, or an empty
+   string if no request is waiting. */
+hud_str session_snapshot_reply(hud_session *session, const uint8_t *png, size_t len);
+
 #endif

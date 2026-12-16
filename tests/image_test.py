@@ -1,15 +1,18 @@
-"""Draws a recorded session with the real hud and compares the image, byte for
-byte, with the saved one.
+"""Draws a recorded session with the real hud and compares the snapshot, byte
+for byte, with the saved one.
 
-    image_test.py HUD NAME SCALE OUTDIR   draws tests/images/NAME.jsonl to
-                                          OUTDIR/NAME@SCALE.bmp and compares it
-                                          with tests/images/NAME@SCALE.bmp
+    image_test.py HUD NAME SCALE OUTDIR   sends tests/images/NAME.jsonl, then
+                                          a window.snapshot of the window
+                                          "main" at SCALE, and compares the
+                                          PNG with tests/images/NAME@SCALE.png.
+                                          A different PNG is saved in OUTDIR.
     image_test.py --update HUD            draws every session at every scale
-                                          and saves the images in tests/images
+                                          and saves the PNGs in tests/images
 """
+import base64
 import glob
+import json
 import os
-import struct
 import subprocess
 import sys
 
@@ -22,49 +25,26 @@ def fail(message):
     sys.exit("image_test: " + message)
 
 
-def draw(hud, name, scale, path):
-    """Runs hud over the session and checks that the host saw no error."""
+def draw(hud, name, scale):
+    """Runs hud over the session and a snapshot request, checks that the host
+    saw no error, and returns the PNG."""
     with open(os.path.join(IMAGES, name + ".jsonl"), "rb") as session:
-        result = subprocess.run([hud, "--image", path, "--scale", scale], stdin=session,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=TIMEOUT)
+        lines = session.read()
+    request = {"jsonrpc": "2.0", "id": "snapshot", "method": "window.snapshot",
+               "params": {"window": "main", "scale": float(scale)}}
+    lines += json.dumps(request).encode() + b"\n"
+    result = subprocess.run([hud], input=lines, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            timeout=TIMEOUT)
     if result.returncode != 0:
         fail("%s@%s: exit code %d: %s" % (name, scale, result.returncode,
                                            result.stderr.decode(errors="replace").strip()))
     for line in result.stdout.splitlines():
-        if b'"error"' in line:
+        reply = json.loads(line)
+        if "error" in reply:
             fail("%s@%s: the session got an error: %s" % (name, scale, line.decode(errors="replace")))
-
-
-def read_bmp(path):
-    """Returns the width, the height and a function giving the pixel at (x, y)
-    from the top as 0xRRGGBB."""
-    with open(path, "rb") as f:
-        data = f.read()
-    start, = struct.unpack_from("<I", data, 10)
-    width, height = struct.unpack_from("<ii", data, 18)
-    row = (width * 3 + 3) & ~3
-
-    def at(x, y):
-        stored = abs(height) - 1 - y if height > 0 else y
-        o = start + stored * row + 3 * x
-        return data[o + 2] << 16 | data[o + 1] << 8 | data[o]
-    return width, abs(height), at
-
-
-def compare(new, saved):
-    """Returns None if the files are the same, otherwise what differs."""
-    with open(new, "rb") as a, open(saved, "rb") as b:
-        if a.read() == b.read():
-            return None
-    width, height, got = read_bmp(new)
-    saved_width, saved_height, want = read_bmp(saved)
-    if (width, height) != (saved_width, saved_height):
-        return "the size is %dx%d, not %dx%d" % (width, height, saved_width, saved_height)
-    diff = [(x, y) for y in range(height) for x in range(width) if got(x, y) != want(x, y)]
-    if not diff:
-        return "the pixels are the same but the files differ"
-    x, y = diff[0]
-    return "%d pixels differ; the first at (%d, %d) is #%06X, not #%06X" % (len(diff), x, y, got(x, y), want(x, y))
+        if reply.get("id") == "snapshot":
+            return base64.b64decode(reply["result"]["png"], validate=True)
+    fail("%s@%s: no reply to the snapshot" % (name, scale))
 
 
 def main():
@@ -73,23 +53,28 @@ def main():
         for session in sorted(glob.glob(os.path.join(IMAGES, "*.jsonl"))):
             name = os.path.splitext(os.path.basename(session))[0]
             for scale in SCALES:
-                path = os.path.join(IMAGES, "%s@%s.bmp" % (name, scale))
-                draw(hud, name, scale, path)
+                path = os.path.join(IMAGES, "%s@%s.png" % (name, scale))
+                png = draw(hud, name, scale)
+                with open(path, "wb") as f:
+                    f.write(png)
                 print("saved " + path)
         return
 
     if len(sys.argv) != 5:
         sys.exit(__doc__)
     hud, name, scale, outdir = sys.argv[1:]
-    os.makedirs(outdir, exist_ok=True)
-    new = os.path.join(outdir, "%s@%s.bmp" % (name, scale))
-    saved = os.path.join(IMAGES, "%s@%s.bmp" % (name, scale))
-    draw(hud, name, scale, new)
+    saved = os.path.join(IMAGES, "%s@%s.png" % (name, scale))
+    png = draw(hud, name, scale)
     if not os.path.exists(saved):
         fail("%s does not exist; run image_test.py --update HUD to save it" % saved)
-    difference = compare(new, saved)
-    if difference:
-        fail("%s@%s: %s. The new image is %s" % (name, scale, difference, new))
+    with open(saved, "rb") as f:
+        if f.read() == png:
+            return
+    os.makedirs(outdir, exist_ok=True)
+    new = os.path.join(outdir, "%s@%s.png" % (name, scale))
+    with open(new, "wb") as f:
+        f.write(png)
+    fail("%s@%s differs from the saved PNG. The new one is %s" % (name, scale, new))
 
 
 main()

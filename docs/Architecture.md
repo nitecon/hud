@@ -14,7 +14,7 @@ These choices shape everything else and are expensive to reverse.
 | D2 | What does "single binary" mean? | One codebase, one self-contained file per OS, nothing to install. ([§4](#4-what-single-binary-means-here)) | Applications ship the matching file for each OS rather than one file for all. |
 | D3 | Which graphics APIs? | Vulkan everywhere, plus our own software renderer. On macOS, Vulkan runs on top of Metal through the KosmicKrisp driver. ([§9.2](#92-graphics-backends)) | Machines without a Vulkan driver use the software renderer, so it must be good enough for daily use. |
 | D4 | Do we use third-party code? | Yes, where a well-supported library already solves the problem. It is compiled into the binary, and C is preferred. ([§15](#15-third-party-code)) | One exception, HarfBuzz, is C++ inside. |
-| D5 | How are messages framed? | One JSON-RPC message per line. ([§6.1](#61-transport)) | Images, SVGs and fonts go by file path, so a host that embeds them must write them to disk first. |
+| D5 | How are messages framed? | One JSON-RPC message per line. ([§6.1](#61-transport)) | Images, SVGs and fonts go to hud by file path, so a host that embeds them must write them to disk first. Window snapshots come back inside the reply. |
 | D6 | Which OS versions? | Windows 10 1809+ and Linux with glibc 2.28+, on x86-64 and arm64. macOS 26+ on Apple silicon. | Intel Macs, older macOS versions and musl-based Linux distributions such as Alpine are not covered. |
 
 ## 2. Goals and non-goals
@@ -172,7 +172,7 @@ hud is built from small modules. Each has one job and knows nothing about the mo
 | | `store` | Create, read, update and delete nodes, windows and assets | `base` |
 | | `style` | Resolve style inheritance, tokens and themes | `base` |
 | | `text` | Turn text and fonts into positioned glyphs | `base` |
-| | `image` | Decode image files to pixels | `base` |
+| | `image` | Convert between image formats and pixels | `base` |
 | | `protocol` | Convert between bytes and JSON-RPC messages | `base` |
 | **Base** | `base` | Memory, handles and plain data types shared by several modules | nothing |
 
@@ -257,7 +257,8 @@ The host reaches all of this through the protocol methods in [§6.2](#62-message
 
 - **JSON-RPC 2.0** in UTF-8, one message per line, separated by `\n`. JSON escapes newlines inside strings, so a line break always ends a message.
 - **stdout carries only protocol messages.** Logs go to stderr. GPU drivers sometimes print to stdout, so at startup hud keeps a private copy of the real stdout and points the standard one at stderr.
-- **Binary assets go by file path.** Images, SVGs and fonts are never sent through the pipe. Style sheets are JSON, so they may be sent inline or by path.
+- **Binary assets go by file path.** Images, SVGs and fonts are never sent to hud through the pipe. Style sheets are JSON, so they may be sent inline or by path.
+- **Snapshots are the one exception.** `window.snapshot` returns a PNG as base64 text in its reply, so hud never writes image files.
 - **JSON-RPC batches are not supported.** A single patch already carries many operations. A batch gets an `Invalid Request` error.
 - **Messages are limited in size and nesting depth**, so a faulty host cannot exhaust memory.
 
@@ -271,6 +272,7 @@ The host reaches all of this through the protocol methods in [§6.2](#62-message
 | `view.set` | Replace a window's whole view. |
 | `view.patch` | Apply a list of changes to a view. |
 | `state.get` | Return interaction state for a window or chosen nodes, optionally only what changed since a revision. |
+| `window.snapshot` | Return a picture of a window's content as a base64 PNG, at a scale from 0.5 to 4 (1 if not given). Works without a display. |
 | `animation.play` / `animation.stop` | Run a keyframe animation. |
 | `dialog.open` | Show a native file or message dialog. The reply arrives when the user finishes. |
 | `clipboard.read` / `clipboard.write` | Use the clipboard. |
@@ -574,6 +576,7 @@ We do not rebuild what already works well and is well supported. The following a
 | HarfBuzz | Turning text into positioned glyphs | Old MIT | C++, with a C API |
 | SheenBidi and libunibreak | Right-to-left text and line breaking | Apache 2.0, zlib | C |
 | Wuffs | PNG and JPEG decoding | Apache 2.0 | C |
+| stb_image_write | PNG encoding | MIT or public domain | C |
 | PlutoSVG, with PlutoVG | Drawing SVGs to pixels | MIT | C |
 | yyjson | JSON | MIT | C |
 | volk | Finding and loading the Vulkan driver | MIT | C |
@@ -631,7 +634,7 @@ Each folder under `src/`, other than `hal/`, is one module from [§5.5](#55-modu
 hud reads text and draws pixels, which makes it easy to test automatically.
 
 - **Unit tests:** each module is tested on its own, linked only with the modules it may use.
-- **Image tests:** a headless mode reads a recorded session, draws with the software renderer and compares the result with a saved image. It needs no display or GPU, so it runs on any CI machine.
+- **Image tests:** a recorded session ends with `window.snapshot`, which always draws with the software renderer, and the PNG in the reply is compared with a saved one. It needs no display or GPU, so it runs on any CI machine.
 - **GPU tests:** the Vulkan backend is compared with the software renderer, allowing a small tolerance.
 - **Protocol tests:** recorded input is replayed and the replies and events are checked. A user's recorded session can become a regression test.
 - **Scaling tests:** image tests run at 100%, 125%, 150% and 200%.

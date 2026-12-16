@@ -551,6 +551,113 @@ static void test_state_get(void)
     end();
 }
 
+/* Sends a window.snapshot request, which waits for its picture, then checks
+   what it asks for and the reply once given the bytes "PNG". */
+static void snapshot_ok(int at, const char *params, const char *window_name, int width, int height,
+                        float scale, const char *result)
+{
+    session_snapshot shot;
+    next_id++;
+    request("window.snapshot", params);
+    check(at, sent, "");
+    CHECK(session_snapshot_pending(session, &shot));
+    CHECK(hud_handle_equal(shot.window, window(window_name)));
+    CHECK(shot.width == width && shot.height == height && shot.scale == scale);
+
+    hud_str reply = session_snapshot_reply(session, (const uint8_t *)"PNG", 3);
+    snprintf(want, sizeof want, "{'jsonrpc':'2.0','id':%d,'result':%s}\n", next_id, result);
+    unquote(want);
+    if (!hud_str_equal(reply, (hud_str){want, strlen(want)})) {
+        fprintf(stderr, "test_session.c:%d:\n  want: %s  got:  %.*s\n", at, want, (int)reply.len, reply.data);
+        exit(1);
+    }
+    CHECK(!session_snapshot_pending(session, &shot));
+    CHECK(session_snapshot_reply(session, (const uint8_t *)"PNG", 3).len == 0);
+}
+
+#define SNAPSHOT_OK(params, window_name, width, height, scale, result) \
+    snapshot_ok(__LINE__, params, window_name, width, height, scale, result)
+
+static void test_window_snapshot(void)
+{
+    char before[SNAPSHOT_SIZE], after[SNAPSHOT_SIZE];
+    session_snapshot shot;
+
+    begin();
+    FAIL_CODE("window.snapshot", "{'window':'main'}", -32000,
+              "window.snapshot is not allowed while waiting for hud.initialize");
+    CHECK(!session_snapshot_pending(session, &shot));
+    end();
+
+    /* "PNG" is UE5H in base64. */
+    begin_view();
+    snapshot("main", before);
+    SNAPSHOT_OK("{'window':'main'}", "main", 480, 320, 1, "{'revision':8,'width':480,'height':320,'png':'UE5H'}");
+    SNAPSHOT_OK("{'window':'main','scale':1.5}", "main", 720, 480, 1.5f,
+                "{'revision':8,'width':720,'height':480,'png':'UE5H'}");
+    SNAPSHOT_OK("{'window':'main','scale':0.5}", "main", 240, 160, 0.5f,
+                "{'revision':8,'width':240,'height':160,'png':'UE5H'}");
+    SNAPSHOT_OK("{'window':'main','scale':4}", "main", 1920, 1280, 4,
+                "{'revision':8,'width':1920,'height':1280,'png':'UE5H'}");
+
+    /* Failures. */
+    FAIL("window.snapshot", "{'window':'nope'}", "window: unknown window 'nope'");
+    FAIL("window.snapshot", "{}", "window: required");
+    FAIL("window.snapshot", NULL, "window: required");
+    FAIL("window.snapshot", "{'window':'main','size':2}", "size: unknown member");
+    FAIL("window.snapshot", "{'window':'main','scale':0.4}", "scale: must be a number from 0.5 to 4");
+    FAIL("window.snapshot", "{'window':'main','scale':4.5}", "scale: must be a number from 0.5 to 4");
+    FAIL("window.snapshot", "{'window':'main','scale':'2'}", "scale: must be a number from 0.5 to 4");
+    FAIL("window.snapshot", "{'window':'main','scale':null}", "scale: must be a number from 0.5 to 4");
+    CHECK(!session_snapshot_pending(session, &shot));
+
+    /* It changes nothing. */
+    snapshot("main", after);
+    CHECK(strcmp(before, after) == 0);
+    OK("state.get", "{'window':'main','since':7}", "{'revision':8,'window':{}}");
+
+    /* Without an id it is checked, but nothing waits. */
+    RAW("{'jsonrpc':'2.0','method':'window.snapshot','params':{'window':'main'}}", "");
+    CHECK(!session_snapshot_pending(session, &shot));
+    RAW("{'jsonrpc':'2.0','method':'window.snapshot','params':{'window':'nope'}}", "");
+
+    /* A request straight after one that was never answered gets its own reply. */
+    next_id++;
+    request("window.snapshot", "{'window':'main'}");
+    check(__LINE__, sent, "");
+    CHECK(session_snapshot_pending(session, &shot));
+    OK("state.get", "{'window':'main','since':8}", "{'revision':8,'window':{}}");
+    CHECK(!session_snapshot_pending(session, &shot));
+    CHECK(session_snapshot_reply(session, (const uint8_t *)"PNG", 3).len == 0);
+    end();
+}
+
+static void test_snapshot_sizes(void)
+{
+    session_snapshot shot;
+
+    begin_main();
+    /* Two windows; sizes are rounded, and at least 1 pixel. */
+    OK("window.open", "{'window':'small','title':'','width':0.2,'height':2.5}", "{'revision':4}");
+    SNAPSHOT_OK("{'window':'small'}", "small", 1, 3, 1, "{'revision':4,'width':1,'height':3,'png':'UE5H'}");
+    SNAPSHOT_OK("{'window':'small','scale':1.25}", "small", 1, 3, 1.25f,
+                "{'revision':4,'width':1,'height':3,'png':'UE5H'}");
+    SNAPSHOT_OK("{'window':'main','scale':1.25}", "main", 600, 400, 1.25f,
+                "{'revision':4,'width':600,'height':400,'png':'UE5H'}");
+
+    /* The largest allowed, then too big, by size or by scale. */
+    OK("window.open", "{'window':'wide','title':'','width':8192,'height':4096}", "{'revision':4}");
+    SNAPSHOT_OK("{'window':'wide'}", "wide", 8192, 4096, 1, "{'revision':4,'width':8192,'height':4096,'png':'UE5H'}");
+    OK("window.open", "{'window':'over','title':'','width':8192.5,'height':1}", "{'revision':4}");
+    OK("window.open", "{'window':'tall','title':'','width':1,'height':1000000}", "{'revision':4}");
+    FAIL("window.snapshot", "{'window':'wide','scale':2}", "window: would be over 8192 pixels on a side at this scale");
+    FAIL("window.snapshot", "{'window':'over'}", "window: would be over 8192 pixels on a side at this scale");
+    FAIL("window.snapshot", "{'window':'tall','scale':4}", "window: would be over 8192 pixels on a side at this scale");
+    SNAPSHOT_OK("{'window':'over','scale':0.5}", "over", 4096, 1, 0.5f, "{'revision':4,'width':4096,'height':1,'png':'UE5H'}");
+    CHECK(!session_snapshot_pending(session, &shot));
+    end();
+}
+
 static void test_notifications(void)
 {
     begin();
@@ -700,6 +807,8 @@ int main(void)
     test_patch();
     test_patch_errors();
     test_state_get();
+    test_window_snapshot();
+    test_snapshot_sizes();
     test_notifications();
     test_windows_share_ids();
     test_hostile_text();

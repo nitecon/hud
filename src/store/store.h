@@ -33,11 +33,6 @@ hud_handle store_parent(const hud_store *store, hud_handle node);
 hud_handle store_first_child(const hud_store *store, hud_handle node);
 hud_handle store_next_sibling(const hud_store *store, hud_handle node);
 
-/* Steps through the roots: returns the first for HUD_NO_HANDLE, otherwise the
-   one after the given root. Returns HUD_NO_HANDLE at the end, or if the handle
-   is not a root. The order is not otherwise defined. */
-hud_handle store_next_root(const hud_store *store, hud_handle after);
-
 /* Finds a node by ID below the given root. HUD_NO_HANDLE as the root searches
    the roots themselves. */
 hud_handle store_find(const hud_store *store, hud_handle root, hud_str id);

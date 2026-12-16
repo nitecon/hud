@@ -642,6 +642,42 @@ static void test_write_strings(void)
     protocol_writer_free(w);
 }
 
+static hud_str write_base64(protocol_writer *w, const char *bytes, size_t len)
+{
+    protocol_begin_result(w, NULL);
+    protocol_base64(w, (const uint8_t *)bytes, len);
+    return protocol_finish(w);
+}
+
+static void test_write_base64(void)
+{
+    protocol_writer *w = protocol_writer_new();
+
+    /* 0 to 3 bytes, so each amount of padding, and more than one group. */
+    IS_LINE(write_base64(w, NULL, 0), RESULT("\"\""));
+    IS_LINE(write_base64(w, "M", 1), RESULT("\"TQ==\""));
+    IS_LINE(write_base64(w, "Ma", 2), RESULT("\"TWE=\""));
+    IS_LINE(write_base64(w, "Man", 3), RESULT("\"TWFu\""));
+    IS_LINE(write_base64(w, "Many", 4), RESULT("\"TWFueQ==\""));
+
+    /* Every digit, including + and /, which JSON leaves as they are. */
+    IS_LINE(write_base64(w, "\x00\x10\x83\x10\x51\x87\x20\x92\x8B\x30\xD3\x8F\x41\x14\x93\x51\x55\x97"
+                            "\x61\x96\x9B\x71\xD7\x9F\x82\x18\xA3\x92\x59\xA7\xA2\x9A\xAB\xB2\xDB\xAF"
+                            "\xC3\x1C\xB3\xD3\x5D\xB7\xE3\x9E\xBB\xF3\xDF\xBF", 48),
+            RESULT("\"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\""));
+
+    /* As a member, followed by another. */
+    protocol_begin_result(w, NULL);
+    protocol_begin_object(w);
+    protocol_key(w, S("png"));
+    protocol_base64(w, (const uint8_t *)"\xFF\xFE", 2);
+    protocol_key(w, S("n"));
+    protocol_value(w, hud_number(1));
+    protocol_end_object(w);
+    IS_LINE(protocol_finish(w), RESULT("{\"png\":\"//4=\",\"n\":1}"));
+    protocol_writer_free(w);
+}
+
 static void test_write_reuse(void)
 {
     protocol_writer *w = protocol_writer_new();
@@ -731,6 +767,7 @@ int main(void)
     test_write_errors_and_events();
     test_write_numbers();
     test_write_strings();
+    test_write_base64();
     test_write_reuse();
     test_round_trip();
     protocol_input_free(NULL);

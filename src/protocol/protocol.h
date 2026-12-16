@@ -96,6 +96,9 @@ void protocol_key(protocol_writer *writer, hud_str key);
    Other finite numbers round-trip. Non-finite numbers are written as null. */
 void protocol_value(protocol_writer *writer, hud_value value);
 
+/* Writes the bytes as a string value in base64, padded with '='. */
+void protocol_base64(protocol_writer *writer, const uint8_t *bytes, size_t len);
+
 /* Completes the message. Returns one line including its newline, valid until
    the next message is started. The line is empty if a string was not valid
    UTF-8. */

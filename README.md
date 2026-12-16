@@ -39,14 +39,16 @@ The replies:
 
 Or run `hud` with no arguments and paste lines in by hand. It stops when its input ends.
 
-Windows are not shown on screen yet, but `hud` can draw one to an image file. With `--image FILE`, it serves the host as usual and, when the input ends, draws the open window to FILE as a BMP. `--scale N` draws it at a scale from 0.5 to 4, such as 1.5 for 150%:
+Windows are not shown on screen yet, but `window.snapshot` returns a picture of one. The reply holds a PNG in base64, drawn at a scale from 0.5 to 4 (1 if not given), and its size in pixels:
 
 ```
 printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"hud.initialize","params":{"protocol":1,"app":{"id":"a","name":"A"}}}' \
   '{"jsonrpc":"2.0","id":2,"method":"window.open","params":{"window":"main","title":"M","width":320,"height":200}}' \
   '{"jsonrpc":"2.0","id":3,"method":"view.set","params":{"window":"main","root":{"type":"panel","background":"#CBD5E1","radius":8,"children":[{"type":"button","background":"#2563EB","radius":6}]}}}' \
-  | build/release/hud --image window.bmp --scale 2
+  '{"jsonrpc":"2.0","id":4,"method":"window.snapshot","params":{"window":"main","scale":2}}' | build/release/hud
 ```
+
+The last reply is `{"jsonrpc":"2.0","id":4,"result":{"revision":10,"width":640,"height":400,"png":"iVBORw0KGgo..."}}`.
 
 The image tests in `tests/images` work the same way. After a change that is meant to alter them, look at the new images and save them with `python tests/image_test.py --update build/release/hud`.

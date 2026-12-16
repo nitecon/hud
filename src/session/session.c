@@ -23,6 +23,11 @@ static bool is_version_1(hud_value v)
     return v.type == HUD_VALUE_NUMBER && v.as.number == 1;
 }
 
+static bool is_scale(hud_value v)
+{
+    return v.type == HUD_VALUE_NUMBER && v.as.number >= 0.5 && v.as.number <= 4;
+}
+
 /* Methods. Each writes its result after success. */
 
 static void write_revision(hud_session *s, hud_handle window)
@@ -182,6 +187,52 @@ static bool state_get(hud_session *s, const protocol_json *params)
     return true;
 }
 
+/* The most pixels on a side of a snapshot. */
+enum { MAX_SNAPSHOT_SIDE = 8192 };
+
+/* The window's size along one side in pixels, rounded, at least 1. Above
+   MAX_SNAPSHOT_SIDE if it is too big. */
+static int snapshot_side(const hud_session *s, hud_handle window, hud_key key, float scale)
+{
+    double side = store_get(s->store, window, (uint16_t)key)->as.number * scale + 0.5;
+    if (!(side < MAX_SNAPSHOT_SIDE + 1))
+        return MAX_SNAPSHOT_SIDE + 1;
+    return side < 1 ? 1 : (int)side;
+}
+
+/* Writes the result up to the PNG, which session_snapshot_reply adds. */
+static bool window_snapshot(hud_session *s, const protocol_json *params)
+{
+    static const char *const members[] = {"window", "scale", NULL};
+    hud_handle window;
+    hud_value scale = hud_number(1);
+
+    if (!session_only_members(s, params, members) ||
+        !session_node_member(s, params, "window", HUD_NO_HANDLE, true, &window) ||
+        !session_scalar_member(s, params, "scale", false, is_scale, "must be a number from 0.5 to 4", &scale))
+        return false;
+
+    session_snapshot snapshot = {.window = window, .scale = (float)scale.as.number};
+    snapshot.width = snapshot_side(s, window, HUD_KEY_WIDTH, snapshot.scale);
+    snapshot.height = snapshot_side(s, window, HUD_KEY_HEIGHT, snapshot.scale);
+    if (snapshot.width > MAX_SNAPSHOT_SIDE || snapshot.height > MAX_SNAPSHOT_SIDE) {
+        session_path_key(s, HUD_STR("window"));
+        return session_fail(s, "would be over 8192 pixels on a side at this scale");
+    }
+
+    protocol_begin_object(s->writer);
+    protocol_key(s->writer, HUD_STR("revision"));
+    protocol_value(s->writer, hud_number((double)store_revision(s->store, window)));
+    protocol_key(s->writer, HUD_STR("width"));
+    protocol_value(s->writer, hud_number(snapshot.width));
+    protocol_key(s->writer, HUD_STR("height"));
+    protocol_value(s->writer, hud_number(snapshot.height));
+    protocol_key(s->writer, HUD_STR("png"));
+    s->snapshot = snapshot;
+    s->snapshot_pending = true;
+    return true;
+}
+
 typedef struct {
     const char *name;
     bool (*run)(hud_session *s, const protocol_json *params);
@@ -194,6 +245,7 @@ static const method methods[] = {
     {"view.set", view_set},
     {"view.patch", view_patch},
     {"state.get", state_get},
+    {"window.snapshot", window_snapshot},
 };
 
 /* Messages */
@@ -265,6 +317,7 @@ hud_str session_receive(hud_session *s, hud_str line)
     bool ok = false;
 
     s->path.len = 0;
+    s->snapshot_pending = false;
     if (always_reply) {
         session_error_begin(s, status);
         session_add(s, status == PROTOCOL_PARSE_ERROR ? HUD_STR("not valid JSON")
@@ -273,8 +326,13 @@ hud_str session_receive(hud_session *s, hud_str line)
         ok = handle(s, &message, status);
     }
 
+    /* Without an id, a snapshot is checked but not drawn. With one, its reply
+       waits for session_snapshot_reply. */
+    if (!message.id)
+        s->snapshot_pending = false;
     if (ok && message.id) {
-        reply = protocol_finish(s->writer);
+        if (!s->snapshot_pending)
+            reply = protocol_finish(s->writer);
     } else if (!ok && (message.id || always_reply)) {
         protocol_write_error(s->writer, message.id, s->code, (hud_str){s->message.data, s->message.len});
         reply = protocol_finish(s->writer);
@@ -283,4 +341,21 @@ hud_str session_receive(hud_session *s, hud_str line)
     }
     protocol_message_free(&message);
     return reply;
+}
+
+bool session_snapshot_pending(const hud_session *s, session_snapshot *snapshot)
+{
+    if (s->snapshot_pending)
+        *snapshot = s->snapshot;
+    return s->snapshot_pending;
+}
+
+hud_str session_snapshot_reply(hud_session *s, const uint8_t *png, size_t len)
+{
+    if (!s->snapshot_pending)
+        return (hud_str){"", 0};
+    s->snapshot_pending = false;
+    protocol_base64(s->writer, png, len);
+    protocol_end_object(s->writer);
+    return protocol_finish(s->writer);
 }

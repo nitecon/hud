@@ -1,5 +1,5 @@
 #include "app.h"
-#include "app_image.h"
+#include "image.h"
 #include "layout.h"
 #include "paint.h"
 #include "primitives.h"
@@ -11,9 +11,43 @@
 
 #include <stdlib.h>
 
+/* Draws the window for the waiting snapshot request and returns the reply
+   line, or an empty string if the picture cannot be encoded. */
+static hud_str snapshot_reply(const hud_store *store, hud_session *session, session_snapshot snapshot)
+{
+    /* Each node is offered to every module, and only its owner draws it. */
+    hud_layout *layout = layout_new();
+    hud_paint *paint = paint_new();
+    size_t count;
+    const hud_placed *placed = layout_arrange(layout, store, snapshot.window, &count);
+    paint_begin(paint, snapshot.scale);
+    for (size_t i = 0; i < count; i++) {
+        layout_draw(store, paint, placed[i]);
+        widgets_draw(store, paint, placed[i]);
+        primitives_draw(store, paint, placed[i]);
+    }
+    const hud_draw *list = paint_list(paint, &count);
+
+    size_t pixel_count = (size_t)snapshot.width * (size_t)snapshot.height;
+    uint32_t *pixels = hud_realloc(NULL, pixel_count, sizeof *pixels);
+    for (size_t i = 0; i < pixel_count; i++)
+        pixels[i] = 0xFFFFFFFF;
+    software_draw(pixels, snapshot.width, snapshot.height, list, count);
+    size_t size;
+    uint8_t *png = image_png(pixels, snapshot.width, snapshot.height, &size);
+    hud_str reply = png ? session_snapshot_reply(session, png, size) : (hud_str){"", 0};
+
+    free(png);
+    free(pixels);
+    paint_free(paint);
+    layout_free(layout);
+    return reply;
+}
+
 /* Reads and answers lines until the input ends. Returns NULL, or a description
    of what went wrong. */
-static const char *serve(FILE *in, FILE *out, hud_session *session, protocol_input *input)
+static const char *serve(FILE *in, FILE *out, const hud_store *store, hud_session *session,
+                         protocol_input *input)
 {
     char chunk[4096];
     size_t len = 0;
@@ -36,75 +70,25 @@ static const char *serve(FILE *in, FILE *out, hud_session *session, protocol_inp
         hud_str line;
         while (protocol_next_line(input, &line)) {
             hud_str reply = session_receive(session, line);
+            session_snapshot snapshot;
+            if (session_snapshot_pending(session, &snapshot)) {
+                reply = snapshot_reply(store, session, snapshot);
+                if (!reply.len)
+                    return "cannot encode a snapshot";
+            }
             if (reply.len && (fwrite(reply.data, 1, reply.len, out) != reply.len || fflush(out) != 0))
                 return "cannot write to the host";
         }
     }
 }
 
-/* The most pixels on a side of an image. */
-enum { MAX_IMAGE_SIDE = 16384 };
-
-/* The window's size along one side in pixels, rounded, at least 1. Above
-   MAX_IMAGE_SIDE if it is too big. */
-static int image_side(const hud_store *store, hud_handle window, uint16_t key, float scale)
-{
-    const hud_value *value = store_get(store, window, key);
-    double side = (value && value->type == HUD_VALUE_NUMBER ? value->as.number : 0) * scale + 0.5;
-    if (!(side < MAX_IMAGE_SIDE + 1))
-        return MAX_IMAGE_SIDE + 1;
-    return side < 1 ? 1 : (int)side;
-}
-
-/* Draws the one open window to an image file. Returns NULL, or a description
-   of what went wrong. */
-static const char *write_image(const hud_store *store, const char *path, float scale)
-{
-    hud_handle window = store_next_root(store, HUD_NO_HANDLE);
-    if (!store_exists(store, window))
-        return "cannot draw an image: no window is open";
-    if (store_exists(store, store_next_root(store, window)))
-        return "cannot draw an image: more than one window is open";
-    int width = image_side(store, window, HUD_KEY_WIDTH, scale);
-    int height = image_side(store, window, HUD_KEY_HEIGHT, scale);
-    if (width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE)
-        return "cannot draw an image: it would be over 16384 pixels on a side";
-
-    /* Each node is offered to every module, and only its owner draws it. */
-    hud_layout *layout = layout_new();
-    hud_paint *paint = paint_new();
-    size_t count;
-    const hud_placed *placed = layout_arrange(layout, store, window, &count);
-    paint_begin(paint, scale);
-    for (size_t i = 0; i < count; i++) {
-        layout_draw(store, paint, placed[i]);
-        widgets_draw(store, paint, placed[i]);
-        primitives_draw(store, paint, placed[i]);
-    }
-    const hud_draw *list = paint_list(paint, &count);
-
-    size_t pixel_count = (size_t)width * (size_t)height;
-    uint32_t *pixels = hud_realloc(NULL, pixel_count, sizeof *pixels);
-    for (size_t i = 0; i < pixel_count; i++)
-        pixels[i] = 0xFFFFFFFF;
-    software_draw(pixels, width, height, list, count);
-    bool ok = app_image_write(path, pixels, width, height);
-
-    free(pixels);
-    paint_free(paint);
-    layout_free(layout);
-    return ok ? NULL : "cannot write the image file";
-}
-
-int app_run(FILE *in, FILE *out, const char *image_path, float image_scale)
+int app_run(FILE *in, FILE *out)
 {
     hud_store *store = store_new();
     hud_session *session = session_new(store);
     protocol_input *input = protocol_input_new();
 
-    const char *error = serve(in, out, session, input);
-    if (!error && image_path)
-        error = write_image(store, image_path, image_scale);
+    const char *error = serve(in, out, store, session, input);
     if (error)
         fprintf(stderr, "hud: %s\n", error);
 
