@@ -4,17 +4,17 @@
 
 hud is a standalone program, written in C with assembly where it pays off, that draws desktop user interfaces for other programs. An application written in Rust, Go or any other language starts hud as a child process and talks to it over stdin and stdout using JSON-RPC 2.0. The application owns the business logic and data. hud owns everything the user sees and touches: windows, layout, text, input, animation and drawing.
 
-## 1. Decisions to confirm
+## 1. Key decisions
 
-These choices shape everything else and are expensive to reverse. Each has a recommendation, which the rest of this document assumes.
+These choices shape everything else and are expensive to reverse. All are agreed except one detail of D3: which Vulkan translation layer to ship on macOS ([§9.3](#93-vulkan-on-macos)).
 
-| # | Decision | Recommendation | Main trade-off |
+| # | Decision | Choice | Main trade-off |
 |---|---|---|---|
 | D1 | Who draws the controls? | hud draws every control itself. The OS supplies windows, input, text entry, dialogs and accessibility. ([§3](#3-what-native-means-here)) | Looks the same everywhere, but will not look exactly like a stock Windows or macOS button. |
 | D2 | What does "single binary" mean? | One codebase, one self-contained file per OS, nothing to install. ([§4](#4-what-single-binary-means-here)) | Applications ship the matching file for each OS rather than one file for all. |
-| D3 | Which graphics APIs? | Direct3D 11, Metal and OpenGL, plus our own software renderer. ([§9.2](#92-graphics-backends)) | No Vulkan or Direct3D 12 in v1. |
-| D4 | Do we use third-party code? | Yes, for five solved problems, compiled into the binary. ([§15](#15-third-party-code)) | One of them, HarfBuzz, is C++ internally. |
-| D5 | How are messages framed? | One JSON-RPC message per line. ([§6.1](#61-transport)) | Large binary data goes by file path, not through the pipe. |
+| D3 | Which graphics APIs? | Vulkan everywhere, plus our own software renderer. On macOS, Vulkan runs on top of Metal through a translation layer. ([§9.2](#92-graphics-backends)) | Machines without a Vulkan driver use the software renderer, so it must be good enough for daily use. |
+| D4 | Do we use third-party code? | Yes, where a well-supported library already solves the problem. It is compiled into the binary, and C is preferred. ([§15](#15-third-party-code)) | Two exceptions are not C inside: HarfBuzz and the macOS Vulkan layer. |
+| D5 | How are messages framed? | One JSON-RPC message per line. ([§6.1](#61-transport)) | Images, SVGs and fonts go by file path, so a host that embeds them must write them to disk first. |
 | D6 | Which OS versions? | Windows 10 1809+, macOS 12+, Linux with glibc 2.28+, on x86-64 and arm64. | Musl-based distributions such as Alpine are not covered. |
 
 ## 2. Goals and non-goals
@@ -66,7 +66,7 @@ What we cannot do is ship one *file* that runs on every OS. Windows, macOS and L
 | macOS | `hud`, universal | Contains both architectures. Links only to system frameworks. |
 | Linux | `hud` for x86-64 and arm64 | Links only to glibc. Everything else is loaded at run time if present. |
 
-On Linux, GPU drivers are glibc shared libraries, so a fully static build could not use the GPU. Instead, hud looks for Wayland, X11, OpenGL and D-Bus libraries at startup and uses what it finds. The same file therefore runs on Wayland and X11, with or without a GPU.
+On Linux, GPU drivers are glibc shared libraries, so a fully static build could not use the GPU. Instead, hud looks for Wayland, X11, Vulkan and D-Bus libraries at startup and uses what it finds. The same file therefore runs on Wayland and X11, with or without a GPU.
 
 The default font, default styles and shaders are embedded in the binary.
 
@@ -89,7 +89,7 @@ The default font, default styles and shaders are embedded in the binary.
 |  Painter      node tree -> draw list                           |
 |  ============================================================  |
 |  HAL          platform: win32 | macos | linux (wayland, x11)   |
-|               graphics: d3d11 | metal | opengl | software      |
+|               graphics: vulkan | software                      |
 +----------------------------------------------------------------+
 ```
 
@@ -120,7 +120,7 @@ Three rules keep this simple:
 | **Main** | OS event loop, node tree, layout, painting, graphics calls. macOS requires UI work on this thread. |
 | **Reader** | Reads stdin, parses JSON, queues messages, wakes the main thread. |
 | **Writer** | Writes queued replies and events to stdout, so a slow host never freezes the UI. |
-| **Worker** | Decodes images. |
+| **Worker** | Decodes images and draws SVGs to pixels. |
 
 Threads exchange messages through queues and share no mutable state. The main thread never waits on the pipe. It waits for the display's frame signal rather than blocking while presenting a frame. Painting produces a self-contained draw list, so drawing can move to its own thread later if measurement shows a need.
 
@@ -130,7 +130,7 @@ Threads exchange messages through queues and share no mutable state. The main th
 
 - **JSON-RPC 2.0** in UTF-8, one message per line, separated by `\n`. JSON escapes newlines inside strings, so a line break always ends a message.
 - **stdout carries only protocol messages.** Logs go to stderr. GPU drivers sometimes print to stdout, so at startup hud keeps a private copy of the real stdout and points the standard one at stderr.
-- **Large data goes by file path.** Small assets may be sent inline as base64.
+- **Binary assets go by file path.** Images, SVGs and fonts are never sent through the pipe. Style sheets are JSON, so they may be sent inline or by path.
 - **JSON-RPC batches are not supported.** A single patch already carries many operations. A batch gets an `Invalid Request` error.
 - **Messages are limited in size and nesting depth**, so a faulty host cannot exhaust memory.
 
@@ -139,7 +139,7 @@ Threads exchange messages through queues and share no mutable state. The main th
 | Method | Purpose |
 |---|---|
 | `hud.initialize` | Must be first. Sends the protocol version and application identity. Returns hud's version, platform, displays and active renderer. |
-| `asset.load` / `asset.unload` | Add or remove a font, image or style sheet. |
+| `asset.load` / `asset.unload` | Add or remove a font, image (including SVG) or style sheet. |
 | `window.open` / `window.update` / `window.close` | Manage windows. |
 | `view.set` | Replace a window's whole view. |
 | `view.patch` | Apply a list of changes to a view. |
@@ -283,6 +283,7 @@ v1 animates opacity, colour, offset, scale and rotation. None of these affect la
 - Moving a window to a monitor with a different scale triggers a fresh layout and paint at that scale. hud never stretches a finished image.
 - Edges are snapped to whole device pixels when painting, and visible borders are at least one pixel, so lines stay crisp at 125% and 150%.
 - Images may be supplied at several resolutions, and hud picks the best match.
+- SVGs are drawn at the exact device size needed and redrawn when the scale changes, so icons are sharp at every scale.
 - Two further multipliers apply: the user's OS text size, and an optional per-window zoom set by the host.
 
 ### 8.2 Fonts and text
@@ -320,22 +321,46 @@ The OS bridges arrive in a later milestone, but the data is in the design from d
 
 If nothing changed, none of this happens and hud sleeps until the OS or the host wakes it.
 
-The draw list has very few item types: a rounded rectangle (with fill, gradient, border and shadow), a glyph, an image, and a nine-slice image that stretches without distorting its corners. Rounded shapes are computed mathematically in the shader, so they are smooth at any scale. One small shader handles everything, which keeps each backend small.
+The draw list has very few item types: a rounded rectangle (with fill, gradient, border and shadow), a glyph, an image, and a nine-slice image that stretches without distorting its corners. Rounded shapes are computed mathematically in the shader, so they are smooth at any scale. One small shader handles everything. It is compiled when hud is built and embedded in the binary.
+
+SVGs are drawn to pixels once by the CPU, stored in the atlas and then treated as images, so neither renderer needs vector path support.
 
 ### 9.2 Graphics backends
 
-| Backend | Used on | Why |
+| Backend | Used when | Notes |
 |---|---|---|
-| Direct3D 11 | Windows | Present on every supported version, and far simpler than Direct3D 12. |
-| Metal | macOS | The only current graphics API on macOS. |
-| OpenGL (ES 3.0 level) | Linux | Very wide driver coverage, and far simpler than Vulkan. |
-| Software | Everywhere | Works with no usable GPU, such as in virtual machines and remote sessions. Also the reference for tests. |
+| Vulkan | A working Vulkan driver is present | One backend and one shader for all platforms. Requires only Vulkan 1.1 and no optional features, to cover as many machines as possible. |
+| Software | No usable Vulkan driver | Also the reference for tests. |
 
-A 2D interface does not need what Vulkan and Direct3D 12 offer. Either can be added behind the same interface if a real need appears.
+Using one graphics API means one GPU code path to write, test and debug. The cost is that Vulkan is not guaranteed to be present:
 
-### 9.3 Choosing and switching at run time
+- **Windows** does not include Vulkan. It comes with the GPU maker's driver, so it is often missing in virtual machines, in remote sessions and on older GPUs.
+- **Linux** usually has it through Mesa or the GPU maker's driver, but not on older GPUs.
+- **macOS** never has it, so hud includes a translation layer.
 
-At startup hud tries the platform's GPU backend and uses the software renderer if that fails. If the GPU is lost while running, through a driver update or laptop GPU switch, hud recreates the backend from its own data and falls back to software if it cannot. The host sees no interruption. A command-line option forces a specific backend for testing.
+Some real users will therefore always run on the software renderer. It is a supported way to run hud, not an emergency mode. It redraws only the parts of the window that changed, and it is the main place assembly is used ([§12](#12-use-of-assembly)).
+
+### 9.3 Vulkan on macOS
+
+Two libraries translate Vulkan to Metal:
+
+| | MoltenVK | KosmicKrisp |
+|---|---|---|
+| Supports | macOS 12+, Intel and Apple silicon | macOS 26+, Apple silicon only |
+| Vulkan conformance | Subset | Full 1.4 |
+| Status | Deprecated by Khronos in November 2026, community-maintained | Recommended by Khronos, actively developed by LunarG in Mesa |
+
+**Recommendation:** ship MoltenVK in v1, compiled into the binary at a pinned version, and replace it with KosmicKrisp when hud's minimum becomes macOS 26 on Apple silicon.
+
+MoltenVK is the only one that covers the macOS versions we support, and Khronos still recommends it for Macs that KosmicKrisp does not cover. Its deprecation matters less to hud than to most projects because we use a small, fixed part of Vulkan and need no new features. To keep the switch easy, the Vulkan backend uses only features that both support, and CI tests it against both.
+
+The alternative is to ship only KosmicKrisp and use the software renderer on every other Mac. That avoids a deprecated dependency, but gives up GPU drawing on Intel Macs and on macOS 12 to 15.
+
+### 9.4 Choosing and switching at run time
+
+At startup hud tries Vulkan and uses the software renderer if that fails. If the GPU is lost while running, through a driver update or laptop GPU switch, hud recreates the backend from its own data and falls back to software if it cannot. The host sees no interruption. A command-line option forces a specific backend for testing.
+
+The choice is made per window, because many Windows drivers cannot present transparent windows through Vulkan. Where that is the case, a transparent window uses the software renderer while the application's other windows stay on the GPU.
 
 ## 10. Hardware abstraction layer (HAL)
 
@@ -378,8 +403,9 @@ Modern compilers do well on ordinary code, so assembly is used only where profil
 The host started hud and runs as the same user, so it is trusted to control the UI. The content it passes along, such as a downloaded image or font, may not be.
 
 - All input is validated, with limits on size, depth and count.
-- Image decoding uses Wuffs, which is designed to be memory-safe.
-- The JSON, font and image paths are fuzz-tested in CI.
+- PNG and JPEG decoding uses Wuffs, which is designed to be memory-safe.
+- SVG is accepted only as a static picture. Scripts, animation and references to other files or URLs are not supported.
+- The JSON, font, image and SVG paths are fuzz-tested in CI.
 - Release builds enable the compiler and OS hardening options on each platform. Tests run with memory and undefined-behaviour checkers.
 - hud runs no scripts, loads no plugins and opens no network connections.
 - Password fields never include their text in logs or accessibility data.
@@ -394,11 +420,13 @@ These are goals to test against, not measurements. The first milestones will con
 | Input to visible response | next display frame |
 | CPU time per frame, 5,000 visible nodes, all repainted | under 2 ms |
 | CPU use when nothing changes | 0%, with no timers running |
-| Binary size | under 5 MB |
+| Software renderer, typical update in a 1920×1080 window | under 16 ms |
+| Binary size, Windows and Linux | under 5 MB |
+| Binary size, macOS universal | under 25 MB, of which MoltenVK is about 11 MB |
 
 ## 15. Third-party code
 
-Text shaping and image decoding are large, security-sensitive and already solved. We compile in the following at pinned versions, so nothing is added for users to install.
+We do not rebuild what already works well and is well supported. The following are compiled in at pinned versions, so users have nothing extra to install.
 
 | Library | Used for | Licence | Language |
 |---|---|---|---|
@@ -406,14 +434,18 @@ Text shaping and image decoding are large, security-sensitive and already solved
 | HarfBuzz | Turning text into positioned glyphs | Old MIT | C++, with a C API |
 | SheenBidi and libunibreak | Right-to-left text and line breaking | Apache 2.0, zlib | C |
 | Wuffs | PNG and JPEG decoding | Apache 2.0 | C |
+| PlutoSVG, with PlutoVG | Drawing SVGs to pixels | MIT | C |
 | yyjson | JSON | MIT | C |
+| volk | Finding and loading the Vulkan driver | MIT | C |
+| MoltenVK (macOS only) | Running Vulkan on Metal | Apache 2.0 | Objective-C++ |
 
 The Inter font is embedded under the SIL Open Font Licence. These licences are compatible with hud's Apache 2.0 licence.
 
-Two points to note:
+Points to note:
 
 - **HarfBuzz is C++.** `kb_text_shape.h` is a promising pure C alternative that would also replace SheenBidi and libunibreak. However, it has no support for Apple's AAT font tables, which many macOS system fonts depend on for complex scripts, and it is much younger. HarfBuzz can be built without needing the C++ runtime library. All text code sits behind one internal interface, so this can be revisited.
 - **Wuffs JPEG support is only in the 0.4 pre-release series.** The latest stable version, 0.3, has PNG but not JPEG. We would pin a specific 0.4 release.
+- **PlutoSVG is young (0.0.x) but active.** The better-known NanoSVG states that it is no longer actively maintained. PlutoSVG also connects to FreeType to draw SVG-based emoji fonts.
 
 ## 16. Risks
 
@@ -423,6 +455,8 @@ Two points to note:
 | Focus and taskbar grouping | Windows restricts which process may take focus, and each OS groups windows differently. | `hud.initialize` carries the application identity from the start. Test in milestone 1. |
 | IME and text editing | Easy to underestimate, and differs on every OS. | Give it its own milestone, tested by people who use it daily. |
 | Accessibility on three OSs | Large APIs with little shared design. | Build the tree early and deliver one OS at a time. |
+| Vulkan availability and startup time | Some machines have no driver, and loading a driver counts towards the startup target. | Keep the software renderer at full quality. Measure both on real machines in milestone 3. |
+| MoltenVK is deprecated | A future macOS release could break it. | The software renderer keeps applications working. CI also tests KosmicKrisp, so the replacement is ready. |
 | Scope growth | UI toolkits expand without limit. | Add a node type or property only when a real application needs it. |
 
 ## 17. Source layout and build
@@ -438,7 +472,7 @@ src/
   hal/
     hal.h        the two function tables
     win32/  macos/  linux/
-    d3d11/  metal/  opengl/  software/
+    vulkan/  software/
 assets/          default font, default styles, shaders
 third_party/     pinned library sources
 tests/           unit, protocol, image and fuzz tests
@@ -446,7 +480,7 @@ examples/        small host programs
 ```
 
 - **Language:** C11, with assembly and macOS Objective-C as described above.
-- **Build:** CMake with Clang on all platforms, so there is one compiler to support.
+- **Build:** CMake with Clang on all platforms, so there is one compiler to support. Shaders are compiled to SPIR-V during the build.
 - **Releases:** tagged `vMAJOR.MINOR.PATCH`, with signed Windows and macOS binaries.
 
 ## 18. Testing
@@ -454,7 +488,7 @@ examples/        small host programs
 hud reads text and draws pixels, which makes it easy to test automatically.
 
 - **Image tests:** a headless mode reads a recorded session, draws with the software renderer and compares the result with a saved image. It needs no display or GPU, so it runs on any CI machine.
-- **GPU tests:** GPU backends are compared with the software renderer, allowing a small tolerance.
+- **GPU tests:** the Vulkan backend is compared with the software renderer, allowing a small tolerance.
 - **Protocol tests:** recorded input is replayed and the replies and events are checked. A user's recorded session can become a regression test.
 - **Scaling tests:** image tests run at 100%, 125%, 150% and 200%.
 - **CI** builds and tests Windows, macOS and Linux on every change.
@@ -464,8 +498,8 @@ hud reads text and draws pixels, which makes it easy to test automatically.
 Each milestone ends with something that runs on all three platforms. Starting with the software renderer proves the HAL on every OS before any GPU work.
 
 1. **Skeleton.** Windows open on all three platforms and show coloured boxes described over stdin. Includes basic layout, clicks, headless image tests, CI, and the application identity prototypes.
-2. **Text and styles.** Font import and fallback, complex scripts, style inheritance and import, themes, and full scaling support.
-3. **GPU rendering.** The three GPU backends with run-time switching. First check against the performance targets.
+2. **Text, images and styles.** Image and SVG loading, font import and fallback, complex scripts, style inheritance and import, themes, and full scaling support.
+3. **GPU rendering.** The Vulkan backend on all three platforms, with run-time switching. First check against the performance targets.
 4. **Interaction.** Focus, scrolling, lists, popups, text fields with IME, clipboard, and animation.
 5. **Desktop integration.** Accessibility, dialogs and the macOS menu bar.
 6. **Version 1.0.** Fuzzing, profiling, assembly where it helps, protocol documentation, and example hosts in Rust and Go.
