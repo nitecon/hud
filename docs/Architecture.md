@@ -1,6 +1,6 @@
 # hud Architecture
 
-**Status:** Key decisions agreed. No code exists yet.
+**Status:** Key decisions agreed. Milestone 1 is in progress ([§19](#19-milestones)).
 
 hud is a standalone program, written in C with assembly where it pays off, that draws desktop user interfaces for other programs. An application written in Rust, Go or any other language starts hud as a child process and talks to it over stdin and stdout using JSON-RPC 2.0. The application owns the business logic and data. hud owns everything the user sees and touches: windows, layout, text, input, animation and drawing.
 
@@ -183,7 +183,7 @@ Every module may use `base`. The HAL backends sit behind the interface in [§10]
 1. **One job.** If a module's job cannot be stated in one short sentence, split it.
 2. **Downward only.** A module uses only what the table lists. Modules never use others in their own layer, except that `app` uses `session`.
 3. **No circular dependencies**, direct or indirect.
-4. **No hidden links.** A module does not call back into higher layers or share global variables. It takes data in and returns results.
+4. **No hidden links.** A module does not call back into higher layers or share global variables. It takes data in and returns results. The one exception is how the platform delivers events ([§10](#10-hardware-abstraction-layer-hal)).
 5. **Logic stays in its own module.** `store` does not decide whether a change is allowed. `state` does not save anything. `protocol` does not know what any method does.
 6. **One public header per module.** Everything else in the module is private. A third-party library is used by one module only and never appears in its header.
 7. **Testable alone.** Each module's unit tests link only that module and what the table allows. A test may also link a module it needs in order to see the result, as the `widgets` test does with `paint`. The module itself may not.
@@ -258,7 +258,9 @@ The host reaches all of this through the protocol methods in [§6.2](#62-message
 - **JSON-RPC 2.0** in UTF-8, one message per line, separated by `\n`. JSON escapes newlines inside strings, so a line break always ends a message.
 - **stdout carries only protocol messages.** Logs go to stderr. GPU drivers sometimes print to stdout, so at startup hud keeps a private copy of the real stdout and points the standard one at stderr.
 - **Binary assets go by file path.** Images, SVGs and fonts are never sent to hud through the pipe. Style sheets are JSON, so they may be sent inline or by path.
-- **Snapshots are the one exception.** `window.snapshot` returns a PNG as base64 text in its reply, so hud never writes image files.
+- **Views are always sent in messages.** hud never reads them from files, so there is no views folder and the host decides how to keep its own. It can build them into its program, which avoids shipping them as readable files. That is not protection: anyone determined can still extract them, so a view must never contain a secret.
+- **A view can be loaded once and used by name.** `asset.load` takes it in the same form as `view.set`, and `view.set` can then name it instead of sending it again. Each window gets its own copy, so patching one does not affect another.
+- **Snapshots are the one binary exception.** `window.snapshot` returns a PNG as base64 text in its reply, so hud never writes image files.
 - **JSON-RPC batches are not supported.** A single patch already carries many operations. A batch gets an `Invalid Request` error.
 - **Messages are limited in size and nesting depth**, so a faulty host cannot exhaust memory.
 
@@ -267,9 +269,9 @@ The host reaches all of this through the protocol methods in [§6.2](#62-message
 | Method | Purpose |
 |---|---|
 | `hud.initialize` | Must be first. Sends the protocol version and application identity. Returns hud's version, platform, displays and active renderer. |
-| `asset.load` / `asset.unload` | Add or remove a font, image (including SVG) or style sheet. |
+| `asset.load` / `asset.unload` | Add or remove a font, image (including SVG), style sheet or view. |
 | `window.open` / `window.update` / `window.close` | Manage windows. |
-| `view.set` | Replace a window's whole view. |
+| `view.set` | Replace a window's whole view, with one given in the message or a loaded one by name. |
 | `view.patch` | Apply a list of changes to a view. |
 | `state.get` | Return interaction state for a window or chosen nodes, optionally only what changed since a revision. |
 | `window.snapshot` | Return a picture of a window's content as a base64 PNG, at a scale from 0.5 to 4 (1 if not given). Works without a display. |
@@ -510,6 +512,12 @@ The HAL is two small tables of C functions, one for the platform and one for gra
 
 **Platform:** event loop and wake-up, windows, displays and scale, pointer and keyboard, IME, clipboard, cursors, dialogs, system font lookup, user settings, accessibility bridge, time.
 
+The platform also reads stdin, on a separate thread where the OS needs one, and delivers the bytes on the main thread as an event like any other.
+
+**Events arrive through one function**, which `app` supplies when it starts the platform. This is the only exception to rule 4 in [§5.5](#55-module-boundaries), and exists because Windows takes over the event loop while a window is dragged or resized. The platform does not know what the function does.
+
+With `--headless`, hud uses no platform and opens no windows. Everything else works, including `window.snapshot`. Automated tests run this way.
+
 **Graphics:** create and destroy, resize, upload texture, draw a list, present, read back pixels.
 
 Each platform has a known difficulty to plan for:
@@ -646,7 +654,7 @@ hud reads text and draws pixels, which makes it easy to test automatically.
 Each milestone ends with something that runs on all three platforms. Starting with the software renderer proves the HAL on every OS before any GPU work.
 
 1. **Skeleton.** Windows open on all three platforms and show coloured boxes described over stdin. Includes the `row`, `column` and `panel` layouts with default spacing, clicks, headless image tests, CI, and prototypes for application identity and for embedding KosmicKrisp.
-2. **Text, images and styles.** Image and SVG loading, font import and fallback, complex scripts, style inheritance and import, themes, and full scaling support.
+2. **Text, images and styles.** Image and SVG loading, font import and fallback, complex scripts, style inheritance and import, themes, views loaded by name, and full scaling support.
 3. **GPU rendering.** The Vulkan backend on all three platforms, with run-time switching. First check against the performance targets.
 4. **Interaction.** Focus, scrolling, lists, popups, menus, gutters, text fields with IME, clipboard, and animation.
 5. **Desktop integration.** Accessibility, dialogs and the macOS menu bar.
