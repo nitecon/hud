@@ -1,9 +1,10 @@
 #include "layout.h"
+#include "store.h"
 #include "test.h"
 
 #include <string.h>
 
-int main(void)
+static void test_types(void)
 {
     const hud_type *type;
 
@@ -72,5 +73,399 @@ int main(void)
     CHECK(!layout_type_by_id(0x200));
     CHECK(!layout_type_by_id(0x300));
     CHECK(!layout_type_by_id(0x103));
+}
+
+/* Measuring and arranging */
+
+#define NONE HUD_NO_HANDLE
+
+enum { ROW = HUD_LAYOUT_TYPES, COLUMN, PANEL };
+enum { BUTTON = HUD_WIDGET_TYPES, BOX = HUD_PRIMITIVE_TYPES };
+
+static hud_store *s;
+static hud_layout *l;
+static const hud_placed *placed;
+static size_t count;
+
+static hud_handle window_new(const char *name, double width, double height)
+{
+    hud_handle window = store_create(s, NONE, NONE, HUD_WINDOW_TYPE, (hud_str){name, strlen(name)});
+    store_set(s, window, HUD_KEY_WIDTH, hud_number(width));
+    store_set(s, window, HUD_KEY_HEIGHT, hud_number(height));
+    return window;
+}
+
+static hud_handle add(hud_handle parent, uint16_t type)
+{
+    return store_create(s, parent, NONE, type, HUD_STR(""));
+}
+
+static hud_handle add_sized(hud_handle parent, uint16_t type, double width, double height)
+{
+    hud_handle node = add(parent, type);
+    if (width >= 0)
+        store_set(s, node, HUD_KEY_WIDTH, hud_number(width));
+    if (height >= 0)
+        store_set(s, node, HUD_KEY_HEIGHT, hud_number(height));
+    return node;
+}
+
+static void set(hud_handle node, uint16_t key, double value)
+{
+    store_set(s, node, key, hud_number(value));
+}
+
+static void arrange(hud_handle window)
+{
+    placed = layout_arrange(l, s, window, &count);
+}
+
+static bool is_at(size_t i, hud_handle node, float x, float y, float width, float height)
+{
+    if (i >= count)
+        return false;
+    const hud_placed *p = &placed[i];
+    return hud_handle_equal(p->node, node) && p->rect.x == x && p->rect.y == y &&
+           p->rect.width == width && p->rect.height == height;
+}
+
+static void begin(void)
+{
+    s = store_new();
+}
+
+static void end(void)
+{
+    store_free(s);
+}
+
+/* A bar and a growing panel are 10 from every window edge and from each other. */
+static void test_default_spacing(void)
+{
+    begin();
+    hud_handle w = window_new("w", 480, 320);
+    hud_handle column = add(w, COLUMN);
+    hud_handle bar = add_sized(column, PANEL, -1, 30);
+    hud_handle panel = add(column, PANEL);
+    set(panel, HUD_KEY_GROW, 1);
+    arrange(w);
+    CHECK(count == 3);
+    CHECK(is_at(0, column, 0, 0, 480, 320));
+    CHECK(is_at(1, bar, 10, 10, 460, 30));
+    CHECK(is_at(2, panel, 10, 50, 460, 260));
+
+    /* The same in a row, on the other axis. */
+    hud_handle w2 = window_new("w2", 320, 480);
+    hud_handle row = add(w2, ROW);
+    bar = add_sized(row, PANEL, 30, -1);
+    panel = add(row, PANEL);
+    set(panel, HUD_KEY_GROW, 1);
+    arrange(w2);
+    CHECK(count == 3);
+    CHECK(is_at(0, row, 0, 0, 320, 480));
+    CHECK(is_at(1, bar, 10, 10, 30, 460));
+    CHECK(is_at(2, panel, 50, 10, 260, 460));
+    end();
+}
+
+static void test_set_spacing(void)
+{
+    begin();
+    hud_handle w = window_new("w", 480, 320);
+    hud_handle column = add(w, COLUMN);
+    hud_handle bar = add_sized(column, PANEL, -1, 30);
+    hud_handle panel = add(column, PANEL);
+    set(panel, HUD_KEY_GROW, 1);
+
+    set(column, HUD_KEY_PADDING, 0);
+    set(column, HUD_KEY_GAP, 0);
+    arrange(w);
+    CHECK(count == 3);
+    CHECK(is_at(1, bar, 0, 0, 480, 30));
+    CHECK(is_at(2, panel, 0, 30, 480, 290)); /* its natural 20 is its own default padding */
+
+    set(column, HUD_KEY_PADDING, 5);
+    set(column, HUD_KEY_GAP, 7);
+    arrange(w);
+    CHECK(is_at(1, bar, 5, 5, 470, 30));
+    CHECK(is_at(2, panel, 5, 42, 470, 273));
+
+    /* A panel's padding, set to 0 and to another value. */
+    hud_handle box = add(bar, BOX);
+    set(bar, HUD_KEY_PADDING, 0);
+    arrange(w);
+    CHECK(is_at(2, box, 5, 5, 470, 30));
+    set(bar, HUD_KEY_PADDING, 3);
+    arrange(w);
+    CHECK(is_at(2, box, 8, 8, 464, 24));
+
+    /* Primitives have no padding, even when one is set, and gap only matters to rows and columns. */
+    set(box, HUD_KEY_PADDING, 50);
+    set(bar, HUD_KEY_GAP, 50);
+    hud_handle box2 = add(bar, BOX);
+    arrange(w);
+    CHECK(is_at(2, box, 8, 8, 464, 24));
+    CHECK(is_at(3, box2, 8, 8, 464, 24));
+    end();
+}
+
+static void test_main_axis_sizes(void)
+{
+    begin();
+    hud_handle w = window_new("w", 500, 100);
+    hud_handle row = add(w, ROW);
+    set(row, HUD_KEY_PADDING, 0);
+    set(row, HUD_KEY_GAP, 0);
+    hud_handle fixed = add_sized(row, BOX, 100, -1);
+    hud_handle natural = add(row, PANEL);
+    hud_handle one = add(row, BOX);
+    hud_handle three = add(row, BOX);
+    set(one, HUD_KEY_GROW, 1);
+    set(three, HUD_KEY_GROW, 3);
+    arrange(w);
+    CHECK(count == 5);
+    CHECK(is_at(1, fixed, 0, 0, 100, 100));
+    CHECK(is_at(2, natural, 100, 0, 20, 100));
+    CHECK(is_at(3, one, 120, 0, 95, 100));
+    CHECK(is_at(4, three, 215, 0, 285, 100));
+
+    /* Natural size from content: padding twice plus the child. */
+    hud_handle box = add_sized(natural, BOX, 40, 30);
+    arrange(w);
+    CHECK(is_at(2, natural, 100, 0, 60, 100));
+    CHECK(is_at(3, box, 110, 10, 40, 30));
+    CHECK(is_at(4, one, 160, 0, 85, 100));
+    CHECK(is_at(5, three, 245, 0, 255, 100));
+
+    /* Grow on top of a set size. */
+    hud_handle w2 = window_new("w2", 300, 100);
+    hud_handle row2 = add(w2, ROW);
+    set(row2, HUD_KEY_PADDING, 0);
+    set(row2, HUD_KEY_GAP, 0);
+    hud_handle a = add_sized(row2, BOX, 50, -1);
+    hud_handle b = add(row2, BOX);
+    set(a, HUD_KEY_GROW, 1);
+    set(b, HUD_KEY_GROW, 1);
+    arrange(w2);
+    CHECK(is_at(1, a, 0, 0, 175, 100));
+    CHECK(is_at(2, b, 175, 0, 125, 100));
+
+    /* No space left over: nothing grows or shrinks, and the rest overflows. */
+    store_set(s, w2, HUD_KEY_WIDTH, hud_number(100));
+    store_set(s, a, HUD_KEY_WIDTH, hud_number(60));
+    store_set(s, b, HUD_KEY_WIDTH, hud_number(60));
+    arrange(w2);
+    CHECK(is_at(1, a, 0, 0, 60, 100));
+    CHECK(is_at(2, b, 60, 0, 60, 100));
+
+    /* Space exactly used up. */
+    store_set(s, b, HUD_KEY_WIDTH, hud_number(40));
+    arrange(w2);
+    CHECK(is_at(1, a, 0, 0, 60, 100));
+    CHECK(is_at(2, b, 60, 0, 40, 100));
+    end();
+}
+
+static void test_cross_axis(void)
+{
+    begin();
+    hud_handle w = window_new("w", 200, 200);
+    hud_handle column = add(w, COLUMN);
+    set(column, HUD_KEY_PADDING, 0);
+    hud_handle fixed = add_sized(column, BOX, 50, 20);
+    hud_handle filled = add_sized(column, BOX, -1, 20);
+    arrange(w);
+    CHECK(is_at(1, fixed, 0, 0, 50, 20));
+    CHECK(is_at(2, filled, 0, 30, 200, 20));
+
+    hud_handle w2 = window_new("w2", 200, 200);
+    hud_handle row = add(w2, ROW);
+    set(row, HUD_KEY_PADDING, 0);
+    fixed = add_sized(row, BOX, 20, 50);
+    filled = add_sized(row, BOX, 20, -1);
+    arrange(w2);
+    CHECK(is_at(1, fixed, 0, 0, 20, 50));
+    CHECK(is_at(2, filled, 30, 0, 20, 200));
+    end();
+}
+
+static void test_single_area_types(void)
+{
+    begin();
+    hud_handle w = window_new("w", 200, 100);
+    hud_handle panel = add(w, PANEL);
+    arrange(w);
+    CHECK(count == 1);
+    CHECK(is_at(0, panel, 0, 0, 200, 100));
+
+    hud_handle button = add(panel, BUTTON);
+    arrange(w);
+    CHECK(count == 2);
+    CHECK(is_at(1, button, 10, 10, 180, 80));
+
+    /* Several children overlap, each filling the area or keeping its set size. */
+    hud_handle a = add(button, BOX);
+    hud_handle b = add_sized(button, BOX, 30, 40);
+    hud_handle c = add_sized(button, BOX, -1, 40);
+    arrange(w);
+    CHECK(count == 5);
+    CHECK(is_at(2, a, 20, 20, 160, 60));
+    CHECK(is_at(3, b, 20, 20, 30, 40));
+    CHECK(is_at(4, c, 20, 20, 160, 40));
+
+    /* A button's natural size comes from its content, in a row. */
+    hud_handle w2 = window_new("w2", 300, 100);
+    hud_handle row = add(w2, ROW);
+    button = add(row, BUTTON);
+    hud_handle label = add_sized(button, BOX, 50, 15);
+    add_sized(button, BOX, 30, 25);
+    arrange(w2);
+    CHECK(is_at(1, button, 10, 10, 70, 80));
+    CHECK(is_at(2, label, 20, 20, 50, 15));
+    end();
+}
+
+static void test_nested(void)
+{
+    begin();
+    hud_handle w = window_new("w", 400, 300);
+    hud_handle column = add(w, COLUMN);
+    hud_handle menu = add(column, ROW);
+    hud_handle file = add_sized(menu, BUTTON, 80, -1);
+    hud_handle edit = add_sized(menu, BUTTON, 80, -1);
+    hud_handle body = add(column, ROW);
+    set(body, HUD_KEY_GROW, 1);
+    hud_handle left = add(body, PANEL);
+    hud_handle right = add(body, PANEL);
+    set(left, HUD_KEY_GROW, 1);
+    set(right, HUD_KEY_GROW, 1);
+    arrange(w);
+    CHECK(count == 7);
+    CHECK(is_at(0, column, 0, 0, 400, 300));
+    CHECK(is_at(1, menu, 10, 10, 380, 40));
+    CHECK(is_at(2, file, 20, 20, 80, 20));
+    CHECK(is_at(3, edit, 110, 20, 80, 20));
+    CHECK(is_at(4, body, 10, 60, 380, 230));
+    CHECK(is_at(5, left, 20, 70, 175, 210));
+    CHECK(is_at(6, right, 205, 70, 175, 210));
+    end();
+}
+
+static void test_edges(void)
+{
+    begin();
+    /* Padding larger than the node: the inner space is empty, not negative. */
+    hud_handle w = window_new("w", 30, 20);
+    hud_handle panel = add(w, PANEL);
+    set(panel, HUD_KEY_PADDING, 20);
+    hud_handle box = add(panel, BOX);
+    arrange(w);
+    CHECK(is_at(1, box, 20, 20, 0, 0));
+
+    hud_handle w2 = window_new("w2", 30, 20);
+    hud_handle column = add(w2, COLUMN);
+    set(column, HUD_KEY_PADDING, 20);
+    hud_handle grows = add(column, BOX);
+    set(grows, HUD_KEY_GROW, 1);
+    arrange(w2);
+    CHECK(is_at(1, grows, 20, 20, 0, 0));
+
+    /* The root fills the window whatever its own size properties say. */
+    set(column, HUD_KEY_WIDTH, 100);
+    set(column, HUD_KEY_HEIGHT, 5);
+    set(column, HUD_KEY_GROW, 2);
+    arrange(w2);
+    CHECK(is_at(0, column, 0, 0, 30, 20));
+    end();
+}
+
+static void test_order_and_windows(void)
+{
+    begin();
+    hud_handle w = window_new("w", 100, 100);
+    hud_handle a = add(w, PANEL);
+    hud_handle b = add(a, COLUMN);
+    hud_handle c = add(b, BOX);
+    hud_handle d = add(b, BOX);
+    hud_handle e = add(a, ROW);
+    hud_handle f = add(e, BOX);
+    hud_handle g = add(a, BOX);
+    hud_handle order[] = {a, b, c, d, e, f, g};
+    arrange(w);
+    CHECK(count == 7);
+    for (size_t i = 0; i < count; i++)
+        CHECK(hud_handle_equal(placed[i].node, order[i]));
+
+    /* A second window is arranged on its own, at its own size. */
+    hud_handle w2 = window_new("w2", 50, 60);
+    hud_handle root = add(w2, PANEL);
+    arrange(w2);
+    CHECK(count == 1);
+    CHECK(is_at(0, root, 0, 0, 50, 60));
+    arrange(w);
+    CHECK(count == 7 && is_at(0, a, 0, 0, 100, 100));
+
+    /* Empty and invalid windows. */
+    hud_handle empty = window_new("empty", 100, 100);
+    arrange(empty);
+    CHECK(count == 0);
+    arrange(NONE);
+    CHECK(count == 0);
+    arrange((hud_handle){12345, 1});
+    CHECK(count == 0);
+    arrange(a); /* not a window */
+    CHECK(count == 0);
+    store_delete(s, w2);
+    arrange(w2);
+    CHECK(count == 0);
+    end();
+}
+
+static void test_deep_tree_and_reuse(void)
+{
+    enum { DEPTH = 100000 };
+    begin();
+    hud_handle w = window_new("deep", 480, 320);
+    hud_handle node = w;
+    for (int i = 0; i < DEPTH; i++)
+        node = add(node, PANEL);
+    arrange(w);
+    CHECK(count == DEPTH);
+    CHECK(is_at(0, store_first_child(s, w), 0, 0, 480, 320));
+    CHECK(is_at(1, store_first_child(s, placed[0].node), 10, 10, 460, 300));
+    CHECK(is_at(DEPTH - 1, node, 10.0f * (DEPTH - 1), 10.0f * (DEPTH - 1), 0, 0));
+
+    /* Arranging again reuses the same memory. */
+    const hud_placed *first = placed;
+    arrange(w);
+    CHECK(placed == first && count == DEPTH);
+
+    /* The same layout then arranges a small window. */
+    hud_handle small = window_new("small", 40, 30);
+    hud_handle panel = add(small, PANEL);
+    hud_handle box = add(panel, BOX);
+    arrange(small);
+    CHECK(count == 2);
+    CHECK(is_at(0, panel, 0, 0, 40, 30));
+    CHECK(is_at(1, box, 10, 10, 20, 10));
+    end();
+}
+
+int main(void)
+{
+    test_types();
+
+    layout_free(NULL);
+    l = layout_new();
+    test_default_spacing();
+    test_set_spacing();
+    test_main_axis_sizes();
+    test_cross_axis();
+    test_single_area_types();
+    test_nested();
+    test_edges();
+    test_order_and_windows();
+    test_deep_tree_and_reuse();
+    layout_free(l);
     return 0;
 }

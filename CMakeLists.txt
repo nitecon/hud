@@ -26,6 +26,10 @@ if(HUD_SANITIZE)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
+if(APPLE)
+  add_link_options(-Wl,-no_warn_duplicate_libraries)
+endif()
+
 enable_testing()
 
 # Declares the module in src/<name> and its test, tests/test_<name>.c. Every
@@ -68,7 +72,7 @@ target_link_libraries(protocol PRIVATE yyjson)
 
 hud_module(primitives)
 hud_module(widgets)
-hud_module(layout)
+hud_module(layout store)
 hud_module(session layout widgets primitives protocol store state)
 
 hud_module(app session protocol store)

@@ -1,6 +1,5 @@
 #include "session_private.h"
 
-#include <float.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -125,7 +124,7 @@ bool session_is_string(hud_value v)
 
 bool session_is_size(hud_value v)
 {
-    return v.type == HUD_VALUE_NUMBER && v.as.number >= 0 && v.as.number <= DBL_MAX;
+    return v.type == HUD_VALUE_NUMBER && v.as.number >= 0 && v.as.number <= (double)HUD_MAX_SIZE;
 }
 
 /* Members */

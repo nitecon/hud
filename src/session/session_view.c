@@ -85,7 +85,7 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
             break;
         case HUD_PROPERTY_SIZE:
             if (!session_is_size(value))
-                return session_fail(s, "must be a number, zero or more");
+                return session_fail(s, "must be a number from 0 to 1000000");
             break;
         case HUD_PROPERTY_COLOR:
             if (value.type != HUD_VALUE_STRING || !parse_color(value.as.string, &color))

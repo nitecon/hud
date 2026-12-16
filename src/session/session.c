@@ -14,7 +14,7 @@ static bool is_positive_size(hud_value v)
 
 static bool is_whole(hud_value v)
 {
-    return session_is_size(v) && v.as.number <= 9007199254740992.0 &&
+    return v.type == HUD_VALUE_NUMBER && v.as.number >= 0 && v.as.number <= 9007199254740992.0 &&
            v.as.number == (double)(uint64_t)v.as.number;
 }
 
@@ -65,7 +65,7 @@ static bool initialize(hud_session *s, const protocol_json *params)
 static bool window_open(hud_session *s, const protocol_json *params)
 {
     static const char *const members[] = {"window", "title", "width", "height", NULL};
-    static const char *const size = "must be a number above zero";
+    static const char *const size = "must be a number above 0, up to 1000000";
     hud_value name, title, width, height;
 
     if (!session_only_members(s, params, members) ||

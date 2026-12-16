@@ -266,8 +266,10 @@ static void test_window(void)
     FAIL("window.open", "{'window':'','title':'','width':1,'height':1}", "window: must be a non-empty string");
     FAIL("window.open", "{'window':'x','width':1,'height':1}", "title: required");
     FAIL("window.open", "{'window':'x','title':1,'width':1,'height':1}", "title: must be a string");
-    FAIL("window.open", "{'window':'x','title':'','width':0,'height':1}", "width: must be a number above zero");
-    FAIL("window.open", "{'window':'x','title':'','width':1,'height':-5}", "height: must be a number above zero");
+    FAIL("window.open", "{'window':'x','title':'','width':0,'height':1}", "width: must be a number above 0, up to 1000000");
+    FAIL("window.open", "{'window':'x','title':'','width':1,'height':-5}", "height: must be a number above 0, up to 1000000");
+    FAIL("window.open", "{'window':'x','title':'','width':1000001,'height':1}", "width: must be a number above 0, up to 1000000");
+    FAIL("window.open", "{'window':'x','title':'','width':1,'height':1e300}", "height: must be a number above 0, up to 1000000");
     FAIL("window.open", "{'window':'x','title':'','width':1}", "height: required");
     FAIL("window.open", "{'window':'x','title':'','width':1,'height':1,'x':0}", "x: unknown member");
     CHECK(!store_exists(store, window("x")));
@@ -331,9 +333,9 @@ static void test_view_set(void)
     FAIL("view.set", "{'window':'main','root':{'type':'row','colour':'#000000'}}",
          "root.colour: not a property of row");
     FAIL("view.set", "{'window':'main','root':{'type':'row','padding':-1}}",
-         "root.padding: must be a number, zero or more");
+         "root.padding: must be a number from 0 to 1000000");
     FAIL("view.set", "{'window':'main','root':{'type':'row','padding':'1'}}",
-         "root.padding: must be a number, zero or more");
+         "root.padding: must be a number from 0 to 1000000");
     FAIL("view.set", "{'window':'main','root':{'type':'row','on':['click']}}", "root.on[0]: row has no event 'click'");
     FAIL("view.set", "{'window':'main','root':{'type':'row','children':{}}}", "root.children: must be an array");
     FAIL("view.set", "{'window':'main','root':{'type':'row','children':[1]}}", "root.children[0]: must be an object");
@@ -341,7 +343,7 @@ static void test_view_set(void)
          "root.children[1].type: unknown type 'colunm'");
     FAIL("view.set",
          "{'window':'main','root':{'type':'row','children':[{'type':'row'},{'type':'column','padding':true}]}}",
-         "root.children[1].padding: must be a number, zero or more");
+         "root.children[1].padding: must be a number from 0 to 1000000");
     FAIL("view.set",
          "{'window':'main','root':{'type':'row','children':[{'type':'row','children':[{'type':'box','children':[]}]}]}}",
          "root.children[0].children[0].children: box cannot have children");
@@ -461,7 +463,7 @@ static void test_patch_errors(void)
         FAIL("view.patch", params, message);
     }
     FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'b','props':{'radius':-1}}]}",
-         "ops[0].props.radius: must be a number, zero or more");
+         "ops[0].props.radius: must be a number from 0 to 1000000");
 
     /* insert */
     FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','node':{'type':'box'}}]}", "ops[0].parent: required");
@@ -481,7 +483,7 @@ static void test_patch_errors(void)
     FAIL("view.patch",
          "{'window':'main','ops':[{'op':'insert','parent':'r1','node':{'type':'box'}},"
          "{'op':'insert','parent':'r2','node':{'type':'row','children':[{'type':'row'},{'type':'row','gap':'x'}]}}]}",
-         "ops[1].node.children[1].gap: must be a number, zero or more");
+         "ops[1].node.children[1].gap: must be a number from 0 to 1000000");
     FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'r1','node':{'type':'box','id':'b'}}]}",
          "ops[0].node.id: 'b' is already used in this window");
 
@@ -513,7 +515,7 @@ static void test_patch_errors(void)
          "{'op':'move','node':'b','parent':'r1'},"
          "{'op':'set','node':'col','props':{'padding':null}},"
          "{'op':'set','node':'q','props':{'radius':'big'}}]}",
-         "ops[5].props.radius: must be a number, zero or more");
+         "ops[5].props.radius: must be a number from 0 to 1000000");
     snapshot("main", after);
     CHECK(strcmp(before, after) == 0);
     OK("state.get", "{'window':'main'}", "{'revision':9,'window':{'width':480,'height':320}}");

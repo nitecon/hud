@@ -63,10 +63,13 @@ typedef enum {
     HUD_KEY_TITLE
 } hud_key;
 
+/* Keeps sizes well within what a float can add up. */
+enum { HUD_MAX_SIZE = 1000000 };
+
 /* What the host may give a property. */
 typedef enum {
     HUD_PROPERTY_BOOL,
-    HUD_PROPERTY_SIZE,   /* a number, zero or more */
+    HUD_PROPERTY_SIZE,   /* a number from 0 to HUD_MAX_SIZE */
     HUD_PROPERTY_COLOR   /* "#RRGGBB" or "#RRGGBBAA" */
 } hud_property_kind;
 
@@ -98,6 +101,19 @@ enum { HUD_WINDOW_TYPE = 1 };
 
 /* Type IDs start here for each module, so the owner of a node is known from its type. */
 enum { HUD_LAYOUT_TYPES = 0x100, HUD_WIDGET_TYPES = 0x200, HUD_PRIMITIVE_TYPES = 0x300 };
+
+/* The default padding and gap of every type that has them (architecture 7.2). */
+enum { HUD_DEFAULT_SPACING = 10 };
+
+typedef struct {
+    float x, y, width, height;
+} hud_rect;
+
+/* Where a node is within its window, in logical units. */
+typedef struct {
+    hud_handle node;
+    hud_rect rect;
+} hud_placed;
 
 /* Finds a property of this type, including those every type has (width,
    height, grow). NULL if there is none. */

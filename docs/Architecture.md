@@ -426,7 +426,7 @@ v1 animates opacity, colour, offset, scale and rotation. None of these affect la
 
 ### 8.1 Scaling and DPI
 
-- All protocol and layout values are **logical units**. One unit is one pixel at 100% scale (96 DPI).
+- All protocol and layout values are **logical units**. One unit is one pixel at 100% scale (96 DPI). Sizes range from 0 to 1,000,000.
 - Scale is a decimal number per window: 1.0, 1.25, 1.5, 2.0 and so on.
 - Moving a window to a monitor with a different scale triggers a fresh layout and paint at that scale. hud never stretches a finished image.
 - Edges are snapped to whole device pixels when painting, and visible borders are at least one pixel, so lines stay crisp at 125% and 150%.
