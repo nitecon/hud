@@ -1,5 +1,6 @@
 #include "store.h"
 
+#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -25,11 +26,27 @@ typedef struct {
     uint64_t revision; /* roots only */
 } node;
 
+typedef enum { CREATED, SET, MOVED, DELETED } change_kind;
+
+/* A change made during a transaction, with what is needed to undo it. */
+typedef struct {
+    change_kind kind;
+    uint32_t index;
+    uint64_t revision;       /* the tree's, before the change */
+    uint32_t parent, before; /* MOVED, DELETED: where the node was */
+    uint16_t key;            /* SET */
+    hud_value value;         /* SET: the old value, owned by the change */
+    uint64_t value_revision; /* SET */
+} change;
+
 struct hud_store {
     node *nodes;
     uint32_t count, capacity;
     uint32_t free_list;
     uint32_t buckets[BUCKET_COUNT]; /* nodes with an ID, by scope and ID */
+    bool in_transaction;
+    change *changes;
+    uint32_t change_count, change_capacity;
 };
 
 /* Helpers */
@@ -77,6 +94,17 @@ static hud_handle handle_of(const hud_store *store, uint32_t index)
 static void touch(hud_store *store, uint32_t index)
 {
     store->nodes[store->nodes[index].root].revision++;
+}
+
+/* Keeps a change for rollback. Call before touching the tree. */
+static void record(hud_store *store, change c)
+{
+    if (store->change_count == store->change_capacity) {
+        store->change_capacity = store->change_capacity ? store->change_capacity * 2 : 16;
+        store->changes = hud_realloc(store->changes, store->change_capacity, sizeof *store->changes);
+    }
+    c.revision = store->nodes[store->nodes[c.index].root].revision;
+    store->changes[store->change_count++] = c;
 }
 
 /* ID lookup. The scope is the root's index, or 0 for the roots themselves. */
@@ -195,10 +223,13 @@ void store_free(hud_store *store)
 {
     if (!store)
         return;
+    if (store->in_transaction)
+        store_commit(store); /* frees deleted nodes and old values */
     for (uint32_t i = 1; i < store->count; i++) {
         if (store->nodes[i].live)
             free_contents(&store->nodes[i]);
     }
+    free(store->changes);
     free(store->nodes);
     free(store);
 }
@@ -248,6 +279,8 @@ hud_handle store_create(hud_store *store, hud_handle parent_handle, hud_handle b
     if (id.len)
         add_to_bucket(store, index);
 
+    if (store->in_transaction)
+        record(store, (change){.kind = CREATED, .index = index});
     touch(store, index);
     return handle_of(store, index);
 }
@@ -344,6 +377,20 @@ static property *add_property(node *n, uint16_t key)
     return p;
 }
 
+/* Puts an owned value in place of p, the key's property or NULL, whose value
+   the caller has already dealt with. None removes the property. */
+static void put_value(node *n, property *p, uint16_t key, hud_value value, uint64_t revision)
+{
+    if (value.type == HUD_VALUE_NONE) {
+        *p = n->properties[--n->property_count];
+        return;
+    }
+    if (!p)
+        p = add_property(n, key);
+    p->value = value;
+    p->revision = revision;
+}
+
 bool store_set(hud_store *store, hud_handle handle, uint16_t key, hud_value value)
 {
     uint32_t index = resolve(store, handle);
@@ -355,24 +402,18 @@ bool store_set(hud_store *store, hud_handle handle, uint16_t key, hud_value valu
     if (hud_value_equal(p ? p->value : hud_none(), value))
         return true;
 
-    touch(store, index);
-
-    if (value.type == HUD_VALUE_NONE) {
-        free_value(p->value);
-        *p = n->properties[--n->property_count];
-        return true;
-    }
-
     /* Copy before freeing: the new string may be part of the old one. */
     if (value.type == HUD_VALUE_STRING)
         value.as.string = copy_string(value.as.string);
-    if (p)
-        free_value(p->value);
-    else
-        p = add_property(n, key);
 
-    p->value = value;
-    p->revision = store->nodes[n->root].revision;
+    hud_value old = p ? p->value : hud_none();
+    if (store->in_transaction)
+        record(store, (change){.kind = SET, .index = index, .key = key, .value = old,
+                               .value_revision = p ? p->revision : 0});
+    else
+        free_value(old);
+    touch(store, index);
+    put_value(n, p, key, value, store->nodes[n->root].revision);
     return true;
 }
 
@@ -393,6 +434,9 @@ bool store_move(hud_store *store, hud_handle handle, hud_handle parent_handle,
             return false;
     }
 
+    if (store->in_transaction)
+        record(store, (change){.kind = MOVED, .index = index, .parent = store->nodes[index].parent,
+                               .before = store->nodes[index].next});
     unlink_node(store, index);
     link_node(store, index, parent, before);
     touch(store, index);
@@ -401,19 +445,65 @@ bool store_move(hud_store *store, hud_handle handle, hud_handle parent_handle,
 
 /* Delete */
 
-static void release_node(hud_store *store, uint32_t index)
+/* Deleting is in two steps, so that a transaction can undo the first: hiding
+   a subtree takes it out of reach, and releasing it frees it. Neither uses
+   recursion, so that depth is not limited. */
+
+/* Makes the node and everything below it live or not, adding or removing their
+   IDs. Leaves the tree links alone. */
+static void set_live(hud_store *store, uint32_t top, bool live)
 {
-    node *n = &store->nodes[index];
-    uint32_t generation = n->generation + 1;
+    uint32_t i = top;
+    for (;;) {
+        node *n = &store->nodes[i];
+        n->live = live;
+        if (n->id.len) {
+            if (live)
+                add_to_bucket(store, i);
+            else
+                remove_from_bucket(store, i);
+        }
+        if (n->first) {
+            i = n->first;
+            continue;
+        }
+        while (i != top && !store->nodes[i].next)
+            i = store->nodes[i].parent;
+        if (i == top)
+            return;
+        i = store->nodes[i].next;
+    }
+}
 
-    if (n->id.len)
-        remove_from_bucket(store, index);
-    if (n->parent)
-        unlink_node(store, index);
-    free_contents(n);
+static void hide(hud_store *store, uint32_t top)
+{
+    if (store->nodes[top].parent)
+        unlink_node(store, top);
+    set_live(store, top, false);
+}
 
-    *n = (node){.generation = generation ? generation : 1, .next = store->free_list};
-    store->free_list = index;
+/* Frees a hidden subtree, children first. A new generation keeps old handles
+   invalid when the space is reused. */
+static void release(hud_store *store, uint32_t top)
+{
+    uint32_t i = top;
+    for (;;) {
+        while (store->nodes[i].first)
+            i = store->nodes[i].first;
+        uint32_t parent = store->nodes[i].parent;
+        if (i != top)
+            store->nodes[parent].first = store->nodes[i].next;
+
+        node *n = &store->nodes[i];
+        uint32_t generation = n->generation + 1;
+        free_contents(n);
+        *n = (node){.generation = generation ? generation : 1, .next = store->free_list};
+        store->free_list = i;
+
+        if (i == top)
+            return;
+        i = parent;
+    }
 }
 
 bool store_delete(hud_store *store, hud_handle handle)
@@ -422,17 +512,70 @@ bool store_delete(hud_store *store, hud_handle handle)
     if (!top)
         return false;
 
+    const node *n = &store->nodes[top];
+    if (store->in_transaction)
+        record(store, (change){.kind = DELETED, .index = top, .parent = n->parent, .before = n->next});
     touch(store, top);
+    hide(store, top);
+    if (!store->in_transaction)
+        release(store, top); /* otherwise at commit */
+    return true;
+}
 
-    /* Children first, without recursion so that depth is not limited. */
-    uint32_t i = top;
-    for (;;) {
-        while (store->nodes[i].first)
-            i = store->nodes[i].first;
-        uint32_t parent = store->nodes[i].parent;
-        release_node(store, i);
-        if (i == top)
-            return true;
-        i = parent;
+/* Transactions */
+
+void store_begin(hud_store *store)
+{
+    assert(!store->in_transaction);
+    store->in_transaction = true;
+}
+
+void store_commit(hud_store *store)
+{
+    assert(store->in_transaction);
+    for (uint32_t i = 0; i < store->change_count; i++) {
+        const change *c = &store->changes[i];
+        if (c->kind == SET)
+            free_value(c->value);
+        else if (c->kind == DELETED)
+            release(store, c->index);
     }
+    store->change_count = 0;
+    store->in_transaction = false;
+}
+
+/* Undoes changes newest first, so each sees the store as it was just after
+   the change was made. */
+void store_rollback(hud_store *store)
+{
+    assert(store->in_transaction);
+    while (store->change_count) {
+        const change *c = &store->changes[--store->change_count];
+        node *n = &store->nodes[c->index];
+        store->nodes[n->root].revision = c->revision;
+
+        switch (c->kind) {
+        case CREATED:
+            hide(store, c->index);
+            release(store, c->index);
+            break;
+        case SET: {
+            property *p = find_property(n, c->key);
+            if (p)
+                free_value(p->value);
+            put_value(n, p, c->key, c->value, c->value_revision);
+            break;
+        }
+        case MOVED:
+            unlink_node(store, c->index);
+            link_node(store, c->index, c->parent, c->before);
+            break;
+        case DELETED:
+            if (c->parent)
+                link_node(store, c->index, c->parent, c->before);
+            set_live(store, c->index, true);
+            break;
+        }
+    }
+    store->in_transaction = false;
 }

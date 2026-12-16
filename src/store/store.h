@@ -60,4 +60,9 @@ bool store_move(hud_store *store, hud_handle node, hud_handle parent, hud_handle
    invalid. */
 bool store_delete(hud_store *store, hud_handle node);
 
+/* Transactions. Changes after store_begin can be undone together. Transactions do not nest. */
+void store_begin(hud_store *store);
+void store_commit(hud_store *store);    /* keeps the changes */
+void store_rollback(hud_store *store);  /* undoes them all */
+
 #endif
