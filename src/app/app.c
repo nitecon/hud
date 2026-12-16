@@ -6,24 +6,40 @@
 
 #include <stdlib.h>
 
-uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height)
+/* Paints the placed nodes. Returns false if the text atlas filled up. */
+static bool paint_nodes(app *a, const hud_placed *placed, size_t count, float scale)
 {
     /* Each node is offered to every module, and only its owner draws it. */
-    size_t count;
-    const hud_placed *placed = layout_arrange(a->layout, a->store, window, &count);
+    bool complete = true;
     paint_begin(a->paint, scale);
     for (size_t i = 0; i < count; i++) {
         layout_draw(a->store, a->paint, placed[i]);
         widgets_draw(a->store, a->paint, placed[i]);
-        primitives_draw(a->store, a->paint, placed[i]);
+        if (!primitives_draw(a->store, a->paint, a->text, placed[i]))
+            complete = false;
+    }
+    return complete;
+}
+
+uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height)
+{
+    size_t count;
+    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, window, &count);
+    /* With the atlas full, the glyphs in the list may be from before the
+       clear, so the whole list is painted again into an empty atlas. Then
+       what fits is shown. */
+    if (!paint_nodes(a, placed, count, scale)) {
+        text_clear_atlas(a->text);
+        paint_nodes(a, placed, count, scale);
     }
     const hud_draw *list = paint_list(a->paint, &count);
+    text_atlas atlas = text_get_atlas(a->text);
 
     size_t pixel_count = (size_t)width * (size_t)height;
     uint32_t *pixels = hud_realloc(NULL, pixel_count, sizeof *pixels);
     for (size_t i = 0; i < pixel_count; i++)
         pixels[i] = 0xFFFFFFFF;
-    software_draw(pixels, width, height, list, count);
+    software_draw(pixels, width, height, list, count, atlas.pixels, atlas.width);
     return pixels;
 }
 
@@ -101,6 +117,7 @@ int app_run(FILE *in, FILE *out, const hal_platform *platform)
         .input = protocol_input_new(),
         .layout = layout_new(),
         .paint = paint_new(),
+        .text = text_new(),
     };
     a.session = session_new(a.store);
 
@@ -108,6 +125,7 @@ int app_run(FILE *in, FILE *out, const hal_platform *platform)
     if (error)
         fprintf(stderr, "hud: %s\n", error);
 
+    text_free(a.text);
     paint_free(a.paint);
     layout_free(a.layout);
     protocol_input_free(a.input);

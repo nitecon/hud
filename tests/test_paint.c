@@ -1,5 +1,8 @@
 #include "paint.h"
 #include "test.h"
+#include "text.h"
+
+#include <string.h>
 
 static hud_paint *p;
 
@@ -183,6 +186,175 @@ static void test_order_and_reuse(void)
     CHECK(d[2].rect.x == 3 && d[2].rect.width == 2); /* 3 to 4.5 */
 }
 
+/* Text */
+
+static text_engine *engine;
+
+static hud_str str(const char *text)
+{
+    return (hud_str){text, strlen(text)};
+}
+
+/* Paints the text alone at the scale. Returns what paint_text returned. */
+static bool text(float scale, hud_rect rect, const char *string, float size)
+{
+    paint_begin(p, scale);
+    return paint_text(p, engine, rect, str(string), size, 0x11223380);
+}
+
+/* The glyphs of the text placed with its origin at (x, y) in pixels, cut to
+   the edges given, as the list should hold them. */
+static bool is_cut(float scale, float x, float y, const char *string, float size, float left, float top,
+                   float right, float bottom)
+{
+    size_t count, placed_count, n = 0;
+    const hud_draw *d = list(&count);
+    const text_glyph *g;
+    CHECK(text_place(engine, str(string), size, scale, &g, &placed_count));
+    for (size_t i = 0; i < placed_count; i++) {
+        float x0 = x + (float)g[i].x, y0 = y + (float)g[i].y;
+        float x1 = x0 + (float)g[i].width, y1 = y0 + (float)g[i].height;
+        int32_t cut_x = x0 < left ? (int32_t)(left - x0) : 0, cut_y = y0 < top ? (int32_t)(top - y0) : 0;
+        x0 += (float)cut_x;
+        y0 += (float)cut_y;
+        x1 = x1 < right ? x1 : right;
+        y1 = y1 < bottom ? y1 : bottom;
+        if (!(x1 > x0 && y1 > y0))
+            continue;
+        hud_draw want = {{x0, y0, x1 - x0, y1 - y0}, 0, 0x11223380, HUD_DRAW_GLYPH,
+                         g[i].atlas_x + cut_x, g[i].atlas_y + cut_y};
+        if (n >= count || memcmp(&d[n++], &want, sizeof want) != 0)
+            return false;
+    }
+    return n == count && count > 0;
+}
+
+static bool is_placed(float scale, float x, float y, const char *string, float size)
+{
+    return is_cut(scale, x, y, string, size, -1e30f, -1e30f, 1e30f, 1e30f);
+}
+
+static float pixel(float v)
+{
+    return (float)(int64_t)(v + 0.5f); /* v is above zero here */
+}
+
+static void test_text_place(void)
+{
+    static const float scales[] = {1, 1.25f, 1.5f, 2};
+    for (size_t i = 0; i < sizeof scales / sizeof *scales; i++) {
+        float scale = scales[i];
+        text_metrics m = text_measure(engine, str("Save"), 14);
+
+        /* From the left, centred vertically on whole pixels, in a rectangle
+           its own size and in a taller one. */
+        hud_rect rect = {3.3f, 5.6f, m.width, m.line_height};
+        CHECK(text(scale, rect, "Save", 14));
+        float baseline = rect.y + (rect.height - m.ascent - m.descent) / 2 + m.ascent;
+        CHECK(is_placed(scale, pixel(rect.x * scale), pixel(baseline * scale), "Save", 14));
+
+        rect.height = 100;
+        CHECK(text(scale, rect, "Save", 14));
+        baseline = rect.y + (rect.height - m.ascent - m.descent) / 2 + m.ascent;
+        CHECK(is_placed(scale, pixel(rect.x * scale), pixel(baseline * scale), "Save", 14));
+    }
+}
+
+static void test_text_fits(void)
+{
+    /* Glyphs that reach past the text's own rectangle, such as the descender
+       of the j and the overhang of the f, keep every pixel when the text fits. */
+    const char *string = "jfj";
+    text_metrics m = text_measure(engine, str(string), 40);
+    hud_rect rect = {0, 0, m.width, m.line_height};
+    CHECK(text(1, rect, string, 40));
+    size_t count;
+    const hud_draw *d = list(&count);
+    float x = 0, y = pixel((m.line_height - m.ascent - m.descent) / 2 + m.ascent);
+    CHECK(is_placed(1, x, y, string, 40));
+    bool beyond = false;
+    for (size_t i = 0; i < count; i++)
+        beyond = beyond || d[i].rect.x < 0 || d[i].rect.x + d[i].rect.width > m.width;
+    CHECK(beyond);
+}
+
+static void test_text_cut(void)
+{
+    size_t count, full_count;
+    const char *string = "Wide text here";
+    text_metrics m = text_measure(engine, str(string), 20);
+    float baseline = (m.line_height - m.ascent - m.descent) / 2 + m.ascent;
+
+    /* Too narrow: cut at the edges, snapped as a box's, on that axis only. */
+    CHECK(text(1.5f, (hud_rect){1, 1, m.width, m.line_height}, string, 20));
+    list(&full_count);
+    CHECK(text(1.5f, (hud_rect){1, 1, m.width / 2, m.line_height}, string, 20));
+    list(&count);
+    CHECK(count < full_count);
+    CHECK(is_cut(1.5f, 2, pixel((1 + baseline) * 1.5f), string, 20, 2, -1e30f, pixel(1.5f * (1 + m.width / 2)), 1e30f));
+
+    /* Too short: cut at the top and bottom, and the atlas place moves down
+       by what is cut from the top. Every glyph keeps its middle. */
+    float top = 10 + m.line_height / 4, height = m.line_height / 2;
+    CHECK(text(2, (hud_rect){0, top, m.width, height}, string, 20));
+    list(&count);
+    CHECK(count == full_count);
+    float y = pixel((top + (height - m.ascent - m.descent) / 2 + m.ascent) * 2);
+    CHECK(is_cut(2, 0, y, string, 20, -1e30f, pixel(top * 2), 1e30f, pixel((top + height) * 2)));
+
+    /* Both, and a rectangle that is empty. */
+    CHECK(text(1, (hud_rect){5, 0, 20, 5}, string, 20));
+    CHECK(is_cut(1, 5, pixel((5 - m.ascent - m.descent) / 2 + m.ascent), string, 20, 5, 0, 25, 5));
+    CHECK(text(1, (hud_rect){0, 0, 0, 0}, string, 20));
+    list(&count);
+    CHECK(count == 0);
+}
+
+static void test_text_nothing(void)
+{
+    size_t count;
+    hud_rect rect = {0, 0, 100, 100};
+    CHECK(text(1, rect, "", 14));
+    list(&count);
+    CHECK(count == 0);
+    CHECK(text(1, rect, "   ", 14));
+    list(&count);
+    CHECK(count == 0);
+    CHECK(text(1, rect, "Hi", 0));
+    list(&count);
+    CHECK(count == 0);
+    paint_begin(p, 1);
+    CHECK(paint_text(p, engine, rect, str("Hi"), 14, 0x11223300)); /* transparent */
+    list(&count);
+    CHECK(count == 0);
+
+    /* Boxes and glyphs share the list, in order. */
+    paint_begin(p, 1);
+    paint_box(p, rect, 0, 0xFFFFFFFF);
+    CHECK(paint_text(p, engine, rect, str("Hi"), 14, 0x000000FF));
+    paint_box(p, rect, 0, 0xFFFFFFFF);
+    const hud_draw *d = list(&count);
+    CHECK(count == 4 && d[0].kind == HUD_DRAW_BOX && d[1].kind == HUD_DRAW_GLYPH && d[2].kind == HUD_DRAW_GLYPH &&
+          d[3].kind == HUD_DRAW_BOX);
+}
+
+static void test_text_atlas_full(void)
+{
+    /* Large distinct glyphs fill the atlas: what fits is added. */
+    const char *many = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    size_t count;
+    hud_rect rect = {0, 0, 10000, 1000};
+    CHECK(!text(2, rect, many, 100));
+    list(&count);
+    CHECK(count > 0 && count < strlen(many));
+
+    /* Once cleared, small text fits again, as if painted first. */
+    text_clear_atlas(engine);
+    CHECK(text(1, rect, "Save", 14));
+    list(&count);
+    CHECK(count == 4);
+}
+
 int main(void)
 {
     paint_free(NULL);
@@ -193,6 +365,14 @@ int main(void)
     test_skipped();
     test_large();
     test_order_and_reuse();
+
+    engine = text_new();
+    test_text_place();
+    test_text_fits();
+    test_text_cut();
+    test_text_nothing();
+    test_text_atlas_full();
+    text_free(engine);
     paint_free(p);
     return 0;
 }

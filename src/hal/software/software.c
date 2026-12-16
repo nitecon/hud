@@ -49,6 +49,30 @@ static int to_pixel(double edge, int size)
     return (int)(edge + 0.5);
 }
 
+/* Draws a glyph, whose edges are whole pixels. */
+static void glyph(uint32_t *pixels, int width, int height, const hud_draw *d, const uint8_t *atlas,
+                  int atlas_width)
+{
+    uint32_t alpha = d->color & 0xFF, rgb = d->color >> 8;
+    double left = d->rect.x, top = d->rect.y;
+    int x0 = to_pixel(left, width), x1 = to_pixel(left + d->rect.width, width);
+    int y0 = to_pixel(top, height), y1 = to_pixel(top + d->rect.height, height);
+    if (x0 >= x1 || y0 >= y1)
+        return;
+
+    /* Some of it is in the image, so its corner is within reach of an int. */
+    int to_atlas_x = d->atlas_x - (int)left, to_atlas_y = d->atlas_y - (int)top;
+    for (int y = y0; y < y1; y++) {
+        uint32_t *row = pixels + (size_t)y * (size_t)width;
+        const uint8_t *coverage = atlas + (size_t)(to_atlas_y + y) * (size_t)atlas_width;
+        for (int x = x0; x < x1; x++) {
+            uint32_t c = coverage[to_atlas_x + x];
+            if (c)
+                fill(&row[x], 0, 1, rgb, (alpha * c + 127) / 255);
+        }
+    }
+}
+
 static void draw(uint32_t *pixels, int width, int height, const hud_draw *d)
 {
     uint32_t alpha = d->color & 0xFF, rgb = d->color >> 8;
@@ -84,10 +108,15 @@ static void draw(uint32_t *pixels, int width, int height, const hud_draw *d)
     }
 }
 
-void software_draw(uint32_t *pixels, int width, int height, const hud_draw *list, size_t count)
+void software_draw(uint32_t *pixels, int width, int height, const hud_draw *list, size_t count,
+                   const uint8_t *atlas, int atlas_width)
 {
     if (width <= 0 || height <= 0)
         return;
-    for (size_t i = 0; i < count; i++)
-        draw(pixels, width, height, &list[i]);
+    for (size_t i = 0; i < count; i++) {
+        if (list[i].kind == HUD_DRAW_GLYPH)
+            glyph(pixels, width, height, &list[i], atlas, atlas_width);
+        else
+            draw(pixels, width, height, &list[i]);
+    }
 }

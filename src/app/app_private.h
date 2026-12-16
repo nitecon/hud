@@ -9,6 +9,7 @@
 #include "protocol.h"
 #include "session.h"
 #include "store.h"
+#include "text.h"
 
 /* A window shown on screen. */
 typedef struct {
@@ -27,6 +28,7 @@ typedef struct {
     protocol_input *input;
     hud_layout *layout;
     hud_paint *paint;
+    text_engine *text;
     app_window *windows;
     size_t window_count, window_capacity;
     bool stopping;     /* the platform was told to stop */

@@ -92,6 +92,10 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
                 return session_fail(s, "must be a color, \"#RRGGBB\" or \"#RRGGBBAA\"");
             value = hud_number(color);
             break;
+        case HUD_PROPERTY_STRING:
+            if (value.type != HUD_VALUE_STRING)
+                return session_fail(s, "must be a string");
+            break;
         }
     }
     store_set(s->store, node, (uint16_t)property->key, value);

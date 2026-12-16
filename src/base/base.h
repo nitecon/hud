@@ -61,6 +61,7 @@ typedef enum {
     HUD_KEY_DISABLED,
     HUD_KEY_ON_CLICK,
     HUD_KEY_TITLE,
+    HUD_KEY_TEXT, HUD_KEY_SIZE, HUD_KEY_COLOR,
     HUD_KEY_WIDGET_STATE /* internal: kept by input, never set or read by the host */
 } hud_key;
 
@@ -71,7 +72,8 @@ enum { HUD_MAX_SIZE = 1000000 };
 typedef enum {
     HUD_PROPERTY_BOOL,
     HUD_PROPERTY_SIZE,   /* a number from 0 to HUD_MAX_SIZE */
-    HUD_PROPERTY_COLOR   /* "#RRGGBB" or "#RRGGBBAA" */
+    HUD_PROPERTY_COLOR,  /* "#RRGGBB" or "#RRGGBBAA" */
+    HUD_PROPERTY_STRING  /* any string, including an empty one */
 } hud_property_kind;
 
 typedef struct {
@@ -116,11 +118,24 @@ typedef struct {
     hud_rect rect;
 } hud_placed;
 
-/* One rounded rectangle to draw, in device pixels. The color is 0xRRGGBBAA. */
+/* What a draw list item is. */
+enum { HUD_DRAW_BOX, HUD_DRAW_GLYPH };
+
+/* One item to draw, in device pixels. The color is 0xRRGGBBAA.
+
+   A box is a rounded rectangle filled with the color.
+
+   A glyph is a rectangle on whole pixels whose coverage comes from the text
+   atlas, from the rectangle of the same size at (atlas_x, atlas_y). Each
+   pixel gets the color with its alpha scaled by the coverage there.
+
+   Every field is 32 bits, so a GPU renderer can use the list as it is. */
 typedef struct {
     hud_rect rect;
-    float radius;
+    float radius;      /* a box's corner radius */
     uint32_t color;
+    uint32_t kind;     /* HUD_DRAW_BOX or HUD_DRAW_GLYPH */
+    int32_t atlas_x, atlas_y; /* a glyph's coverage */
 } hud_draw;
 
 /* Finds a property of this type, including those every type has (width,

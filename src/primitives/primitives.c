@@ -2,10 +2,16 @@
 #include "primitives_types.h"
 #include "paint.h"
 #include "store.h"
+#include "text.h"
 
 static const hud_type *const types[] = {
     &primitives_box_type,
+    &primitives_text_type,
 };
+
+/* A text node's defaults. */
+#define TEXT_SIZE 14
+#define TEXT_COLOR 0x111827FFu
 
 const hud_type *primitives_type(hud_str name)
 {
@@ -23,19 +29,46 @@ const hud_type *primitives_type_by_id(uint16_t id)
     return NULL;
 }
 
-void primitives_draw(const hud_store *store, hud_paint *paint, hud_placed placed)
+static hud_str text_of(const hud_store *store, hud_handle node)
 {
-    if (store_type(store, placed.node) == primitives_box_type.id)
+    const hud_value *text = store_get(store, node, HUD_KEY_TEXT);
+    return text && text->type == HUD_VALUE_STRING ? text->as.string : HUD_STR("");
+}
+
+static double number(const hud_store *store, hud_handle node, uint16_t key, double fallback)
+{
+    const hud_value *value = store_get(store, node, key);
+    return value && value->type == HUD_VALUE_NUMBER ? value->as.number : fallback;
+}
+
+void primitives_measure(const hud_store *store, text_engine *engine, hud_handle node, float *width, float *height)
+{
+    *width = *height = 0;
+    if (store_type(store, node) != primitives_text_type.id)
+        return;
+    text_metrics m = text_measure(engine, text_of(store, node), (float)number(store, node, HUD_KEY_SIZE, TEXT_SIZE));
+    *width = m.width;
+    *height = m.line_height;
+}
+
+bool primitives_draw(const hud_store *store, hud_paint *paint, text_engine *engine, hud_placed placed)
+{
+    uint16_t type = store_type(store, placed.node);
+    if (type == primitives_box_type.id)
         primitives_draw_box(store, paint, placed);
+    if (type != primitives_text_type.id)
+        return true;
+    return paint_text(paint, engine, placed.rect, text_of(store, placed.node),
+                      (float)number(store, placed.node, HUD_KEY_SIZE, TEXT_SIZE),
+                      (uint32_t)number(store, placed.node, HUD_KEY_COLOR, TEXT_COLOR));
 }
 
 void primitives_draw_box(const hud_store *store, hud_paint *paint, hud_placed placed)
 {
     const hud_value *background = store_get(store, placed.node, HUD_KEY_BACKGROUND);
-    const hud_value *radius = store_get(store, placed.node, HUD_KEY_RADIUS);
 
     if (!background || background->type != HUD_VALUE_NUMBER)
         return;
-    paint_box(paint, placed.rect, radius && radius->type == HUD_VALUE_NUMBER ? (float)radius->as.number : 0,
+    paint_box(paint, placed.rect, (float)number(store, placed.node, HUD_KEY_RADIUS, 0),
               (uint32_t)background->as.number);
 }

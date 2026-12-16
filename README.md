@@ -47,11 +47,11 @@ Or run `hud` with no arguments and paste lines in by hand. It stops when its inp
 printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"hud.initialize","params":{"protocol":1,"app":{"id":"a","name":"A"}}}' \
   '{"jsonrpc":"2.0","id":2,"method":"window.open","params":{"window":"main","title":"M","width":320,"height":200}}' \
-  '{"jsonrpc":"2.0","id":3,"method":"view.set","params":{"window":"main","root":{"type":"panel","background":"#CBD5E1","radius":8,"children":[{"type":"button","background":"#2563EB","radius":6}]}}}' \
+  '{"jsonrpc":"2.0","id":3,"method":"view.set","params":{"window":"main","root":{"type":"panel","background":"#CBD5E1","radius":8,"children":[{"type":"button","background":"#2563EB","radius":6,"children":[{"type":"text","text":"Save","color":"#FFFFFF"}]}]}}}' \
   '{"jsonrpc":"2.0","id":4,"method":"window.snapshot","params":{"window":"main","scale":2}}' | build/release/hud --headless
 ```
 
-The last reply is `{"jsonrpc":"2.0","id":4,"result":{"revision":10,"width":640,"height":400,"png":"iVBORw0KGgo..."}}`.
+The last reply is `{"jsonrpc":"2.0","id":4,"result":{"revision":13,"width":640,"height":400,"png":"iVBORw0KGgo..."}}`.
 
 The image tests in `tests/images` work the same way. After a change that is meant to alter them, look at the new images and save them with `python tests/image_test.py --update build/release/hud`.
 

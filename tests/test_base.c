@@ -51,5 +51,11 @@ int main(void)
     numbers = hud_realloc(numbers, 1000, sizeof *numbers);
     CHECK(numbers[1] == 7);
     free(numbers);
+
+    /* Draw items are nine 32-bit fields with no padding, and one left at
+       zero is a box. */
+    CHECK(sizeof(hud_draw) == 9 * sizeof(uint32_t));
+    hud_draw item = {{1, 2, 3, 4}, 0, 0, 0, 0, 0};
+    CHECK(item.kind == HUD_DRAW_BOX && HUD_DRAW_GLYPH != HUD_DRAW_BOX);
     return 0;
 }

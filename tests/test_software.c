@@ -19,8 +19,8 @@ static void start(int w, int h, uint32_t value)
 
 static void draw(float x, float y, float w, float h, float radius, uint32_t color)
 {
-    hud_draw d = {{x, y, w, h}, radius, color};
-    software_draw(image, width, height, &d, 1);
+    hud_draw d = {{x, y, w, h}, radius, color, HUD_DRAW_BOX, 0, 0};
+    software_draw(image, width, height, &d, 1, NULL, 0);
 }
 
 static uint32_t at(int x, int y)
@@ -65,10 +65,10 @@ static void test_overlapping(void)
     /* Later items are on top. */
     start(4, 4, WHITE);
     hud_draw list[] = {
-        {{0, 0, 3, 3}, 0, 0xFF0000FF},
-        {{1, 1, 3, 3}, 0, 0x0000FFFF},
+        {{0, 0, 3, 3}, 0, 0xFF0000FF, HUD_DRAW_BOX, 0, 0},
+        {{1, 1, 3, 3}, 0, 0x0000FFFF, HUD_DRAW_BOX, 0, 0},
     };
-    software_draw(image, width, height, list, 2);
+    software_draw(image, width, height, list, 2, NULL, 0);
     CHECK(at(0, 0) == 0xFFFF0000 && at(2, 0) == 0xFFFF0000 && at(0, 2) == 0xFFFF0000);
     CHECK(at(1, 1) == 0xFF0000FF && at(3, 3) == 0xFF0000FF && at(2, 2) == 0xFF0000FF);
     CHECK(at(3, 0) == WHITE && at(0, 3) == WHITE);
@@ -203,11 +203,11 @@ static void test_edge_cases(void)
 {
     /* An empty list, and an image without pixels. */
     start(2, 2, WHITE);
-    software_draw(image, width, height, NULL, 0);
+    software_draw(image, width, height, NULL, 0, NULL, 0);
     CHECK(only_in(0, 0, 0, 0, 0, WHITE));
-    hud_draw d = {{0, 0, 1, 1}, 0, 0x000000FF};
-    software_draw(NULL, 0, 0, &d, 1);
-    software_draw(NULL, -1, 5, &d, 1);
+    hud_draw d = {{0, 0, 1, 1}, 0, 0x000000FF, HUD_DRAW_BOX, 0, 0};
+    software_draw(NULL, 0, 0, &d, 1, NULL, 0);
+    software_draw(NULL, -1, 5, &d, 1, NULL, 0);
 
     /* One pixel. */
     start(1, 1, WHITE);
@@ -215,6 +215,114 @@ static void test_edge_cases(void)
     CHECK(at(0, 0) == 0xFF7F7F7F);
     draw(-1, -1, 3, 3, 1.5f, 0x000000FF);
     CHECK(at(0, 0) == 0xFF000000);
+}
+
+/* Glyphs */
+
+/* An atlas of 5 x 4, with coverage that differs everywhere. */
+enum { ATLAS_WIDTH = 5 };
+static const uint8_t atlas[] = {
+    0,   1,   2,   3,   4,
+    10,  255, 128, 0,   14,
+    20,  64,  200, 255, 24,
+    30,  31,  32,  33,  34,
+};
+
+static void glyph(float x, float y, float w, float h, int32_t atlas_x, int32_t atlas_y, uint32_t color)
+{
+    hud_draw d = {{x, y, w, h}, 0, color, HUD_DRAW_GLYPH, atlas_x, atlas_y};
+    software_draw(image, width, height, &d, 1, atlas, ATLAS_WIDTH);
+}
+
+/* The atlas coverage at (x, y). */
+static uint32_t cover(int x, int y)
+{
+    return atlas[y * ATLAS_WIDTH + x];
+}
+
+/* The expected gray of a black glyph pixel with this coverage over white. */
+static uint32_t gray(uint32_t coverage, uint32_t alpha)
+{
+    uint32_t v = over(0, 255, (alpha * coverage + 127) / 255);
+    return 0xFF000000 | v << 16 | v << 8 | v;
+}
+
+static void test_glyphs(void)
+{
+    /* The 3 x 2 at (1, 1) in the atlas, drawn at (2, 1). Coverage 0 leaves the
+       pixel alone; 255 with an opaque color gives the color itself. */
+    start(6, 4, 0x00ABCDEF);
+    glyph(2, 1, 3, 2, 1, 1, 0x000000FF);
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 6; x++) {
+            bool in = x >= 2 && x < 5 && y >= 1 && y < 3;
+            uint32_t c = in ? cover(x - 1, y) : 0;
+            if (!c)
+                CHECK(at(x, y) == 0x00ABCDEF);
+            else
+                CHECK(at(x, y) == (0xFF000000 | over(0, 0xAB, c) << 16 | over(0, 0xCD, c) << 8 | over(0, 0xEF, c)));
+        }
+    }
+    CHECK(at(2, 1) == 0xFF000000);
+
+    /* Coverage scales the color's alpha, with no gamma step, for every
+       coverage and a few alphas, each channel different. */
+    static const uint32_t alphas[] = {1, 64, 128, 255};
+    uint8_t ramp[256];
+    for (int i = 0; i < 256; i++)
+        ramp[i] = (uint8_t)i;
+    for (size_t a = 0; a < sizeof alphas / sizeof *alphas; a++) {
+        start(1, 1, 0);
+        for (uint32_t c = 1; c < 256; c++) {
+            image[0] = 0xFF2080F0;
+            hud_draw d = {{0, 0, 1, 1}, 0, 0x10C04000 | alphas[a], HUD_DRAW_GLYPH, (int32_t)c, 0};
+            software_draw(image, 1, 1, &d, 1, ramp, 256);
+            uint32_t alpha = (alphas[a] * c + 127) / 255;
+            CHECK(image[0] == (0xFF000000 | over(0x10, 0x20, alpha) << 16 | over(0xC0, 0x80, alpha) << 8 |
+                               over(0x40, 0xF0, alpha)));
+        }
+    }
+
+    /* Translucent black text over white. */
+    start(3, 1, WHITE);
+    glyph(0, 0, 3, 1, 1, 2, 0x00000080);
+    CHECK(at(0, 0) == gray(64, 0x80) && at(1, 0) == gray(200, 0x80) && at(2, 0) == gray(255, 0x80));
+}
+
+static void test_glyph_clipping(void)
+{
+    /* Past the top left and the bottom right, the right part of the atlas is used. */
+    start(2, 2, WHITE);
+    glyph(-1, -1, 3, 3, 1, 1, 0x000000FF);
+    CHECK(at(0, 0) == gray(cover(2, 2), 255) && at(1, 0) == gray(cover(3, 2), 255));
+    CHECK(at(0, 1) == gray(cover(2, 3), 255) && at(1, 1) == gray(cover(3, 3), 255));
+    start(2, 2, WHITE);
+    glyph(1, 1, 4, 3, 0, 0, 0x000000FF);
+    CHECK(at(0, 0) == WHITE && at(1, 0) == WHITE && at(0, 1) == WHITE && at(1, 1) == WHITE); /* coverage 0 */
+    glyph(1, 1, 4, 3, 1, 1, 0x000000FF);
+    CHECK(at(1, 1) == 0xFF000000 && at(0, 0) == WHITE && at(0, 1) == WHITE);
+
+    /* Wholly outside, far away, transparent, or empty: nothing. */
+    start(3, 3, WHITE);
+    glyph(-3, 0, 3, 3, 1, 1, 0x000000FF);
+    glyph(3, 0, 3, 3, 1, 1, 0x000000FF);
+    glyph(0, 3, 3, 3, 1, 1, 0x000000FF);
+    glyph(0, -3, 3, 3, 1, 1, 0x000000FF);
+    glyph(1e12f, 1, 3, 1, 1, 1, 0x000000FF);
+    glyph(1, -1e12f, 3, 1, 1, 1, 0x000000FF);
+    glyph(0, 0, 3, 3, 1, 1, 0x00000000);
+    glyph(0, 0, 0, 3, 1, 1, 0x000000FF);
+    CHECK(only_in(0, 0, 0, 0, 0, WHITE));
+
+    /* Glyphs and boxes are drawn in list order. */
+    start(2, 1, WHITE);
+    hud_draw list[] = {
+        {{0, 0, 2, 1}, 0, 0xFF0000FF, HUD_DRAW_BOX, 0, 0},
+        {{0, 0, 2, 1}, 0, 0x0000FFFF, HUD_DRAW_GLYPH, 1, 1},
+        {{1, 0, 1, 1}, 0, 0x00FF00FF, HUD_DRAW_BOX, 0, 0},
+    };
+    software_draw(image, width, height, list, 3, atlas, ATLAS_WIDTH);
+    CHECK(at(0, 0) == 0xFF0000FF && at(1, 0) == 0xFF00FF00);
 }
 
 int main(void)
@@ -225,5 +333,7 @@ int main(void)
     test_corners();
     test_clipping();
     test_edge_cases();
+    test_glyphs();
+    test_glyph_clipping();
     return 0;
 }

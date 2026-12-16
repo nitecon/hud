@@ -93,7 +93,7 @@ static const char *window_event(app *a, const hal_event *event)
     case HAL_POINTER_UP:
     case HAL_CAPTURE_LOST: {
         size_t count;
-        const hud_placed *placed = layout_arrange(a->layout, a->store, w->node, &count);
+        const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->node, &count);
         hud_handle clicked = input_pointer_event(a->store, placed, count, pointer[event->type], event->x, event->y);
         return app_send(a, session_click(a->session, clicked));
     }

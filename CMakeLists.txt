@@ -148,13 +148,14 @@ set_source_files_properties(src/text/font.c PROPERTIES
   COMPILE_DEFINITIONS TEXT_INTER_PATH="${inter_font}"
   OBJECT_DEPENDS ${inter_font})
 
-hud_module(paint)
-hud_module(primitives paint store)
+hud_module(paint text)
+hud_module(primitives paint store text)
 hud_module(widgets primitives store)
-hud_module(layout primitives store)
-# These tests read the draw list that their module fills through primitives.
+hud_module(layout widgets primitives store)
+# These tests read the draw list that their module fills through primitives,
+# and the layout test measures text with an engine of its own.
 target_link_libraries(test_widgets PRIVATE paint)
-target_link_libraries(test_layout PRIVATE paint)
+target_link_libraries(test_layout PRIVATE paint text)
 hud_module(session layout widgets primitives protocol store state)
 
 hud_module(input store state)
@@ -197,7 +198,7 @@ if(APPLE)
   set_tests_properties(macos PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
-hud_module(app session protocol store layout widgets primitives paint software image input hal)
+hud_module(app session protocol store layout widgets primitives paint text software image input hal)
 
 add_executable(hud src/main.c)
 target_link_libraries(hud PRIVATE app hal)

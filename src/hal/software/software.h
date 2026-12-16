@@ -8,7 +8,12 @@
    rows from the top without padding. Each pixel is 0xAARRGGBB and is treated
    as opaque, so every pixel drawn on has an alpha of FF. Edges are rounded to
    the nearest whole pixel; the parts outside the image are left out. The same
-   input gives the same pixels on every platform. */
-void software_draw(uint32_t *pixels, int width, int height, const hud_draw *list, size_t count);
+   input gives the same pixels on every platform.
+
+   Glyphs read their coverage from the atlas, one byte per pixel in rows of
+   atlas_width bytes, which must hold every glyph's rectangle. The coverage
+   scales the alpha directly, without a gamma step. */
+void software_draw(uint32_t *pixels, int width, int height, const hud_draw *list, size_t count,
+                   const uint8_t *atlas, int atlas_width);
 
 #endif

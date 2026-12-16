@@ -2,6 +2,7 @@
 #include "paint.h"
 #include "store.h"
 #include "test.h"
+#include "text.h"
 
 #include <string.h>
 
@@ -81,10 +82,11 @@ static void test_types(void)
 #define NONE HUD_NO_HANDLE
 
 enum { ROW = HUD_LAYOUT_TYPES, COLUMN, PANEL };
-enum { BUTTON = HUD_WIDGET_TYPES, BOX = HUD_PRIMITIVE_TYPES };
+enum { BUTTON = HUD_WIDGET_TYPES, BOX = HUD_PRIMITIVE_TYPES, TEXT };
 
 static hud_store *s;
 static hud_layout *l;
+static text_engine *engine;
 static const hud_placed *placed;
 static size_t count;
 
@@ -118,7 +120,7 @@ static void set(hud_handle node, uint16_t key, double value)
 
 static void arrange(hud_handle window)
 {
-    placed = layout_arrange(l, s, window, &count);
+    placed = layout_arrange(l, s, engine, window, &count);
 }
 
 static bool is_at(size_t i, hud_handle node, float x, float y, float width, float height)
@@ -128,6 +130,21 @@ static bool is_at(size_t i, hud_handle node, float x, float y, float width, floa
     const hud_placed *p = &placed[i];
     return hud_handle_equal(p->node, node) && p->rect.x == x && p->rect.y == y &&
            p->rect.width == width && p->rect.height == height;
+}
+
+static bool near(float a, float b)
+{
+    return a - b < 0.001f && b - a < 0.001f;
+}
+
+/* As is_at, for sizes from text, which may be added up in another order. */
+static bool is_near(size_t i, hud_handle node, float x, float y, float width, float height)
+{
+    if (i >= count)
+        return false;
+    const hud_placed *p = &placed[i];
+    return hud_handle_equal(p->node, node) && near(p->rect.x, x) && near(p->rect.y, y) &&
+           near(p->rect.width, width) && near(p->rect.height, height);
 }
 
 static void begin(void)
@@ -299,30 +316,146 @@ static void test_single_area_types(void)
     CHECK(count == 1);
     CHECK(is_at(0, panel, 0, 0, 200, 100));
 
-    hud_handle button = add(panel, BUTTON);
-    arrange(w);
-    CHECK(count == 2);
-    CHECK(is_at(1, button, 10, 10, 180, 80));
-
     /* Several children overlap, each filling the area or keeping its set size. */
-    hud_handle a = add(button, BOX);
-    hud_handle b = add_sized(button, BOX, 30, 40);
-    hud_handle c = add_sized(button, BOX, -1, 40);
+    hud_handle a = add(panel, BOX);
+    hud_handle b = add_sized(panel, BOX, 30, 40);
+    hud_handle c = add_sized(panel, BOX, -1, 40);
     arrange(w);
-    CHECK(count == 5);
-    CHECK(is_at(2, a, 20, 20, 160, 60));
-    CHECK(is_at(3, b, 20, 20, 30, 40));
-    CHECK(is_at(4, c, 20, 20, 160, 40));
+    CHECK(count == 4);
+    CHECK(is_at(1, a, 10, 10, 180, 80));
+    CHECK(is_at(2, b, 10, 10, 30, 40));
+    CHECK(is_at(3, c, 10, 10, 180, 40));
+    end();
+}
 
-    /* A button's natural size comes from its content, in a row. */
-    hud_handle w2 = window_new("w2", 300, 100);
+static hud_handle add_text(hud_handle parent, const char *string)
+{
+    hud_handle node = add(parent, TEXT);
+    store_set(s, node, HUD_KEY_TEXT, hud_string((hud_str){string, strlen(string)}));
+    return node;
+}
+
+static text_metrics measure_text(const char *string, float size)
+{
+    return text_measure(engine, (hud_str){string, strlen(string)}, size);
+}
+
+static void test_button(void)
+{
+    begin();
+    /* With no children, just its padding, and filling across a column. */
+    hud_handle w = window_new("w", 300, 200);
+    hud_handle column = add(w, COLUMN);
+    set(column, HUD_KEY_PADDING, 0);
+    hud_handle empty = add(column, BUTTON);
+    arrange(w);
+    CHECK(is_at(1, empty, 0, 0, 300, 20));
+
+    /* One child is centred both ways in a button of a set size. */
+    hud_handle sized = add_sized(column, BUTTON, 200, 60);
+    hud_handle label = add_text(sized, "OK");
+    text_metrics m = measure_text("OK", 14);
+    arrange(w);
+    CHECK(is_at(2, sized, 0, 30, 200, 60));
+    CHECK(is_near(3, label, 10 + (180 - m.width) / 2, 40 + (40 - m.line_height) / 2, m.width, m.line_height));
+
+    /* Without a size, it fits the child and its padding. */
+    hud_handle fitted = add(column, BUTTON);
+    hud_handle fitted_label = add_text(fitted, "Save");
+    hud_handle w2 = window_new("w2", 300, 200);
     hud_handle row = add(w2, ROW);
-    button = add(row, BUTTON);
-    hud_handle label = add_sized(button, BOX, 50, 15);
-    add_sized(button, BOX, 30, 25);
+    set(row, HUD_KEY_PADDING, 0);
+    hud_handle in_row = add(row, BUTTON);
+    hud_handle row_label = add_text(in_row, "Save");
+    m = measure_text("Save", 14);
+    arrange(w);
+    CHECK(is_near(4, fitted, 0, 100, 300, 20 + m.line_height));
+    CHECK(is_near(5, fitted_label, 10 + (280 - m.width) / 2, 110, m.width, m.line_height));
     arrange(w2);
-    CHECK(is_at(1, button, 10, 10, 70, 80));
-    CHECK(is_at(2, label, 20, 20, 50, 15));
+    CHECK(is_near(1, in_row, 0, 0, 20 + m.width, 200));
+    CHECK(is_near(2, row_label, 10, 10 + (180 - m.line_height) / 2, m.width, m.line_height));
+
+    /* Several children sit in a row with the default gap between them,
+       centred as one group along it, and each centred across it. */
+    store_delete(s, label);
+    hud_handle a = add(sized, BOX);
+    hud_handle b = add_sized(sized, BOX, 30, 40);
+    hud_handle c = add_sized(sized, BOX, 20, 10);
+    arrange(w);
+    CHECK(is_at(3, a, 10 + 55, 40 + 20, 0, 0));
+    CHECK(is_at(4, b, 10 + 65, 40, 30, 40));
+    CHECK(is_at(5, c, 10 + 105, 40 + 15, 20, 10));
+
+    /* Their natural size, plus gaps and padding, without a set size. */
+    store_set(s, sized, HUD_KEY_WIDTH, hud_none());
+    store_set(s, sized, HUD_KEY_HEIGHT, hud_none());
+    arrange(w);
+    CHECK(is_at(2, sized, 0, 30, 300, 60));
+    CHECK(is_at(4, b, 10 + 115, 40, 30, 40));
+
+    /* Its own padding, and a child that grows takes the space instead. */
+    set(sized, HUD_KEY_PADDING, 0);
+    set(a, HUD_KEY_GROW, 1);
+    arrange(w);
+    CHECK(is_at(2, sized, 0, 30, 300, 40));
+    CHECK(is_at(3, a, 0, 50, 230, 0));
+    CHECK(is_at(4, b, 240, 30, 30, 40));
+    CHECK(is_at(5, c, 280, 45, 20, 10));
+
+    /* Content larger than a set size stays centred and overflows evenly. */
+    store_set(s, a, HUD_KEY_GROW, hud_none());
+    store_set(s, sized, HUD_KEY_PADDING, hud_none());
+    set(sized, HUD_KEY_WIDTH, 40);
+    set(sized, HUD_KEY_HEIGHT, 30);
+    arrange(w);
+    CHECK(is_at(2, sized, 0, 30, 40, 30));
+    CHECK(is_at(3, a, -15, 45, 0, 0));
+    CHECK(is_at(4, b, -5, 25, 30, 40));
+    CHECK(is_at(5, c, 35, 40, 20, 10));
+    end();
+}
+
+static void test_text(void)
+{
+    begin();
+    hud_handle w = window_new("w", 300, 200);
+    hud_handle column = add(w, COLUMN);
+    hud_handle across = add_text(column, "Across a column");
+    hud_handle row = add(column, ROW);
+    hud_handle along = add_text(row, "Along a row");
+    hud_handle big = add_text(row, "Big");
+    set(big, HUD_KEY_SIZE, 30);
+    hud_handle empty = add(row, TEXT);
+    hud_handle zero = add_text(row, "Zero");
+    set(zero, HUD_KEY_SIZE, 0);
+    hud_handle fixed = add_text(column, "Fixed");
+    set(fixed, HUD_KEY_WIDTH, 25);
+    hud_handle both = add_sized(column, TEXT, 7, 9);
+
+    text_metrics m1 = measure_text("Across a column", 14), m2 = measure_text("Along a row", 14);
+    text_metrics m3 = measure_text("Big", 30), m4 = measure_text("", 14), m5 = measure_text("Fixed", 14);
+    arrange(w);
+    CHECK(count == 9);
+    /* Across a column it fills the width; along a row it is as wide as its
+       text, and the row is as tall as the tallest line. */
+    CHECK(is_near(1, across, 10, 10, 280, m1.line_height));
+    float y = 20 + m1.line_height;
+    CHECK(is_near(2, row, 10, y, 280, 20 + m3.line_height));
+    CHECK(is_near(3, along, 20, y + 10, m2.width, m3.line_height));
+    CHECK(is_near(4, big, 30 + m2.width, y + 10, m3.width, m3.line_height));
+    /* Empty text is a line tall, and size 0 is nothing. */
+    CHECK(m4.width == 0 && is_near(5, empty, 40 + m2.width + m3.width, y + 10, 0, m3.line_height));
+    CHECK(is_near(6, zero, 50 + m2.width + m3.width, y + 10, 0, m3.line_height));
+    /* Set sizes win over the text's. */
+    y += 30 + m3.line_height;
+    CHECK(is_near(7, fixed, 10, y, 25, m5.line_height));
+    CHECK(is_near(8, both, 10, y + m5.line_height + 10, 7, 9));
+
+    /* Changed text changes the size. */
+    store_set(s, along, HUD_KEY_TEXT, hud_string(HUD_STR("Along a much longer row")));
+    text_metrics longer = measure_text("Along a much longer row", 14);
+    arrange(w);
+    CHECK(longer.width > m2.width && is_near(3, along, 20, placed[3].rect.y, longer.width, m3.line_height));
     end();
 }
 
@@ -544,11 +677,14 @@ int main(void)
 
     layout_free(NULL);
     l = layout_new();
+    engine = text_new();
     test_default_spacing();
     test_set_spacing();
     test_main_axis_sizes();
     test_cross_axis();
     test_single_area_types();
+    test_button();
+    test_text();
     test_nested();
     test_edges();
     test_order_and_windows();
@@ -558,6 +694,7 @@ int main(void)
     test_draw();
     test_draw_window();
     paint_free(p);
+    text_free(engine);
     layout_free(l);
     return 0;
 }

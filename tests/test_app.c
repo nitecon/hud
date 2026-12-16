@@ -261,6 +261,42 @@ static void test_snapshot(void)
     CHECK(*next == 0);
 }
 
+/* A copy of the PNG in the last snapshot reply of the output, to be released
+   with free(). */
+static char *last_png(void)
+{
+    const char *at = NULL;
+    for (const char *p = strstr(output, "\"png\":\""); p; p = strstr(p + 1, "\"png\":\""))
+        at = p + 7;
+    CHECK(at);
+    size_t len = strcspn(at, "\"");
+    char *png = malloc(len + 1);
+    CHECK(png);
+    memcpy(png, at, len);
+    png[len] = 0;
+    return png;
+}
+
+#define BIG_TEXT(id, text) "{'jsonrpc':'2.0','id':" #id ",'method':'view.set','params':{'window':'main','root':" \
+    "{'type':'column','children':[{'type':'text','size':190,'text':'" text "'}]}}}\n"
+
+static void test_snapshot_atlas_full(void)
+{
+    /* The first view fills the atlas with large glyphs. The second needs
+       glyphs that are not in it, so its first paint finds the atlas full, and
+       it is painted again into an empty one. It then looks just as it does
+       when painted first. */
+    run_quoted(INIT WINDOW("main", 480, 320)
+               BIG_TEXT(3, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") SNAPSHOT(4, "{'window':'main'}")
+               BIG_TEXT(5, "Save") SNAPSHOT(6, "{'window':'main'}"));
+    char *after_full = last_png();
+    run_quoted(INIT WINDOW("main", 480, 320) BIG_TEXT(5, "Save") SNAPSHOT(6, "{'window':'main'}"));
+    char *alone = last_png();
+    CHECK(strcmp(after_full, alone) == 0);
+    free(after_full);
+    free(alone);
+}
+
 static void test_snapshot_errors(void)
 {
     CHECK_RUN(INIT SNAPSHOT(2, "{'window':'main'}") WINDOW("main", 5, 3) SNAPSHOT(3, "{'window':'main','scale':5}")
@@ -480,6 +516,48 @@ static void test_platform_click(void)
     CHECK(!fake_windows[0].open && fake_windows[0].closed_at == (int)(sizeof steps / sizeof *steps) - 1);
 }
 
+/* A button "ok" whose label is a text node, at the left of a row. */
+#define LABEL_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'row','padding':0," \
+                   "'children':[{'type':'button','id':'ok','on':['click'],'background':'#2563EB'," \
+                   "'children':[{'type':'text','id':'label','text':'OK','color':'#FFFFFF'}]}]}}}\n"
+#define LABEL_PATCH "{'jsonrpc':'2.0','id':4,'method':'view.patch','params':{'window':'main','ops':" \
+                    "[{'op':'set','node':'label','props':{'text':'A much longer label'}}]}}\n"
+#define CLICK(px, py) AT(HAL_POINTER_DOWN, 0, px, py), AT(HAL_POINTER_UP, 0, px, py)
+
+static void test_platform_label(void)
+{
+    /* The button fits "OK", about 20 wide, and its padding, so x 60 is beyond
+       it until the longer label makes it wider. y 160 is the middle of the
+       window, where the label is. */
+    static const step steps[] = {
+        INPUT(INIT OPEN LABEL_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        ON(HAL_PAINT, 0),
+        CLICK(15, 160), /* on the label: the button is clicked */
+        CLICK(60, 160), /* beyond the button: nothing */
+        INPUT(LABEL_PATCH),
+        CLICK(60, 160), /* now on the label of the wider button */
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(steps, INIT_REPLY OPEN_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':12}}\n"
+                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':15,'node':'ok','type':'click'}}\n"
+                            "{'jsonrpc':'2.0','id':4,'result':{'revision':17}}\n"
+                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':20,'node':'ok','type':'click'}}\n") == 0);
+
+    /* The label is drawn in the window, in white on the blue button: the
+       middle row has pixels of both, and some between them. */
+    hal_window *w = &fake_windows[0];
+    CHECK(w->image_width == 480 && w->image_height == 320);
+    bool white = false, blue = false, between = false;
+    for (int x = 0; x < 40; x++) {
+        uint32_t pixel = w->image[160 * 480 + x];
+        white = white || pixel == 0xFFFFFFFF;
+        blue = blue || pixel == 0xFF2563EB;
+        between = between || (pixel != 0xFFFFFFFF && pixel != 0xFF2563EB);
+    }
+    CHECK(white && blue && between);
+}
+
 static void test_platform_windows(void)
 {
     static const step steps[] = {
@@ -540,9 +618,11 @@ int main(void)
     test_nul_bytes();
     test_too_long();
     test_snapshot();
+    test_snapshot_atlas_full();
     test_snapshot_errors();
     test_platform_window();
     test_platform_click();
+    test_platform_label();
     test_platform_windows();
     test_platform_failures();
     for (int i = 0; i < fake_window_count; i++)

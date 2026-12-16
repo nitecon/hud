@@ -155,7 +155,7 @@ static size_t dump(hud_handle n, char *out, size_t size, size_t len)
 {
     hud_str id = store_id(store, n);
     len += (size_t)snprintf(out + len, size - len, "%u:%.*s{", store_type(store, n), (int)id.len, id.data);
-    for (unsigned key = 1; key <= HUD_KEY_TITLE; key++) {
+    for (unsigned key = 1; key < HUD_KEY_WIDGET_STATE; key++) {
         const hud_value *v = store_get(store, n, (uint16_t)key);
         if (v)
             len += (size_t)snprintf(out + len, size - len, "%u=%d/%g/%.*s@%llu,", key, (int)v->type,
@@ -184,25 +184,26 @@ static void snapshot(const char *window_name, char *out)
 
 static void test_example(void)
 {
+    /* The example in architecture 6.4. */
     begin();
     OK("hud.initialize", "{'protocol':1,'app':{'id':'com.example.notes','name':'Notes'}}",
        "{'protocol':1,'version':'" HUD_VERSION "'}");
     OK("window.open", "{'window':'main','title':'Notes','width':480,'height':320}", "{'revision':4}");
     OK("view.set",
        "{'window':'main','root':{'type':'column','padding':16,'gap':8,'children':["
-       "{'id':'status','type':'box','background':'#336699'},"
-       "{'id':'save','type':'button','on':['click'],'children':[{'type':'box'}]}]}}",
-       "{'revision':12}");
+       "{'id':'status','type':'text','text':'Not saved'},"
+       "{'id':'save','type':'button','on':['click'],'children':[{'type':'text','text':'Save'}]}]}}",
+       "{'revision':13}");
 
     /* The host answers a click with a patch, as a notification. */
     RAW("{'jsonrpc':'2.0','method':'view.patch','params':{'window':'main','ops':["
-        "{'op':'set','node':'status','props':{'background':'#33AA55'}},"
+        "{'op':'set','node':'status','props':{'text':'Saved'}},"
         "{'op':'set','node':'save','props':{'disabled':true}}]}}",
         "");
-    CHECK(value("status", HUD_KEY_BACKGROUND)->as.number == (double)0x33AA55FF);
+    CHECK(hud_value_equal(*value("status", HUD_KEY_TEXT), hud_string(HUD_STR("Saved"))));
     CHECK(value("save", HUD_KEY_DISABLED)->as.boolean);
 
-    OK("state.get", "{'window':'main','since':3}", "{'revision':14,'window':{'height':320}}");
+    OK("state.get", "{'window':'main','since':3}", "{'revision':15,'window':{'height':320}}");
 
     /* What the store holds. */
     hud_handle w = window("main");
@@ -212,9 +213,75 @@ static void test_example(void)
     CHECK(store_type(store, column) == 0x101 && store_id(store, column).len == 0);
     CHECK(hud_value_equal(*store_get(store, column, HUD_KEY_PADDING), hud_number(16)));
     CHECK(hud_value_equal(*store_get(store, column, HUD_KEY_GAP), hud_number(8)));
+    CHECK(store_type(store, node("main", "status")) == 0x301);
     CHECK(store_type(store, node("main", "save")) == 0x200);
     CHECK(value("save", HUD_KEY_ON_CLICK)->as.boolean);
-    CHECK(store_type(store, store_first_child(store, node("main", "save"))) == 0x300);
+    hud_handle label = store_first_child(store, node("main", "save"));
+    CHECK(store_type(store, label) == 0x301);
+    CHECK(hud_value_equal(*store_get(store, label, HUD_KEY_TEXT), hud_string(HUD_STR("Save"))));
+    end();
+}
+
+static void test_text(void)
+{
+    char before[SNAPSHOT_SIZE], after[SNAPSHOT_SIZE];
+
+    begin_main();
+    /* Any string, even empty, any size from 0, and a color. */
+    OK("view.set",
+       "{'window':'main','root':{'type':'row','children':["
+       "{'type':'text','id':'a','text':'','size':0,'color':'#FF000080'},"
+       "{'type':'text','id':'b','text':'\\u00e9 \\ud83d\\ude00','size':1000000},"
+       "{'type':'text','id':'c'},"
+       "{'type':'button','id':'d','children':[{'type':'text','id':'e','text':'OK'},{'type':'text','id':'f'}]}]}}",
+       "{'revision':17}");
+    CHECK(hud_value_equal(*value("a", HUD_KEY_TEXT), hud_string(HUD_STR(""))));
+    CHECK(hud_value_equal(*value("a", HUD_KEY_SIZE), hud_number(0)));
+    CHECK(value("a", HUD_KEY_COLOR)->as.number == (double)0xFF000080);
+    CHECK(hud_value_equal(*value("b", HUD_KEY_TEXT), hud_string(HUD_STR("\xC3\xA9 \xF0\x9F\x98\x80"))));
+    CHECK(!value("c", HUD_KEY_TEXT) && !value("c", HUD_KEY_SIZE) && !value("c", HUD_KEY_COLOR));
+    CHECK(strcmp(children("d"), "e,f") == 0);
+
+    /* A patch changes the text, and null restores the default. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'e','props':{'text':'Cancel','size':20}}]}",
+       "{'revision':19}");
+    CHECK(hud_value_equal(*value("e", HUD_KEY_TEXT), hud_string(HUD_STR("Cancel"))));
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'e','props':{'text':null,'color':null}}]}",
+       "{'revision':20}");
+    CHECK(!value("e", HUD_KEY_TEXT) && hud_value_equal(*value("e", HUD_KEY_SIZE), hud_number(20)));
+
+    snapshot("main", before);
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'text','text':5}]}}",
+         "root.children[0].text: must be a string");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'text','text':true}]}}",
+         "root.children[0].text: must be a string");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'text','text':['a']}]}}",
+         "root.children[0].text: must be a string");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'text','size':-1}]}}",
+         "root.children[0].size: must be a number from 0 to 1000000");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'text','size':'14'}]}}",
+         "root.children[0].size: must be a number from 0 to 1000000");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'text','size':1000001}]}}",
+         "root.children[0].size: must be a number from 0 to 1000000");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'text','color':'red'}]}}",
+         "root.children[0].color: must be a color, '#RRGGBB' or '#RRGGBBAA'");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'text','children':[]}]}}",
+         "root.children[0].children: text cannot have children");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'text','background':'#000000'}]}}",
+         "root.children[0].background: not a property of text");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'text','padding':1}]}}",
+         "root.children[0].padding: not a property of text");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'box','text':'a'}]}}",
+         "root.children[0].text: not a property of box");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'button','text':'OK'}]}}",
+         "root.children[0].text: not a property of button");
+    FAIL("view.set", "{'window':'main','root':{'type':'text','text':'a'}}", "root.type: must be a layout, not 'text'");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'e','props':{'text':1}}]}",
+         "ops[0].props.text: must be a string");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'e','node':{'type':'box'}}]}",
+         "ops[0].parent: text cannot have children");
+    snapshot("main", after);
+    CHECK(strcmp(before, after) == 0);
     end();
 }
 
@@ -852,6 +919,7 @@ static void test_events(void)
 int main(void)
 {
     test_example();
+    test_text();
     test_state_rules();
     test_initialize_errors();
     test_window();
