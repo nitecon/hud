@@ -3,6 +3,9 @@
 #ifdef _WIN32
 #include "win32.h"
 #define PLATFORM (&win32_platform)
+#elif defined(__APPLE__)
+#include "macos.h"
+#define PLATFORM (&macos_platform)
 #else
 #define PLATFORM NULL /* no backend yet */
 #endif

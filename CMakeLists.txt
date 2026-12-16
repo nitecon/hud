@@ -7,6 +7,11 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 project(hud VERSION 0.1.0 LANGUAGES C)
 
+# AppKit is used from Objective-C, in src/hal/macos only.
+if(APPLE)
+  enable_language(OBJC)
+endif()
+
 if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
   message(FATAL_ERROR "hud is built with Clang only. Use one of the CMake presets.")
 endif()
@@ -40,7 +45,7 @@ enable_testing()
 # that its header does not become visible to others.
 function(hud_module path)
   get_filename_component(name ${path} NAME)
-  file(GLOB sources CONFIGURE_DEPENDS src/${path}/*.c)
+  file(GLOB sources CONFIGURE_DEPENDS src/${path}/*.c src/${path}/*.m)
   add_library(${name} STATIC ${sources})
   target_include_directories(${name} PUBLIC src/${path})
   if(NOT name STREQUAL "base")
@@ -109,12 +114,27 @@ if(WIN32)
   target_link_libraries(test_win32 PRIVATE user32 gdi32)
 endif()
 
+# The test drives the window as AppKit would, so it is Objective-C too. It is
+# skipped where there is no window server.
+if(APPLE)
+  set_source_files_properties(tests/test_macos.c PROPERTIES LANGUAGE OBJC)
+  hud_module(hal/macos hal)
+  target_compile_options(macos PRIVATE -fobjc-arc)
+  target_compile_options(test_macos PRIVATE -fobjc-arc)
+  target_link_libraries(macos PRIVATE "-framework AppKit")
+  target_link_libraries(test_macos PRIVATE "-framework AppKit")
+  set_tests_properties(macos PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 hud_module(app session protocol store layout widgets primitives paint software image input hal)
 
 add_executable(hud src/main.c)
 target_link_libraries(hud PRIVATE app hal)
 if(WIN32)
   target_link_libraries(hud PRIVATE win32)
+endif()
+if(APPLE)
+  target_link_libraries(hud PRIVATE macos)
 endif()
 # The session and app tests compare the version in replies, so they need it too.
 set_property(TARGET hud session test_session test_app APPEND PROPERTY
