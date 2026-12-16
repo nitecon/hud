@@ -83,15 +83,15 @@ The default font, default styles and shaders are embedded in the binary.
 |                                                                |
 |  Coordination   app, session                                   |
 |  ------------------------------------------------------------  |
-|  Layout         window areas, panels, rows, columns, ...       |
+|  Layout         dock, split, panel, row, column, ...   PUBLIC  |
 |  ------------------------------------------------------------  |
-|  Controls       button, menu, text input, ...                  |
+|  Widgets        button, menu, text input, ...          PUBLIC  |
 |  ------------------------------------------------------------  |
-|  Elements       box, text, image, gutter, ...                  |
+|  Primitives     box, text, image, gutter, ...          PUBLIC  |
 |  ------------------------------------------------------------  |
-|  UI             input, animation, paint, access                |
+|  Systems        input, animation, paint, access                |
 |  ------------------------------------------------------------  |
-|  Blocks         state, store, style, text, image, protocol     |
+|  Foundation     state, store, style, text, image, protocol     |
 |  ------------------------------------------------------------  |
 |  Base           memory, handles, shared data types             |
 |  ============================================================  |
@@ -137,7 +137,7 @@ Threads exchange messages through queues and share no mutable state. The main th
 
 **Retrieving state.** The host can ask for hud's interaction state at any time with `state.get`, so it never depends on having caught every event. This covers text, checked and slider values, focus, scroll position, and window size and scale. Hover and press are left out because they are momentary.
 
-Each window has a **revision**, a number that goes up whenever its state changes. hud records on each node the revision at which it last changed, so `state.get` with `since` returns only what is newer. A host that falls behind catches up with one small message.
+Each window has a **revision**, a number that goes up whenever its state changes. hud records on each value the revision at which it last changed, so `state.get` with `since` returns only what is newer. A host that falls behind catches up with one small message.
 
 **State machines.** Anything with distinct states has an explicit table of states and allowed transitions:
 
@@ -145,9 +145,9 @@ Each window has a **revision**, a number that goes up whenever its state changes
 |---|---|
 | Connection | waiting for `hud.initialize`, ready, closing |
 | Window | opening, open, close requested, closed |
-| Control | normal, hovered, pressed, disabled |
+| Widget | normal, hovered, pressed, disabled |
 
-Focus is separate from the control machine, since a focused control can also be hovered or pressed. A message that is not valid in the current state gets an error that names the state.
+Focus is separate from the widget machine, since a focused widget can also be hovered or pressed. A message that is not valid in the current state gets an error that names the state.
 
 These machines are internal. Hosts cannot define their own, because that would move business logic into hud.
 
@@ -160,15 +160,15 @@ hud is built from small modules. Each has one job and knows nothing about the mo
 | Layer | Module | Its one job | May use |
 |---|---|---|---|
 | **Coordination** | `app` | Run the main loop, passing each node to the module that owns its type | any module, HAL |
-| | `session` | Turn protocol messages into changes and queries, and UI events into messages | `layout`, `controls`, `elements`, `protocol`, `store`, `state`, `style` |
-| **Layout** | `layout` | Arrange controls, elements and other layouts within an area | `controls`, `elements`, `store`, `style` |
-| **Controls** | `controls` | Define the things a user operates | `elements`, `input`, `animation`, `access`, `state`, `store`, `style` |
-| **Elements** | `elements` | Define the small visual pieces everything is built from | `input`, `animation`, `paint`, `access`, `store`, `style`, `text` |
-| **UI** | `input` | Work out which node an input event affects, and how | `store`, `state` |
+| | `session` | Turn protocol messages into changes and queries, and UI events into messages | `layout`, `widgets`, `primitives`, `protocol`, `store`, `state`, `style` |
+| **Layout** | `layout` | Arrange widgets, primitives and other layouts within an area | `widgets`, `primitives`, `store`, `style` |
+| **Widgets** | `widgets` | Define the things a user operates or reads a value from | `primitives`, `input`, `animation`, `access`, `state`, `store`, `style` |
+| **Primitives** | `primitives` | Define the small visual pieces everything is built from | `input`, `animation`, `paint`, `access`, `store`, `style`, `text` |
+| **Systems** | `input` | Work out which node an input event affects, and how | `store`, `state` |
 | | `animation` | Work out animated values at a given time | `store`, `style` |
 | | `paint` | Turn boxes, text and images into draw list items | `store`, `style`, `text` |
 | | `access` | Build the description that screen readers use | `store` |
-| **Blocks** | `state` | Define states and the transitions between them | `base` |
+| **Foundation** | `state` | Define states and the transitions between them | `base` |
 | | `store` | Create, read, update and delete nodes, windows and assets | `base` |
 | | `style` | Resolve style inheritance, tokens and themes | `base` |
 | | `text` | Turn text and fonts into positioned glyphs | `base` |
@@ -191,9 +191,9 @@ Every module may use `base`. The HAL backends sit behind the interface in [§10]
 
 **Example: pressing a button.** `state` and `store` never learn about each other. `input` uses both:
 
-1. `input` reads the control's current state from `store`. To `store`, it is just a value.
+1. `input` reads the widget's current state from `store`. To `store`, it is just a value.
 2. `input` asks `state` what "normal, then pressed" leads to. `state` answers from its table and remembers nothing.
-3. `input` writes the new value to `store` and returns "this node was pressed". `app` passes that to `controls`, which decides what a button does about it.
+3. `input` writes the new value to `store` and returns "this node was pressed". `app` passes that to `widgets`, which decides what a button does about it.
 
 **Enforcement.** Each module is its own CMake library that declares its dependencies:
 
@@ -202,23 +202,23 @@ Every module may use `base`. The HAL backends sit behind the interface in [§10]
 
 The build cannot judge whether logic is in the right module. That remains a matter for review.
 
-### 5.6 Layouts, controls and elements
+### 5.6 Layouts, widgets and primitives
 
 Everything visible in a window is one of three kinds of node:
 
 | Kind | What it is | Examples | Built from |
 |---|---|---|---|
-| **Layout** | Divides an area and places things in it | main window areas, panel, row, split | Controls, elements and other layouts |
-| **Control** | Something the user operates or reads a value from | button, menu, text input | Elements |
-| **Element** | The smallest visual piece, with no meaning of its own | box, text, image, gutter | UI services |
+| **Layout** | Divides an area and places things in it | main window areas, panel, row, split | Widgets, primitives and other layouts |
+| **Widget** | Something the user operates or reads a value from | button, menu, text input | Primitives |
+| **Primitive** | The smallest visual piece, with no meaning of its own | box, text, image, gutter | Systems |
 
-Each window has one root layout, chosen by the host. A main window would typically use `dock`, and a small tool window might use a single `panel`. Layouts nest inside each other, and controls and elements go inside layouts.
+Each window has one root layout, chosen by the host. A main window would typically use `dock`, and a small tool window might use a single `panel`. Layouts nest inside each other, and widgets and primitives go inside layouts.
 
-Each layout, control and element is one source file that fills in the same small table:
+Each layout, widget and primitive is one source file that fills in the same small table:
 
 | Part | What it defines |
 |---|---|
-| Name and properties | The type name used in views, and which properties are valid |
+| Public description | The type name used in views, and the properties, events and readable state the host can use ([§5.7](#57-what-the-host-can-see)) |
 | Measure | Its size for a given amount of available space |
 | Behaviour | What it does when `input` reports something, such as a drag |
 | Painting | What it draws |
@@ -226,11 +226,30 @@ Each layout, control and element is one source file that fills in the same small
 
 Three rules keep them independent:
 
-- **Calls go down.** `layout` asks a control for its size, and the control asks its elements. A control never asks `layout` for anything.
-- **Only elements draw.** Layouts and controls draw through elements and never use `paint` directly. Every border, label and highlight therefore looks the same everywhere.
+- **Calls go down.** `layout` asks a widget for its size, and the widget asks its primitives. A widget never asks `layout` for anything.
+- **Only primitives draw.** Layouts and widgets draw through primitives and never use `paint` directly. Every border, label and highlight therefore looks the same everywhere.
 - **Anything else is combined in the node tree, not in code.** A menu needs a popup, which is a layout and sits above it. The menu adds a `popup` child node by type name, and `layout` handles that node like any other. The menu's code never calls `layout`. In the same way, files within one module do not call each other.
 
-Adding a layout, control or element means adding one file, its tests, and one line in that module's list. No other layer changes.
+Adding a layout, widget or primitive means adding one file, its tests, and one line in that module's list. No other layer changes.
+
+### 5.7 What the host can see
+
+**Only the top three layers are public: Layout, Widgets and Primitives.** The host builds its interface entirely from their types. Everything below them is internal, along with `app` and `session`.
+
+| | Parts | What the host knows |
+|---|---|---|
+| **Public** | Layout, Widgets, Primitives | Their type names, properties, events and readable state |
+| **Internal** | Coordination, Systems, Foundation, Base, HAL | Nothing |
+
+What is public is **declared, not implied**. Each layout, widget and primitive lists, in its own file:
+
+- the **properties** the host may set
+- the **events** the host may ask for
+- the **state** the host may read with `state.get`
+
+`session` checks every message against these lists. Using something that is not listed is an error, and hud never sends anything that is not listed. Adding to a list changes the protocol and is reviewed as such.
+
+The host reaches all of this through the protocol methods in [§6.2](#62-messages-from-host-to-hud). Some of them rely on internal modules: `animation.play` uses `animation`, for example. The method is public, but the module is not. Messages never contain internal module names, handles or property keys, so anything internal can change without affecting applications.
 
 ## 6. Protocol
 
@@ -323,14 +342,14 @@ Patch operations are `set`, `insert`, `remove` and `move`. Nodes are addressed b
 
 ### 7.1 Nodes
 
-The view is a tree of nodes that hud keeps between frames. Each node's type names a layout, control or element ([§5.6](#56-layouts-controls-and-elements)). The v1 set is small:
+The view is a tree of nodes that hud keeps between frames. Each node's type names a layout, widget or primitive ([§5.6](#56-layouts-widgets-and-primitives)). The v1 set is small:
 
 | Kind | Types |
 |---|---|
 | Layouts: window structure | `dock` (a centre area with optional top, bottom, left and right areas), `split` (two areas with a draggable gutter between them), `panel` (one area with background, border and shadow), `popup` (floats above the window) |
 | Layouts: arrangement | `row`, `column`, `overlay` (stacked), `canvas` (anchored positions), `scroll`, `list` |
-| Controls | `button`, `checkbox`, `slider`, `text_input`, `progress`, `menu`, `menu_item` |
-| Elements | `box`, `text`, `image`, `gutter`, `spacer` |
+| Widgets | `button`, `checkbox`, `slider`, `text_input`, `progress`, `menu`, `menu_item` |
+| Primitives | `box`, `text`, `image`, `gutter`, `spacer` |
 
 `list` is virtualised. The host gives it an item count, and hud sends a `range_needed` event as the user scrolls. The host then inserts only those rows, so a list of a million rows costs about as much as the rows on screen.
 
@@ -418,7 +437,7 @@ Text uses the same engine on every OS, so line breaks and sizes match everywhere
 
 ### 8.3 Input
 
-- **Pointer events** go to the topmost node under the pointer, then up through its parents until one handles them. A pressed control captures the pointer until release.
+- **Pointer events** go to the topmost node under the pointer, then up through its parents until one handles them. A pressed widget captures the pointer until release.
 - **Keyboard events** go to the focused node, then up through its parents. Tab order follows the tree unless overridden.
 - **Built-in behaviour** covers hover, press, focus, scrolling and text editing. It responds on the next frame regardless of how busy the host is.
 
@@ -426,7 +445,7 @@ Text uses the same engine on every OS, so line breaks and sizes match everywhere
 
 ### 8.4 Accessibility
 
-A screen reader sees nothing in a window that draws its own controls unless the program describes them. Every node therefore has a role, name and state from the first version. Control types provide sensible defaults and the host can override them. The HAL exposes this tree through UI Automation on Windows, NSAccessibility on macOS and AT-SPI on Linux.
+A screen reader sees nothing in a window that draws its own controls unless the program describes them. Every node therefore has a role, name and state from the first version. Each type provides sensible defaults and the host can override them. The HAL exposes this tree through UI Automation on Windows, NSAccessibility on macOS and AT-SPI on Linux.
 
 The OS bridges arrive in a later milestone, but the data is in the design from day one.
 
@@ -436,7 +455,7 @@ The OS bridges arrive in a later milestone, but the data is in the design from d
 
 1. **Update:** apply queued messages and advance animations.
 2. **Layout:** only for nodes marked as changed.
-3. **Paint:** walk the visible nodes, adding their elements to a flat **draw list**.
+3. **Paint:** walk the visible nodes, adding their primitives to a flat **draw list**.
 4. **Draw:** the backend groups the list into as few GPU calls as possible.
 
 If nothing changed, none of this happens and hud sleeps until the OS or the host wakes it.
@@ -578,7 +597,7 @@ docs/            design and protocol documentation
 src/
   main.c         startup and shutdown
   app/  session/
-  layout/  controls/  elements/      one file per type
+  layout/  widgets/  primitives/     one file per type (public)
   input/  animation/  paint/  access/
   state/  store/  style/  text/  image/  protocol/
   base/
