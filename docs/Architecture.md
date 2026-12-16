@@ -1,0 +1,471 @@
+# hud Architecture
+
+**Status:** Draft for review. No code exists yet.
+
+hud is a standalone program, written in C with assembly where it pays off, that draws desktop user interfaces for other programs. An application written in Rust, Go or any other language starts hud as a child process and talks to it over stdin and stdout using JSON-RPC 2.0. The application owns the business logic and data. hud owns everything the user sees and touches: windows, layout, text, input, animation and drawing.
+
+## 1. Decisions to confirm
+
+These choices shape everything else and are expensive to reverse. Each has a recommendation, which the rest of this document assumes.
+
+| # | Decision | Recommendation | Main trade-off |
+|---|---|---|---|
+| D1 | Who draws the controls? | hud draws every control itself. The OS supplies windows, input, text entry, dialogs and accessibility. ([§3](#3-what-native-means-here)) | Looks the same everywhere, but will not look exactly like a stock Windows or macOS button. |
+| D2 | What does "single binary" mean? | One codebase, one self-contained file per OS, nothing to install. ([§4](#4-what-single-binary-means-here)) | Applications ship the matching file for each OS rather than one file for all. |
+| D3 | Which graphics APIs? | Direct3D 11, Metal and OpenGL, plus our own software renderer. ([§9.2](#92-graphics-backends)) | No Vulkan or Direct3D 12 in v1. |
+| D4 | Do we use third-party code? | Yes, for five solved problems, compiled into the binary. ([§15](#15-third-party-code)) | One of them, HarfBuzz, is C++ internally. |
+| D5 | How are messages framed? | One JSON-RPC message per line. ([§6.1](#61-transport)) | Large binary data goes by file path, not through the pipe. |
+| D6 | Which OS versions? | Windows 10 1809+, macOS 12+, Linux with glibc 2.28+, on x86-64 and arm64. | Musl-based distributions such as Alpine are not covered. |
+
+## 2. Goals and non-goals
+
+### Goals
+
+1. **Any language can use it.** If it can start a process and read and write JSON lines, it can have a UI. No bindings or FFI.
+2. **Consistent and good-looking.** The same view and styles give the same result on every OS.
+3. **Fast, and idle when idle.** Interaction never waits for the application. A window where nothing changes uses no CPU.
+4. **Scaling and fonts are core features.** Fractional scaling, mixed-DPI monitors, imported fonts and complex scripts are designed in from the start.
+5. **Reusable styles.** Styles can inherit from each other and be imported.
+6. **Standalone.** No runtime, framework or package to install.
+
+### Non-goals
+
+- **No web technology.** No HTML, CSS, DOM, JavaScript or embedded browser.
+- **No scripting or business logic inside hud.** Logic lives in the application.
+- **No network access.** hud never opens a socket to a remote host.
+- **Not a game engine.** No 3D scene and no video playback.
+- **Not in v1:** mobile, plugins, a visual editor, or remote display.
+
+## 3. What "native" means here
+
+There are two ways to build a cross-platform UI:
+
+- **Wrap each OS's own controls.** This gives a perfect platform look, but every control behaves differently on each OS, styling is limited, and Linux has no single set of controls to wrap.
+- **Draw the controls ourselves.** This gives one look, one behaviour and full styling. It is what Unreal's Slate does.
+
+Consistency is a primary goal, so hud draws its own controls. Users still notice when an application ignores their OS, so hud uses the native service for everything that is not a drawn control:
+
+| Native service | Why it must be native |
+|---|---|
+| Windows, resizing, snapping, full screen | Must follow the user's window manager. |
+| Keyboard layouts and input methods (IME) | Required for Chinese, Japanese, Korean and accented input. |
+| File open/save dialogs | Users expect their own folders and permissions, and sandboxes require it. |
+| Clipboard, cursors, light/dark mode, text size, reduced motion | These are user settings that we should respect. |
+| macOS menu bar | macOS applications feel broken without it. |
+| Accessibility | Screen readers only see what the OS accessibility API exposes. |
+
+## 4. What "single binary" means here
+
+Doom is a good model for portability: a large portable core sits on a very small platform layer, so a port only replaces that layer. hud is structured the same way.
+
+What we cannot do is ship one *file* that runs on every OS. Windows, macOS and Linux use different executable formats, and tricks that combine them conflict with code signing and with loading GPU drivers. So there is one codebase and one output file per platform:
+
+| Platform | Output | Notes |
+|---|---|---|
+| Windows | `hud.exe` for x86-64 and arm64 | C runtime linked statically. Built as a GUI program so no console window appears. |
+| macOS | `hud`, universal | Contains both architectures. Links only to system frameworks. |
+| Linux | `hud` for x86-64 and arm64 | Links only to glibc. Everything else is loaded at run time if present. |
+
+On Linux, GPU drivers are glibc shared libraries, so a fully static build could not use the GPU. Instead, hud looks for Wayland, X11, OpenGL and D-Bus libraries at startup and uses what it finds. The same file therefore runs on Wayland and X11, with or without a GPU.
+
+The default font, default styles and shaders are embedded in the binary.
+
+## 5. System overview
+
+```
+ Application (Rust, Go, ...)          "the host"
+   business logic, data, state
+        |  stdin                 ^  stdout
+        |  views, styles,        |  clicks, text changes,
+        v  patches, animations   |  window events, replies
++----------------------------------------------------------------+
+| hud                                                            |
+|                                                                |
+|  Protocol     parse, validate, reply, queue events             |
+|  ------------------------------------------------------------  |
+|  Core         node tree, styles, layout, input routing,        |
+|  (portable)   animation, text, accessibility tree              |
+|  ------------------------------------------------------------  |
+|  Painter      node tree -> draw list                           |
+|  ============================================================  |
+|  HAL          platform: win32 | macos | linux (wayland, x11)   |
+|               graphics: d3d11 | metal | opengl | software      |
++----------------------------------------------------------------+
+```
+
+Three rules keep this simple:
+
+1. **The host holds the truth.** hud is a view of the host's state. If hud crashes, the host can restart it and send the current view again.
+2. **The host sends changes, never frames.** It describes what the UI is and what changed. hud works out when and how to draw.
+3. **Only the HAL knows the OS.** No file above the HAL line includes an OS or graphics header.
+
+### 5.1 What we borrow
+
+| Source | What we take | What we leave |
+|---|---|---|
+| **Unreal (Slate/UMG)** | A retained widget tree. Slots and anchors for layout. Batched quads from a texture atlas. Redrawing only what is invalid. Visual transforms that do not trigger layout. Events that travel through the tree until handled. | Per-frame polling of bound values. Measuring widgets without knowing the available width, which makes wrapped text awkward. |
+| **Windows** | One thread owns the UI and drains a message queue. Objects are referred to by handles, not pointers. Every message has sensible default handling. Per-monitor DPI. | Every control being an OS window. Device-pixel coordinates. |
+| **macOS** | Layout in logical points, separate from pixels. A responder chain for keyboard input. Implicit animation: set a value and it animates there. | Constraint-solver layout. Dependence on one language runtime. |
+
+### 5.2 Process lifetime
+
+- One hud process serves one application, which may open many windows.
+- When stdin closes, hud closes its windows and exits. A crashed host never leaves orphan windows behind.
+- Closing a window sends `close_requested` and the host decides what to do, so it can ask about unsaved work.
+
+### 5.3 Threads
+
+| Thread | Job |
+|---|---|
+| **Main** | OS event loop, node tree, layout, painting, graphics calls. macOS requires UI work on this thread. |
+| **Reader** | Reads stdin, parses JSON, queues messages, wakes the main thread. |
+| **Writer** | Writes queued replies and events to stdout, so a slow host never freezes the UI. |
+| **Worker** | Decodes images. |
+
+Threads exchange messages through queues and share no mutable state. The main thread never waits on the pipe. It waits for the display's frame signal rather than blocking while presenting a frame. Painting produces a self-contained draw list, so drawing can move to its own thread later if measurement shows a need.
+
+## 6. Protocol
+
+### 6.1 Transport
+
+- **JSON-RPC 2.0** in UTF-8, one message per line, separated by `\n`. JSON escapes newlines inside strings, so a line break always ends a message.
+- **stdout carries only protocol messages.** Logs go to stderr. GPU drivers sometimes print to stdout, so at startup hud keeps a private copy of the real stdout and points the standard one at stderr.
+- **Large data goes by file path.** Small assets may be sent inline as base64.
+- **JSON-RPC batches are not supported.** A single patch already carries many operations. A batch gets an `Invalid Request` error.
+- **Messages are limited in size and nesting depth**, so a faulty host cannot exhaust memory.
+
+### 6.2 Messages from host to hud
+
+| Method | Purpose |
+|---|---|
+| `hud.initialize` | Must be first. Sends the protocol version and application identity. Returns hud's version, platform, displays and active renderer. |
+| `asset.load` / `asset.unload` | Add or remove a font, image or style sheet. |
+| `window.open` / `window.update` / `window.close` | Manage windows. |
+| `view.set` | Replace a window's whole view. |
+| `view.patch` | Apply a list of changes to a view. |
+| `animation.play` / `animation.stop` | Run a keyframe animation. |
+| `dialog.open` | Show a native file or message dialog. The reply arrives when the user finishes. |
+| `clipboard.read` / `clipboard.write` | Use the clipboard. |
+
+Any of these may be sent as a notification, without an `id`, if the host does not need a reply. Errors in notifications are logged to stderr.
+
+### 6.3 Messages from hud to host
+
+hud sends replies and one kind of notification, `event`. It never sends a request that the host must answer, which keeps host code simple.
+
+Node events are opt-in. A node lists the events it wants, so hover and mouse movement create no traffic unless requested.
+
+### 6.4 Example
+
+Messages are shown on several lines here for readability. On the wire each is one line.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"hud.initialize","params":{
+  "protocol":1,"app":{"id":"com.example.notes","name":"Notes"}}}
+
+{"jsonrpc":"2.0","id":2,"method":"window.open","params":{
+  "window":"main","title":"Notes","width":480,"height":320}}
+
+{"jsonrpc":"2.0","id":3,"method":"view.set","params":{
+  "window":"main",
+  "root":{"type":"column","padding":16,"gap":8,"children":[
+    {"id":"status","type":"text","text":"Not saved"},
+    {"id":"save","type":"button","style":"button.primary","on":["click"],
+     "children":[{"type":"text","text":"Save"}]}
+  ]}}}
+```
+
+The user clicks the button, and the host responds with a patch:
+
+```json
+{"jsonrpc":"2.0","method":"event","params":{
+  "window":"main","node":"save","type":"click"}}
+
+{"jsonrpc":"2.0","method":"view.patch","params":{
+  "window":"main",
+  "ops":[
+    {"op":"set","node":"status","props":{"text":"Saved"}},
+    {"op":"set","node":"save","props":{"disabled":true}}
+  ]}}
+```
+
+Patch operations are `set`, `insert`, `remove` and `move`. Nodes are addressed by the IDs the host gave them, and nodes that are never addressed do not need one.
+
+### 6.5 Guarantees
+
+- **Order.** Messages are applied in the order they were sent.
+- **All or nothing.** A patch is validated first, then applied completely or not at all. The user never sees half of one.
+- **Strict validation.** Unknown properties and wrong types are errors that name the location, such as `root.children[1].padding`. Typos fail loudly.
+- **Event pressure.** Continuous events such as mouse movement and scrolling are merged if the host falls behind. Clicks, keys and text changes are never dropped. If the unread backlog reaches a fixed limit, hud treats the host as hung, logs it and exits.
+- **Versioning.** The protocol version is a single integer. New optional features do not change it. Breaking changes do.
+
+## 7. Views, layout and styles
+
+### 7.1 Nodes
+
+The view is a tree of nodes that hud keeps between frames. The v1 set is small:
+
+| Group | Types |
+|---|---|
+| Layout | `row`, `column`, `overlay` (stacked), `canvas` (anchored positions), `scroll`, `list` |
+| Content | `text`, `image`, `spacer` |
+| Controls | `button`, `checkbox`, `slider`, `text_input`, `progress` |
+| Floating | `popup` (menus, tooltips, drop-downs) |
+
+`list` is virtualised. The host gives it an item count, and hud sends a `range_needed` event as the user scrolls. The host then inserts only those rows, so a list of a million rows costs about as much as the rows on screen.
+
+### 7.2 Layout
+
+Layout runs in two steps:
+
+1. **Measure:** each parent tells its children the space available, and each child returns the size it wants.
+2. **Arrange:** each parent gives its children their final rectangles.
+
+A child's size is fixed, fitted to its content, or a share of the remaining space, with optional minimum and maximum. This covers normal application layouts without a constraint solver.
+
+Results are cached. A change only re-measures the affected nodes and stops where a parent's size does not change.
+
+### 7.3 Styles
+
+A style is a named set of visual properties. Styles live in style sheets, which are JSON, so there is no second language or parser.
+
+```json
+{
+  "imports": {"base": "base-styles"},
+  "tokens": {"accent": "#2563EB"},
+  "themes": {
+    "dark": {"accent": "#60A5FA"}
+  },
+  "styles": {
+    "button.primary": {
+      "extends": "base.button",
+      "background": "$accent",
+      "radius": 6,
+      "hover":   {"opacity": 0.9},
+      "focused": {"border": {"width": 2, "color": "$accent"}},
+      "transition": {"opacity": 120}
+    }
+  }
+}
+```
+
+- **Inheritance:** `extends` names one parent style. The child overrides only what it sets.
+- **Import:** `imports` gives a local name to a style sheet that is already loaded. Importing by asset ID rather than file path works the same whether the host loads sheets from disk or embeds them.
+- **Tokens:** `$name` refers to a shared value. A sheet can override an imported token, such as `base.accent`, to re-theme everything built on it.
+- **Themes:** token values can differ between light and dark. hud follows the OS setting unless the host chooses one.
+- **States:** `hover`, `pressed`, `focused`, `disabled` and `selected` are applied by hud without contacting the host.
+
+A property's value comes from the first place that defines it:
+
+1. The node itself
+2. The node's style, then its `extends` chain
+3. hud's default for that node type
+
+That is the whole rule. There are no selectors, specificity or cascade. The one exception is text colour and font, which pass from a parent to its children so that a button's label can follow the button's state.
+
+Inheritance is flattened when a sheet loads, so deep style chains cost nothing while drawing. Loading a sheet again under the same ID updates every window, which gives live style editing.
+
+### 7.4 Animation
+
+The host starts animations but never drives them.
+
+- **Transitions** are part of a style. When the property changes, hud moves smoothly to the new value.
+- **Keyframes** are sent with `animation.play` as a list of times, values and easing curves. hud sends an event on completion if asked.
+
+v1 animates opacity, colour, offset, scale and rotation. None of these affect layout, so animation stays cheap. If the OS asks for reduced motion, hud jumps straight to the final value.
+
+## 8. Scaling, text and input
+
+### 8.1 Scaling and DPI
+
+- All protocol and layout values are **logical units**. One unit is one pixel at 100% scale (96 DPI).
+- Scale is a decimal number per window: 1.0, 1.25, 1.5, 2.0 and so on.
+- Moving a window to a monitor with a different scale triggers a fresh layout and paint at that scale. hud never stretches a finished image.
+- Edges are snapped to whole device pixels when painting, and visible borders are at least one pixel, so lines stay crisp at 125% and 150%.
+- Images may be supplied at several resolutions, and hud picks the best match.
+- Two further multipliers apply: the user's OS text size, and an optional per-window zoom set by the host.
+
+### 8.2 Fonts and text
+
+Text uses the same engine on every OS, so line breaks and sizes match everywhere.
+
+- **Sources:** an embedded default font (Inter), fonts imported by the host (TrueType, OpenType and collections), and fonts installed on the system.
+- **Fallback:** if a font lacks a character, hud tries the host's fallback list and then system fonts. Chinese, Japanese and Korean rely on system fonts because embedding them would add tens of megabytes. Those glyphs can therefore differ between machines unless the host supplies a font.
+- **Complex scripts:** ligatures, right-to-left text, combining marks and correct line breaking are supported from the first text milestone. They are very hard to add later.
+- **Drawing:** glyphs are drawn at their exact device size, stored in an atlas texture and reused. Edges use greyscale smoothing, which works on transparent and rotated surfaces, unlike ClearType.
+- **Scaling:** glyph widths are not rounded to pixels, so text does not reflow when the scale changes.
+
+### 8.3 Input
+
+- **Pointer events** go to the topmost node under the pointer, then up through its parents until one handles them. A pressed control captures the pointer until release.
+- **Keyboard events** go to the focused node, then up through its parents. Tab order follows the tree unless overridden.
+- **Built-in behaviour** covers hover, press, focus, scrolling and text editing. It responds on the next frame regardless of how busy the host is.
+
+**Text fields** need care because the user and the host can change the same text at once. hud owns the text while it is being edited, including cursor, selection, undo and IME composition. Each `change` event carries a revision number. When the host sets the text, it includes the last revision it saw, and hud rejects the update if the user has typed since. Keystrokes are never lost to a late reply.
+
+### 8.4 Accessibility
+
+A screen reader sees nothing in a window that draws its own controls unless the program describes them. Every node therefore has a role, name and state from the first version. Control types provide sensible defaults and the host can override them. The HAL exposes this tree through UI Automation on Windows, NSAccessibility on macOS and AT-SPI on Linux.
+
+The OS bridges arrive in a later milestone, but the data is in the design from day one.
+
+## 9. Rendering
+
+### 9.1 From tree to pixels
+
+1. **Update:** apply queued messages and advance animations.
+2. **Layout:** only for nodes marked as changed.
+3. **Paint:** walk the visible nodes and write a flat **draw list**.
+4. **Draw:** the backend groups the list into as few GPU calls as possible.
+
+If nothing changed, none of this happens and hud sleeps until the OS or the host wakes it.
+
+The draw list has very few item types: a rounded rectangle (with fill, gradient, border and shadow), a glyph, an image, and a nine-slice image that stretches without distorting its corners. Rounded shapes are computed mathematically in the shader, so they are smooth at any scale. One small shader handles everything, which keeps each backend small.
+
+### 9.2 Graphics backends
+
+| Backend | Used on | Why |
+|---|---|---|
+| Direct3D 11 | Windows | Present on every supported version, and far simpler than Direct3D 12. |
+| Metal | macOS | The only current graphics API on macOS. |
+| OpenGL (ES 3.0 level) | Linux | Very wide driver coverage, and far simpler than Vulkan. |
+| Software | Everywhere | Works with no usable GPU, such as in virtual machines and remote sessions. Also the reference for tests. |
+
+A 2D interface does not need what Vulkan and Direct3D 12 offer. Either can be added behind the same interface if a real need appears.
+
+### 9.3 Choosing and switching at run time
+
+At startup hud tries the platform's GPU backend and uses the software renderer if that fails. If the GPU is lost while running, through a driver update or laptop GPU switch, hud recreates the backend from its own data and falls back to software if it cannot. The host sees no interruption. A command-line option forces a specific backend for testing.
+
+## 10. Hardware abstraction layer (HAL)
+
+The HAL is two small tables of C functions, one for the platform and one for graphics. Each backend fills in a table, and the rest of hud calls only through them.
+
+**Platform:** event loop and wake-up, windows, displays and scale, pointer and keyboard, IME, clipboard, cursors, dialogs, system font lookup, user settings, accessibility bridge, time.
+
+**Graphics:** create and destroy, resize, upload texture, draw a list, present, read back pixels.
+
+Each platform has a known difficulty to plan for:
+
+| Platform | Issue | Approach |
+|---|---|---|
+| Windows | Dragging or resizing a window takes over the event loop. | Keep processing and painting from inside the window's message handler. |
+| macOS | AppKit is an Objective-C API. | Allow Objective-C files in the macOS folder only. |
+| macOS | The Dock, menu and notifications take their name from an application bundle. | Document how to place hud inside the host's `.app`. Prototype early ([§16](#16-risks)). |
+| Linux | Some Wayland desktops, including GNOME, do not draw title bars for applications. | hud draws its own title bar when needed. |
+| Linux | Wayland does not let applications position their own windows or, in general, keep them on top. | Treat position and always-on-top as requests, and report what was granted. |
+| Linux | There is no single native file dialog. | Use the desktop portal over D-Bus. |
+
+Game-style overlays, with transparent, click-through, always-on-top windows, are window options on Windows, macOS and X11. They are not generally available on Wayland.
+
+## 11. Memory and data
+
+- **Arenas, not scattered allocations.** Temporary data for a frame comes from one block that is reset each frame. Drawing a steady frame performs no heap allocation.
+- **Handles, not pointers.** Nodes, windows and assets are referred to by an index and a generation number. Using a removed item is detected instead of corrupting memory.
+- **Compact storage.** Nodes live in contiguous arrays, with the data used by layout and painting kept together.
+- **Bounded caches.** The glyph and image atlases have a size limit and evict what has not been used recently.
+
+## 12. Use of assembly
+
+Modern compilers do well on ordinary code, so assembly is used only where profiling shows a clear gain. The likely places are in the software renderer: filling, blending, and drawing glyph coverage.
+
+- Every assembly routine has a plain C version that is always built and tested. Tests check that both give identical results.
+- hud checks the CPU at startup and picks the best version: SSE2 or AVX2 on x86-64, NEON on arm64.
+- Assembly is written in `.S` files built by Clang, so no separate assembler is needed.
+
+## 13. Security
+
+The host started hud and runs as the same user, so it is trusted to control the UI. The content it passes along, such as a downloaded image or font, may not be.
+
+- All input is validated, with limits on size, depth and count.
+- Image decoding uses Wuffs, which is designed to be memory-safe.
+- The JSON, font and image paths are fuzz-tested in CI.
+- Release builds enable the compiler and OS hardening options on each platform. Tests run with memory and undefined-behaviour checkers.
+- hud runs no scripts, loads no plugins and opens no network connections.
+- Password fields never include their text in logs or accessibility data.
+
+## 14. Performance targets
+
+These are goals to test against, not measurements. The first milestones will confirm or revise them on a chosen reference machine.
+
+| Measure | Target |
+|---|---|
+| Start to first visible frame | under 150 ms |
+| Input to visible response | next display frame |
+| CPU time per frame, 5,000 visible nodes, all repainted | under 2 ms |
+| CPU use when nothing changes | 0%, with no timers running |
+| Binary size | under 5 MB |
+
+## 15. Third-party code
+
+Text shaping and image decoding are large, security-sensitive and already solved. We compile in the following at pinned versions, so nothing is added for users to install.
+
+| Library | Used for | Licence | Language |
+|---|---|---|---|
+| FreeType | Reading fonts and drawing glyphs | FreeType Licence | C |
+| HarfBuzz | Turning text into positioned glyphs | Old MIT | C++, with a C API |
+| SheenBidi and libunibreak | Right-to-left text and line breaking | Apache 2.0, zlib | C |
+| Wuffs | PNG and JPEG decoding | Apache 2.0 | C |
+| yyjson | JSON | MIT | C |
+
+The Inter font is embedded under the SIL Open Font Licence. These licences are compatible with hud's Apache 2.0 licence.
+
+Two points to note:
+
+- **HarfBuzz is C++.** `kb_text_shape.h` is a promising pure C alternative that would also replace SheenBidi and libunibreak. However, it has no support for Apple's AAT font tables, which many macOS system fonts depend on for complex scripts, and it is much younger. HarfBuzz can be built without needing the C++ runtime library. All text code sits behind one internal interface, so this can be revisited.
+- **Wuffs JPEG support is only in the 0.4 pre-release series.** The latest stable version, 0.3, has PNG but not JPEG. We would pin a specific 0.4 release.
+
+## 16. Risks
+
+| Risk | Why it matters | Response |
+|---|---|---|
+| macOS application identity | Two processes make one application. The Dock icon, menu name and permissions may appear under hud rather than the host. | Prototype in milestone 1, before building on it. |
+| Focus and taskbar grouping | Windows restricts which process may take focus, and each OS groups windows differently. | `hud.initialize` carries the application identity from the start. Test in milestone 1. |
+| IME and text editing | Easy to underestimate, and differs on every OS. | Give it its own milestone, tested by people who use it daily. |
+| Accessibility on three OSs | Large APIs with little shared design. | Build the tree early and deliver one OS at a time. |
+| Scope growth | UI toolkits expand without limit. | Add a node type or property only when a real application needs it. |
+
+## 17. Source layout and build
+
+```
+docs/            design and protocol documentation
+src/
+  main.c         startup and shutdown
+  protocol/      JSON-RPC, validation, event queue
+  core/          nodes, styles, layout, input, animation
+  text/          fonts, shaping, line layout, glyph atlas
+  paint/         draw list
+  hal/
+    hal.h        the two function tables
+    win32/  macos/  linux/
+    d3d11/  metal/  opengl/  software/
+assets/          default font, default styles, shaders
+third_party/     pinned library sources
+tests/           unit, protocol, image and fuzz tests
+examples/        small host programs
+```
+
+- **Language:** C11, with assembly and macOS Objective-C as described above.
+- **Build:** CMake with Clang on all platforms, so there is one compiler to support.
+- **Releases:** tagged `vMAJOR.MINOR.PATCH`, with signed Windows and macOS binaries.
+
+## 18. Testing
+
+hud reads text and draws pixels, which makes it easy to test automatically.
+
+- **Image tests:** a headless mode reads a recorded session, draws with the software renderer and compares the result with a saved image. It needs no display or GPU, so it runs on any CI machine.
+- **GPU tests:** GPU backends are compared with the software renderer, allowing a small tolerance.
+- **Protocol tests:** recorded input is replayed and the replies and events are checked. A user's recorded session can become a regression test.
+- **Scaling tests:** image tests run at 100%, 125%, 150% and 200%.
+- **CI** builds and tests Windows, macOS and Linux on every change.
+
+## 19. Milestones
+
+Each milestone ends with something that runs on all three platforms. Starting with the software renderer proves the HAL on every OS before any GPU work.
+
+1. **Skeleton.** Windows open on all three platforms and show coloured boxes described over stdin. Includes basic layout, clicks, headless image tests, CI, and the application identity prototypes.
+2. **Text and styles.** Font import and fallback, complex scripts, style inheritance and import, themes, and full scaling support.
+3. **GPU rendering.** The three GPU backends with run-time switching. First check against the performance targets.
+4. **Interaction.** Focus, scrolling, lists, popups, text fields with IME, clipboard, and animation.
+5. **Desktop integration.** Accessibility, dialogs and the macOS menu bar.
+6. **Version 1.0.** Fuzzing, profiling, assembly where it helps, protocol documentation, and example hosts in Rust and Go.
