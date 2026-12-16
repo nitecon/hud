@@ -71,10 +71,17 @@ hud_module(widgets)
 hud_module(layout)
 hud_module(session layout widgets primitives protocol store state)
 
+hud_module(app session protocol store)
+
 add_executable(hud src/main.c)
-# The session test compares the version in replies, so it needs it too.
-set_property(TARGET hud session test_session APPEND PROPERTY
+target_link_libraries(hud PRIVATE app)
+# The session and app tests compare the version in replies, so they need it too.
+set_property(TARGET hud session test_session test_app APPEND PROPERTY
   COMPILE_DEFINITIONS HUD_VERSION="${PROJECT_VERSION}")
 add_test(NAME version COMMAND hud --version)
 set_tests_properties(version PROPERTIES
   PASS_REGULAR_EXPRESSION "^hud ${PROJECT_VERSION}[\r\n]+$")
+
+# Runs the real executable over real pipes.
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME pipe COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tests/pipe_test.py $<TARGET_FILE:hud>)
