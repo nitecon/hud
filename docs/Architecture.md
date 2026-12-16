@@ -350,10 +350,10 @@ The view is a tree of nodes that hud keeps between frames. Each node's type name
 
 | Kind | Types |
 |---|---|
-| Layouts: window structure | `dock` (a centre area with optional top, bottom, left and right areas), `split` (two areas with a draggable gutter between them), `panel` (one area with background, border and shadow), `popup` (floats above the window) |
+| Layouts: window structure | `dock` (sections around a centre, [§7.5](#75-surfaces-sections-and-depth)), `split` (two areas with a draggable gutter between them), `panel` (one surface), `popup` (floats above the window) |
 | Layouts: arrangement | `row`, `column`, `overlay` (stacked), `canvas` (anchored positions), `scroll`, `list` |
 | Widgets | `button`, `checkbox`, `slider`, `text_input`, `progress`, `menu`, `menu_item` |
-| Primitives | `box`, `text`, `image`, `gutter`, `spacer` |
+| Primitives | `box`, `text`, `heading`, `image`, `divider`, `gutter`, `spacer` |
 
 `list` is virtualised. The host gives it an item count, and hud sends a `range_needed` event as the user scrolls. The host then inserts only those rows, so a list of a million rows costs about as much as the rows on screen.
 
@@ -368,14 +368,24 @@ A child's size is fixed, fitted to its content, or a share of the remaining spac
 
 Results are cached. A change only re-measures the affected nodes and stops where a parent's size does not change.
 
-**Default spacing.** Nothing touches the window edge or its neighbour unless the host asks for it. This is a requirement for every layout and widget:
+**Default spacing.** Content never touches an edge or its neighbour unless the host asks for it, but structure adds no space of its own. This is a requirement for every type:
 
-- `padding`, the space between an item's edge and its content, is **10** by default on every type that has it.
-- `gap`, the space between neighbouring children, is **10** by default on every type that arranges more than one child.
-- Both are in logical units, so they scale with the display ([§8.1](#81-scaling-and-dpi)).
-- A node or its style can override either one, including with 0.
+| Type | `padding` | `gap` between children |
+|---|---|---|
+| Window | 10 | |
+| `panel`, `popup` | 10 | |
+| `button`, `menu_item`, `text_input` and other widgets with content | 10 | 10 |
+| `heading` | 10 | |
+| `row`, `column`, `list` | 0 | 10 |
+| `dock`, `split`, `overlay`, `canvas`, `scroll` | 0 | 0 |
+| `text`, `box`, `image`, `divider`, `gutter`, `spacer` | none | |
 
-The value is defined once, in `base`, and is never repeated in individual types. A menu bar at the top of a window is therefore 10 from the window's edges and 10 from the panel below it, with no settings at all.
+- `padding` is the space between an item's edge and its content. `margin` is the space around an item, and is 0 for every type.
+- All are in logical units, so they scale with the display ([§8.1](#81-scaling-and-dpi)).
+- A node or its style can override any of them, including with 0. The window's padding is set in `window.open`.
+- The value 10 is defined once, in `base`, and is never repeated in individual types.
+
+Nesting rows and columns therefore never pushes content inwards. Only something with an edge of its own, such as a panel or a button, adds padding.
 
 ### 7.3 Styles
 
@@ -426,6 +436,47 @@ The host starts animations but never drives them.
 
 v1 animates opacity, colour, offset, scale and rotation. None of these affect layout, so animation stays cheap. If the OS asks for reduced motion, hud jumps straight to the final value.
 
+### 7.5 Surfaces, sections and depth
+
+A **surface** is a node with an outline of its own: `panel`, `dock`, `popup`, `button` and `box`. Every surface has the same four properties: `background`, `radius`, `elevation` and `shadow`.
+
+**Elevation** is how far a surface stands above or below what it sits on, from -24 to 24 logical units:
+
+| Elevation | Looks | Typical use |
+|---|---|---|
+| Below 0 | Sunken. The shadow falls inside its edges. | A well, such as a file tree or a text field |
+| 0, the default | Flush. No shadow. | A header, a toolbar, a page |
+| Above 0 | Raised. The shadow falls outside, on whatever is beneath. | A floating menu box, a card |
+
+- **It sets the order too.** Among children of the same parent, a higher elevation is drawn later. Equal elevations keep the order the host gave them. Sunken surfaces count as 0, since they are part of what they sit in.
+- **It is relative to the parent.** A node can never rise above something outside its parent by having a large number. Popups are the one exception: they are in a layer above the whole window.
+- **Clicks follow the same order**, so the surface that looks topmost receives them. Shadows never receive clicks.
+- **One light.** All shadows come from one light above the window, so depths can be compared by eye. `shadow` replaces the standard shadow of one surface with a given offset, blur and color, or removes it.
+
+**Clipping.** Panels, docks and popups cut their children at their own rounded outline. So a square header inside a rounded panel gets the panel's corners, and a shadow ends at the edge of the surface it falls on. What is cut off cannot be clicked. Rows, columns and buttons do not cut.
+
+**Sections** are surfaces that meet. `dock` arranges them, at any level of a window and not only for the main areas:
+
+- Each child has an `area`: `top`, `bottom`, `left`, `right` or `center`, the default. Children take space from the edges in the order given, and those in the centre share what is left. Every area is optional and may be used more than once.
+- **Where two sections meet:** at the same elevation, the dock draws a thin divider between them. At different elevations the shadow already shows the edge, so there is none.
+- A section fills its area right up to its neighbours. With a `margin` it stands free of them, keeping its own rounded corners.
+
+| To get | Use a dock with |
+|---|---|
+| A header, body and footer | `top`, `center` and `bottom` sections |
+| A file tree in a well | a `left` panel with a negative elevation |
+| A floating menu box at the side | a `right` panel with a `margin` and a positive elevation |
+
+`divider` is also a primitive, for use in rows and columns: a line one unit thick that runs across them.
+
+**Transparency** comes in three forms:
+
+- **Colors** may have an alpha, which applies to that color only.
+- **`opacity`** fades a node and everything in it as one picture, including its shadow. Overlapping parts do not show through each other.
+- **Transparent windows** show the desktop behind them. `window.open` takes `transparent`, and nothing is then drawn behind the content. Such a window has no title bar or border from the OS. Snapshots of it keep their alpha.
+
+All drawing uses premultiplied alpha from the start, in both renderers and up to the OS, so a window's pixels have the same form whether it is transparent or not.
+
 ## 8. Scaling, text and input
 
 ### 8.1 Scaling and DPI
@@ -473,7 +524,7 @@ The OS bridges arrive in a later milestone, but the data is in the design from d
 
 If nothing changed, none of this happens and hud sleeps until the OS or the host wakes it.
 
-The draw list has very few item types: a rounded rectangle (with fill, gradient, border and shadow), a glyph, an image, and a nine-slice image that stretches without distorting its corners. Rounded shapes are computed mathematically in the shader, so they are smooth at any scale. One small shader handles everything. It is compiled when hud is built and embedded in the binary.
+The draw list has very few item types: a rounded rectangle (with fill, gradient, border and shadow), a glyph, an image, and a nine-slice image that stretches without distorting its corners. Each item names the rounded area it is cut to. Two more entries mark the start and end of a group that is faded as one picture. Rounded shapes are computed mathematically in the shader, so they are smooth at any scale. One small shader handles everything. It is compiled when hud is built and embedded in the binary.
 
 SVGs are drawn to pixels once by the CPU, stored in the atlas and then treated as images, so neither renderer needs vector path support.
 
@@ -654,7 +705,7 @@ hud reads text and draws pixels, which makes it easy to test automatically.
 Each milestone ends with something that runs on all three platforms. Starting with the software renderer proves the HAL on every OS before any GPU work.
 
 1. **Skeleton.** Windows open on all three platforms and show coloured boxes described over stdin. Includes the `row`, `column` and `panel` layouts with default spacing, clicks, headless image tests, CI, and prototypes for application identity and for embedding KosmicKrisp.
-2. **Text, images and styles.** Image and SVG loading, font import and fallback, complex scripts, style inheritance and import, themes, views loaded by name, and full scaling support.
+2. **Surfaces, text, images and styles.** First, so that nothing is rebuilt later: spacing by type, clipping, sections, elevation and shadows, opacity, and transparent windows. Then image and SVG loading, font import and fallback, complex scripts, style inheritance and import, themes, views loaded by name, and full scaling support.
 3. **GPU rendering.** The Vulkan backend on all three platforms, with run-time switching. First check against the performance targets.
 4. **Interaction.** Focus, scrolling, lists, popups, menus, gutters, text fields with IME, clipboard, and animation.
 5. **Desktop integration.** Accessibility, dialogs and the macOS menu bar.
