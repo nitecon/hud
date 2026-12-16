@@ -1,0 +1,174 @@
+/* Private to linux: the few Xlib types and constants it uses, declared here
+   because libX11 is loaded at run time and its headers may not be installed.
+   They match Xlib.h and X.h, whose layout is fixed by the libX11 ABI. */
+#ifndef HUD_XLIB_H
+#define HUD_XLIB_H
+
+typedef unsigned long XID, Atom, VisualID, Time;
+typedef XID Window, Drawable, Pixmap, Colormap, Cursor;
+typedef int Bool, Status;
+typedef struct _XDisplay Display;
+typedef struct _XGC *GC;
+
+typedef struct {
+    void *ext_data;
+    VisualID visualid;
+    int visual_class;
+    unsigned long red_mask, green_mask, blue_mask;
+    int bits_per_rgb, map_entries;
+} Visual;
+
+typedef struct {
+    Pixmap background_pixmap;
+    unsigned long background_pixel;
+    Pixmap border_pixmap;
+    unsigned long border_pixel;
+    int bit_gravity, win_gravity, backing_store;
+    unsigned long backing_planes, backing_pixel;
+    Bool save_under;
+    long event_mask, do_not_propagate_mask;
+    Bool override_redirect;
+    Colormap colormap;
+    Cursor cursor;
+} XSetWindowAttributes;
+
+typedef struct _XImage {
+    int width, height, xoffset, format;
+    char *data;
+    int byte_order, bitmap_unit, bitmap_bit_order, bitmap_pad, depth, bytes_per_line, bits_per_pixel;
+    unsigned long red_mask, green_mask, blue_mask;
+    char *obdata;
+    struct {
+        struct _XImage *(*create_image)(Display *, Visual *, unsigned, int, int, char *, unsigned, unsigned, int,
+                                        int);
+        int (*destroy_image)(struct _XImage *);
+        unsigned long (*get_pixel)(struct _XImage *, int, int);
+        int (*put_pixel)(struct _XImage *, int, int, unsigned long);
+        struct _XImage *(*sub_image)(struct _XImage *, int, int, unsigned, unsigned);
+        int (*add_pixel)(struct _XImage *, long);
+    } f;
+} XImage;
+
+/* The events used, each starting with the same fields. */
+#define XLIB_EVENT_HEADER \
+    int type;             \
+    unsigned long serial; \
+    Bool send_event;      \
+    Display *display;     \
+    Window window /* for ConfigureNotify, the window it is reported to */
+
+typedef struct {
+    XLIB_EVENT_HEADER;
+} XAnyEvent;
+
+typedef struct {
+    XLIB_EVENT_HEADER;
+    Window root, subwindow;
+    Time time;
+    int x, y, x_root, y_root;
+    unsigned state, button;
+    Bool same_screen;
+} XButtonEvent;
+
+typedef struct {
+    XLIB_EVENT_HEADER;
+    Window root, subwindow;
+    Time time;
+    int x, y, x_root, y_root;
+    unsigned state;
+    char is_hint;
+    Bool same_screen;
+} XMotionEvent;
+
+typedef struct {
+    XLIB_EVENT_HEADER;
+    Window root, subwindow;
+    Time time;
+    int x, y, x_root, y_root, mode, detail;
+    Bool same_screen, focus;
+    unsigned state;
+} XCrossingEvent;
+
+typedef struct {
+    XLIB_EVENT_HEADER;
+    Window configured;
+    int x, y, width, height, border_width;
+    Window above;
+    Bool override_redirect;
+} XConfigureEvent;
+
+typedef struct {
+    XLIB_EVENT_HEADER;
+    Atom message_type;
+    int format;
+    union {
+        char b[20];
+        short s[10];
+        long l[5];
+    } data;
+} XClientMessageEvent;
+
+typedef union {
+    int type;
+    XAnyEvent xany;
+    XButtonEvent xbutton;
+    XMotionEvent xmotion;
+    XCrossingEvent xcrossing;
+    XConfigureEvent xconfigure;
+    XClientMessageEvent xclient;
+    long pad[24];
+} XEvent;
+
+typedef struct {
+    int type;
+    Display *display;
+    XID resourceid;
+    unsigned long serial;
+    unsigned char error_code, request_code, minor_code;
+} XErrorEvent;
+
+typedef int (*XErrorHandler)(Display *, XErrorEvent *);
+typedef int (*XIOErrorHandler)(Display *);
+
+enum {
+    /* Event types */
+    ButtonPress = 4,
+    ButtonRelease = 5,
+    MotionNotify = 6,
+    LeaveNotify = 8,
+    Expose = 12,
+    UnmapNotify = 18,
+    MapNotify = 19,
+    ConfigureNotify = 22,
+    ClientMessage = 33,
+    /* Crossing modes */
+    NotifyNormal = 0,
+    NotifyGrab = 1,
+    /* Predefined atoms */
+    XA_ATOM = 4,
+    XA_CARDINAL = 6,
+    XA_STRING = 31,
+    XA_WM_CLASS = 67,
+    /* Others */
+    Button1 = 1,
+    InputOutput = 1,
+    NorthWestGravity = 1,
+    PropModeReplace = 0,
+    TrueColor = 4,
+    ZPixmap = 2,
+    LSBFirst = 0,
+};
+
+enum {
+    ButtonPressMask = 1L << 2,
+    ButtonReleaseMask = 1L << 3,
+    LeaveWindowMask = 1L << 5,
+    PointerMotionMask = 1L << 6,
+    ExposureMask = 1L << 15,
+    StructureNotifyMask = 1L << 17,
+    CWBackPixmap = 1L << 0,
+    CWBitGravity = 1L << 4,
+    CWEventMask = 1L << 11,
+};
+
+#endif

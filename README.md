@@ -39,7 +39,7 @@ The replies:
 
 Or run `hud` with no arguments and paste lines in by hand. It stops when its input ends.
 
-On Windows, `window.open` opens a real window that follows the monitor's scale. Clicking a button that lists `"on":["click"]` sends `{"jsonrpc":"2.0","method":"event","params":{"window":"main","revision":14,"node":"save","type":"click"}}`, and closing a window sends a `close_requested` event: hud leaves it open, and the host decides. Linux and macOS do not show windows yet. Run `hud --headless` to open no windows on any platform, as the tests do.
+On Windows and Linux, `window.open` opens a real window that follows the display's scale. Linux uses X11, which Wayland desktops also run through XWayland. Clicking a button that lists `"on":["click"]` sends `{"jsonrpc":"2.0","method":"event","params":{"window":"main","revision":14,"node":"save","type":"click"}}`, and closing a window sends a `close_requested` event: hud leaves it open, and the host decides. macOS does not show windows yet. Run `hud --headless` to open no windows on any platform, as the tests do.
 
 `window.snapshot` returns a picture of a window, with or without a display. The reply holds a PNG in base64, drawn at a scale from 0.5 to 4 (1 if not given), and its size in pixels:
 

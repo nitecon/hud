@@ -109,12 +109,23 @@ if(WIN32)
   target_link_libraries(test_win32 PRIVATE user32 gdi32)
 endif()
 
+# libX11 is loaded at run time, so the build needs neither it nor its headers.
+# The test skips when there is no display.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  hud_module(hal/linux hal)
+  target_link_libraries(linux PRIVATE ${CMAKE_DL_LIBS})
+  target_link_libraries(test_linux PRIVATE ${CMAKE_DL_LIBS})
+  set_tests_properties(linux PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 hud_module(app session protocol store layout widgets primitives paint software image input hal)
 
 add_executable(hud src/main.c)
 target_link_libraries(hud PRIVATE app hal)
 if(WIN32)
   target_link_libraries(hud PRIVATE win32)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_link_libraries(hud PRIVATE linux)
 endif()
 # The session and app tests compare the version in replies, so they need it too.
 set_property(TARGET hud session test_session test_app APPEND PROPERTY

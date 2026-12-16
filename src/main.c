@@ -3,6 +3,9 @@
 #ifdef _WIN32
 #include "win32.h"
 #define PLATFORM (&win32_platform)
+#elif defined(__linux__)
+#include "linux.h"
+#define PLATFORM (&linux_platform)
 #else
 #define PLATFORM NULL /* no backend yet */
 #endif

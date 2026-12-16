@@ -1,0 +1,403 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "linux.h"
+#include "xlib.h"
+
+#include <dlfcn.h>
+#include <errno.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+/* The Xlib functions used, loaded from libX11 by name. */
+#define FUNCTIONS(X)                                                                                      \
+    X(Display *, XOpenDisplay, (const char *))                                                            \
+    X(int, XCloseDisplay, (Display *))                                                                    \
+    X(int, XDefaultScreen, (Display *))                                                                   \
+    X(Visual *, XDefaultVisual, (Display *, int))                                                         \
+    X(int, XDefaultDepth, (Display *, int))                                                               \
+    X(Window, XRootWindow, (Display *, int))                                                              \
+    X(GC, XDefaultGC, (Display *, int))                                                                   \
+    X(char *, XResourceManagerString, (Display *))                                                        \
+    X(int, XConnectionNumber, (Display *))                                                                \
+    X(Status, XInternAtoms, (Display *, char **, int, Bool, Atom *))                                      \
+    X(XErrorHandler, XSetErrorHandler, (XErrorHandler))                                                   \
+    X(XIOErrorHandler, XSetIOErrorHandler, (XIOErrorHandler))                                             \
+    X(Window, XCreateWindow,                                                                              \
+      (Display *, Window, int, int, unsigned, unsigned, unsigned, int, unsigned, Visual *, unsigned long, \
+       XSetWindowAttributes *))                                                                           \
+    X(int, XChangeProperty, (Display *, Window, Atom, Atom, int, int, const unsigned char *, int))        \
+    X(int, XMapWindow, (Display *, Window))                                                               \
+    X(int, XDestroyWindow, (Display *, Window))                                                           \
+    X(int, XPending, (Display *))                                                                         \
+    X(int, XNextEvent, (Display *, XEvent *))                                                             \
+    X(int, XFlush, (Display *))                                                                           \
+    X(Status, XInitImage, (XImage *))                                                                     \
+    X(int, XPutImage, (Display *, Drawable, GC, XImage *, int, int, int, int, unsigned, unsigned))
+
+#define DECLARE(result, name, params) result(*name) params;
+#define LOAD(result, name, params) &&(x.name = (result(*) params)dlsym(library, #name))
+
+enum { WM_PROTOCOLS, WM_DELETE_WINDOW, NET_WM_NAME, NET_WM_PID, UTF8_STRING, ATOM_COUNT };
+
+struct hal_window {
+    hal_window *next;
+    Window id;
+    hud_handle node;
+    int width, height;                   /* the size now, in pixels */
+    int reported_width, reported_height; /* the size last reported */
+    bool mapped;
+    bool paint;   /* a paint was asked for */
+    bool pressed; /* the primary button went down here and has not come up */
+};
+
+/* The connection to the display. The first run that succeeds opens it, and it
+   stays open, as windows outlive run. */
+static struct {
+    bool loaded;
+    FUNCTIONS(DECLARE)
+    Display *display;
+    Window root;
+    GC gc;
+    int depth;
+    float scale;
+    Atom atoms[ATOM_COUNT];
+    hal_window *windows;
+} x;
+
+/* What run is doing. */
+static struct {
+    hal_handler handler;
+    void *context;
+    int in; /* the input's file descriptor, or -1 once it has ended */
+    bool stopping;
+    char buffer[4096];
+} platform;
+
+static bool load(void)
+{
+    if (!x.loaded) {
+        void *library = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
+        x.loaded = library FUNCTIONS(LOAD);
+    }
+    return x.loaded;
+}
+
+static int on_error(Display *display, XErrorEvent *error)
+{
+    (void)display;
+    fprintf(stderr, "hud: X error %d from request %d\n", error->error_code, error->request_code);
+    return 0;
+}
+
+/* Xlib cannot go on once the connection is gone, and exits if this returns. */
+static int on_io_error(Display *display)
+{
+    (void)display;
+    fputs("hud: lost the connection to the X display\n", stderr);
+    exit(1);
+}
+
+/* Xft.dpi from the desktop's X resources, over 96. It is 1 if not set, or if
+   outside the scales that a snapshot can be drawn at. */
+static float scale_from(const char *resources)
+{
+    static const char key[] = "Xft.dpi:";
+    for (const char *line = resources; line; line = strchr(line, '\n')) {
+        if (*line == '\n')
+            line++;
+        if (strncmp(line, key, sizeof key - 1) == 0) {
+            double dpi = strtod(line + sizeof key - 1, NULL);
+            return dpi >= 48 && dpi <= 384 ? (float)(dpi / 96) : 1;
+        }
+    }
+    return 1;
+}
+
+static bool open_display(void)
+{
+    static char *names[ATOM_COUNT] = {
+        [WM_PROTOCOLS] = "WM_PROTOCOLS",
+        [WM_DELETE_WINDOW] = "WM_DELETE_WINDOW",
+        [NET_WM_NAME] = "_NET_WM_NAME",
+        [NET_WM_PID] = "_NET_WM_PID",
+        [UTF8_STRING] = "UTF8_STRING",
+    };
+    if (!load()) {
+        fputs("hud: cannot load libX11.so.6\n", stderr);
+        return false;
+    }
+    Display *display = x.XOpenDisplay(NULL);
+    if (!display) {
+        fputs("hud: cannot open the X display\n", stderr);
+        return false;
+    }
+    /* The pixels are 0xAARRGGBB, which such a display takes as they are. */
+    int screen = x.XDefaultScreen(display);
+    const Visual *visual = x.XDefaultVisual(display, screen);
+    int depth = x.XDefaultDepth(display, screen);
+    if (visual->visual_class != TrueColor || (depth != 24 && depth != 32) || visual->red_mask != 0xFF0000 ||
+        visual->green_mask != 0xFF00 || visual->blue_mask != 0xFF) {
+        fputs("hud: the X display does not use 24 or 32 bit TrueColor\n", stderr);
+        x.XCloseDisplay(display);
+        return false;
+    }
+    x.XSetErrorHandler(on_error);
+    x.XSetIOErrorHandler(on_io_error);
+    x.XInternAtoms(display, names, ATOM_COUNT, 0, x.atoms);
+    x.display = display;
+    x.root = x.XRootWindow(display, screen);
+    x.gc = x.XDefaultGC(display, screen);
+    x.depth = depth;
+    x.scale = scale_from(x.XResourceManagerString(display));
+    return true;
+}
+
+static void deliver(hal_event event)
+{
+    platform.handler(platform.context, &event);
+}
+
+static void pointer(hal_window *w, hal_event_type type, int px, int py)
+{
+    /* The middle of the pixel. */
+    deliver((hal_event){.type = type,
+                        .window = w->node,
+                        .x = ((float)px + 0.5f) / x.scale,
+                        .y = ((float)py + 0.5f) / x.scale});
+}
+
+/* Ends a press that X ended without the button coming up. */
+static void lose(hal_window *w)
+{
+    if (!w->pressed)
+        return;
+    w->pressed = false;
+    deliver((hal_event){.type = HAL_CAPTURE_LOST, .window = w->node});
+}
+
+/* Delivers what an X event means at once, except sizes and paints, which
+   wait for deliver_pending so that many become one. */
+static void handle(const XEvent *e)
+{
+    hal_window *w = x.windows;
+    while (w && w->id != e->xany.window)
+        w = w->next;
+    if (!w)
+        return; /* closed since */
+
+    switch (e->type) {
+    case ConfigureNotify:
+        w->width = e->xconfigure.width;
+        w->height = e->xconfigure.height;
+        break;
+    case Expose:
+        w->paint = true;
+        break;
+    case MapNotify:
+        w->mapped = true;
+        break;
+    case UnmapNotify:
+        w->mapped = false;
+        lose(w); /* X releases the button's grab */
+        break;
+    case MotionNotify:
+        pointer(w, HAL_POINTER_MOVE, e->xmotion.x, e->xmotion.y);
+        break;
+    case ButtonPress:
+        /* X grabs the pointer for this window until the button comes up. */
+        if (e->xbutton.button == Button1) {
+            w->pressed = true;
+            pointer(w, HAL_POINTER_DOWN, e->xbutton.x, e->xbutton.y);
+        }
+        break;
+    case ButtonRelease:
+        if (e->xbutton.button == Button1) {
+            w->pressed = false;
+            pointer(w, HAL_POINTER_UP, e->xbutton.x, e->xbutton.y);
+        }
+        break;
+    case LeaveNotify:
+        /* During a press the pointer still belongs here, so it leaves only
+           once the button comes up. A grab starting or ending meanwhile is X
+           ending the press. */
+        if (!w->pressed)
+            deliver((hal_event){.type = HAL_POINTER_LEAVE, .window = w->node});
+        else if (e->xcrossing.mode != NotifyNormal)
+            lose(w);
+        break;
+    case ClientMessage:
+        if (e->xclient.message_type == x.atoms[WM_PROTOCOLS] &&
+            (Atom)e->xclient.data.l[0] == x.atoms[WM_DELETE_WINDOW])
+            deliver((hal_event){.type = HAL_CLOSE_REQUESTED, .window = w->node}); /* the host decides */
+        break;
+    }
+}
+
+/* Delivers one waiting size, or else one waiting paint, and returns whether
+   there was one. A window's sizes merge, so a resize draws only the newest. */
+static bool deliver_pending(void)
+{
+    for (hal_window *w = x.windows; w; w = w->next)
+        if (w->width != w->reported_width || w->height != w->reported_height) {
+            w->reported_width = w->width;
+            w->reported_height = w->height;
+            deliver((hal_event){
+                .type = HAL_RESIZED, .window = w->node, .width = w->width, .height = w->height, .scale = x.scale});
+            return true;
+        }
+    for (hal_window *w = x.windows; w; w = w->next)
+        if (w->mapped && w->paint) {
+            w->paint = false;
+            deliver((hal_event){.type = HAL_PAINT, .window = w->node});
+            return true;
+        }
+    return false;
+}
+
+static void end_input(bool failed)
+{
+    platform.in = -1;
+    deliver((hal_event){.type = HAL_INPUT_ENDED, .failed = failed});
+}
+
+/* Reads only what is there, so the next chunk waits until this one is
+   handled. */
+static void read_input(void)
+{
+    ssize_t len = read(platform.in, platform.buffer, sizeof platform.buffer);
+    if (len > 0)
+        deliver((hal_event){.type = HAL_INPUT, .bytes = {platform.buffer, (size_t)len}});
+    else if (len == 0 || (errno != EINTR && errno != EAGAIN))
+        end_input(len < 0);
+}
+
+static bool run(FILE *in, hal_handler handler, void *context)
+{
+    if (!x.display && !open_display())
+        return false;
+    platform.handler = handler;
+    platform.context = context;
+    platform.in = fileno(in);
+    platform.stopping = false;
+
+    while (!platform.stopping) {
+        /* The events queued now, and then what they left waiting. */
+        for (int n = x.XPending(x.display); n > 0 && !platform.stopping; n--) {
+            XEvent e;
+            x.XNextEvent(x.display, &e);
+            handle(&e);
+        }
+        while (!platform.stopping && deliver_pending())
+            ;
+        /* XPending also sends what was drawn. Xlib may have queued events
+           while waiting for a reply, which poll would not see. */
+        if (platform.stopping || x.XPending(x.display))
+            continue;
+
+        struct pollfd fds[] = {
+            {.fd = x.XConnectionNumber(x.display), .events = POLLIN},
+            {.fd = platform.in, .events = POLLIN}, /* ignored once -1 */
+        };
+        if (poll(fds, 2, -1) < 0) {
+            if (errno != EINTR)
+                end_input(true);
+        } else if (fds[1].revents) {
+            read_input();
+        }
+    }
+    platform.handler = NULL;
+    return true;
+}
+
+static void stop(void)
+{
+    platform.stopping = true;
+}
+
+/* Rounded as a snapshot is, within what X allows. */
+static int to_pixels(double logical)
+{
+    double pixels = logical * x.scale + 0.5;
+    return pixels < 1 ? 1 : pixels > 32767 ? 32767 : (int)pixels;
+}
+
+static hal_window *window_open(hud_handle node, hud_str title, double width, double height)
+{
+    static const char class_hint[] = "hud\0hud"; /* instance and class */
+    XSetWindowAttributes attributes = {
+        .background_pixmap = 0,             /* None: the paint covers it, so erasing would only flicker */
+        .bit_gravity = NorthWestGravity,    /* keeps what is drawn while resizing */
+        .event_mask = ExposureMask | StructureNotifyMask | ButtonPressMask | ButtonReleaseMask |
+                      PointerMotionMask | LeaveWindowMask,
+    };
+    hal_window *w = hud_realloc(NULL, 1, sizeof *w);
+    *w = (hal_window){.next = x.windows, .node = node, .width = to_pixels(width), .height = to_pixels(height)};
+    x.windows = w;
+
+    Display *d = x.display;
+    w->id = x.XCreateWindow(d, x.root, 0, 0, (unsigned)w->width, (unsigned)w->height, 0, 0, InputOutput, NULL,
+                            CWBackPixmap | CWBitGravity | CWEventMask, &attributes);
+    long pid = getpid();
+    x.XChangeProperty(d, w->id, x.atoms[NET_WM_NAME], x.atoms[UTF8_STRING], 8, PropModeReplace,
+                      (const unsigned char *)title.data, (int)title.len);
+    x.XChangeProperty(d, w->id, XA_WM_CLASS, XA_STRING, 8, PropModeReplace, (const unsigned char *)class_hint,
+                      sizeof class_hint);
+    x.XChangeProperty(d, w->id, x.atoms[NET_WM_PID], XA_CARDINAL, 32, PropModeReplace,
+                      (const unsigned char *)&pid, 1);
+    x.XChangeProperty(d, w->id, x.atoms[WM_PROTOCOLS], XA_ATOM, 32, PropModeReplace,
+                      (const unsigned char *)&x.atoms[WM_DELETE_WINDOW], 1);
+    x.XMapWindow(d, w->id);
+    return w;
+}
+
+static void window_close(hal_window *w)
+{
+    hal_window **link = &x.windows;
+    while (*link != w)
+        link = &(*link)->next;
+    *link = w->next;
+    x.XDestroyWindow(x.display, w->id);
+    x.XFlush(x.display); /* run may not be running to send it */
+    free(w);
+}
+
+static void window_repaint(hal_window *w)
+{
+    w->paint = true;
+}
+
+static void window_present(hal_window *w, const uint32_t *pixels, int width, int height)
+{
+    /* The pixels as they are in memory, on the little-endian machines that hud
+       runs on (architecture D6). Xlib converts them if the server wants
+       another order, and splits what is too big for one request. */
+    XImage image = {
+        .width = width,
+        .height = height,
+        .format = ZPixmap,
+        .data = (char *)pixels,
+        .byte_order = LSBFirst,
+        .bitmap_unit = 32,
+        .bitmap_bit_order = LSBFirst,
+        .bitmap_pad = 32,
+        .depth = x.depth,
+        .bytes_per_line = width * 4,
+        .bits_per_pixel = 32,
+        .red_mask = 0xFF0000,
+        .green_mask = 0xFF00,
+        .blue_mask = 0xFF,
+    };
+    x.XInitImage(&image);
+    x.XPutImage(x.display, w->id, x.gc, &image, 0, 0, 0, 0, (unsigned)width, (unsigned)height);
+}
+
+const hal_platform linux_platform = {
+    .run = run,
+    .stop = stop,
+    .window_open = window_open,
+    .window_close = window_close,
+    .window_repaint = window_repaint,
+    .window_present = window_present,
+};
