@@ -1,0 +1,32 @@
+cmake_minimum_required(VERSION 3.25)
+
+# These must be set before project() to take effect.
+set(CMAKE_OSX_DEPLOYMENT_TARGET 26.0)
+set(CMAKE_OSX_ARCHITECTURES arm64)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+project(hud VERSION 0.1.0 LANGUAGES C)
+
+if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+  message(FATAL_ERROR "hud is built with Clang only. Use one of the CMake presets.")
+endif()
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+option(HUD_SANITIZE "Build with the address and undefined-behaviour sanitizers" OFF)
+
+add_compile_options(-Wall -Wextra -Wshadow -Wconversion)
+if(HUD_SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
+add_executable(hud src/main.c)
+target_compile_definitions(hud PRIVATE HUD_VERSION="${PROJECT_VERSION}")
+
+enable_testing()
+add_test(NAME version COMMAND hud --version)
+set_tests_properties(version PROPERTIES
+  PASS_REGULAR_EXPRESSION "^hud ${PROJECT_VERSION}[\r\n]+$")
