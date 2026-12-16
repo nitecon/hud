@@ -364,6 +364,15 @@ A child's size is fixed, fitted to its content, or a share of the remaining spac
 
 Results are cached. A change only re-measures the affected nodes and stops where a parent's size does not change.
 
+**Default spacing.** Nothing touches the window edge or its neighbour unless the host asks for it. This is a requirement for every layout and widget:
+
+- `padding`, the space between an item's edge and its content, is **10** by default on every type that has it.
+- `gap`, the space between neighbouring children, is **10** by default on every type that arranges more than one child.
+- Both are in logical units, so they scale with the display ([§8.1](#81-scaling-and-dpi)).
+- A node or its style can override either one, including with 0.
+
+The value is defined once, in `base`, and is never repeated in individual types. A menu bar at the top of a window is therefore 10 from the window's edges and 10 from the panel below it, with no settings at all.
+
 ### 7.3 Styles
 
 A style is a named set of visual properties. Styles live in style sheets, which are JSON, so there is no second language or parser.
@@ -626,13 +635,14 @@ hud reads text and draws pixels, which makes it easy to test automatically.
 - **GPU tests:** the Vulkan backend is compared with the software renderer, allowing a small tolerance.
 - **Protocol tests:** recorded input is replayed and the replies and events are checked. A user's recorded session can become a regression test.
 - **Scaling tests:** image tests run at 100%, 125%, 150% and 200%.
+- **Spacing tests:** each layout and widget is checked with no spacing set, to confirm the defaults in [§7.2](#72-measuring-and-arranging), and with both set to 0.
 - **CI** builds and tests Windows, macOS and Linux on every change.
 
 ## 19. Milestones
 
 Each milestone ends with something that runs on all three platforms. Starting with the software renderer proves the HAL on every OS before any GPU work.
 
-1. **Skeleton.** Windows open on all three platforms and show coloured boxes described over stdin. Includes the `row`, `column` and `panel` layouts, clicks, headless image tests, CI, and prototypes for application identity and for embedding KosmicKrisp.
+1. **Skeleton.** Windows open on all three platforms and show coloured boxes described over stdin. Includes the `row`, `column` and `panel` layouts with default spacing, clicks, headless image tests, CI, and prototypes for application identity and for embedding KosmicKrisp.
 2. **Text, images and styles.** Image and SVG loading, font import and fallback, complex scripts, style inheritance and import, themes, and full scaling support.
 3. **GPU rendering.** The Vulkan backend on all three platforms, with run-time switching. First check against the performance targets.
 4. **Interaction.** Focus, scrolling, lists, popups, menus, gutters, text fields with IME, clipboard, and animation.
