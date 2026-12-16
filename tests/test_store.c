@@ -147,6 +147,57 @@ static void test_delete(void)
     store_free(s);
 }
 
+/* Steps through the roots, which must be exactly the given ones, in any order. */
+static void check_roots(const hud_store *s, const hud_handle *want, size_t count)
+{
+    size_t seen = 0;
+    for (hud_handle r = store_next_root(s, NONE); !hud_handle_equal(r, NONE); r = store_next_root(s, r)) {
+        size_t i = 0;
+        while (i < count && !hud_handle_equal(want[i], r))
+            i++;
+        CHECK(i < count);
+        seen++;
+    }
+    CHECK(seen == count);
+}
+
+static void test_next_root(void)
+{
+    hud_store *s = store_new();
+    check_roots(s, NULL, 0);
+
+    hud_handle roots[3];
+    roots[0] = store_create(s, NONE, NONE, WINDOW, HUD_STR("a"));
+    check_roots(s, roots, 1);
+    hud_handle child = store_create(s, roots[0], NONE, ROW, HUD_STR(""));
+    roots[1] = store_create(s, NONE, NONE, WINDOW, HUD_STR("b"));
+    store_create(s, roots[1], NONE, ROW, HUD_STR(""));
+    roots[2] = store_create(s, NONE, NONE, WINDOW, HUD_STR("c"));
+    check_roots(s, roots, 3);
+
+    /* Not a root, or not valid. */
+    SAME(store_next_root(s, child), NONE);
+    SAME(store_next_root(s, (hud_handle){roots[2].index, roots[2].generation + 1}), NONE);
+    SAME(store_next_root(s, (hud_handle){999, 1}), NONE);
+
+    /* Deleted, then created again in the freed space. */
+    hud_handle old = roots[0];
+    CHECK(store_delete(s, old));
+    roots[0] = roots[2];
+    check_roots(s, roots, 2);
+    SAME(store_next_root(s, old), NONE);
+    roots[2] = store_create(s, NONE, NONE, WINDOW, HUD_STR("a"));
+    check_roots(s, roots, 3);
+
+    /* Deleted in a transaction, and back after rollback. */
+    store_begin(s);
+    CHECK(store_delete(s, roots[1]));
+    check_roots(s, (hud_handle[]){roots[0], roots[2]}, 2);
+    store_rollback(s);
+    check_roots(s, roots, 3);
+    store_free(s);
+}
+
 static void test_deep_tree(void)
 {
     enum { DEPTH = 100000 };
@@ -593,6 +644,7 @@ int main(void)
     test_values_and_revisions();
     test_move();
     test_delete();
+    test_next_root();
     test_deep_tree();
     test_rollback_values();
     test_commit_values();

@@ -6,7 +6,7 @@ import threading
 
 TIMEOUT = 20
 
-hud = subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+hud = subprocess.Popen([sys.argv[1], "--headless"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 timer = threading.Timer(TIMEOUT, hud.kill)
 timer.start()
 

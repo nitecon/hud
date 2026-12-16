@@ -90,16 +90,32 @@ target_link_libraries(test_widgets PRIVATE paint)
 target_link_libraries(test_layout PRIVATE paint)
 hud_module(session layout widgets primitives protocol store state)
 
+hud_module(input store state)
+
 hud_module(hal/software)
 # sqrt is in the maths library there.
 if(UNIX AND NOT APPLE)
   target_link_libraries(software PRIVATE m)
 endif()
 
-hud_module(app session protocol store layout widgets primitives paint software image)
+# The platform function table is a header only.
+add_library(hal INTERFACE)
+target_include_directories(hal INTERFACE src/hal)
+target_link_libraries(hal INTERFACE base)
+
+if(WIN32)
+  hud_module(hal/win32 hal)
+  target_link_libraries(win32 PRIVATE user32 gdi32)
+  target_link_libraries(test_win32 PRIVATE user32 gdi32)
+endif()
+
+hud_module(app session protocol store layout widgets primitives paint software image input hal)
 
 add_executable(hud src/main.c)
-target_link_libraries(hud PRIVATE app)
+target_link_libraries(hud PRIVATE app hal)
+if(WIN32)
+  target_link_libraries(hud PRIVATE win32)
+endif()
 # The session and app tests compare the version in replies, so they need it too.
 set_property(TARGET hud session test_session test_app APPEND PROPERTY
   COMPILE_DEFINITIONS HUD_VERSION="${PROJECT_VERSION}")

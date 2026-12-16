@@ -19,10 +19,10 @@ static void unquote(char *text)
             *text = '"';
 }
 
-/* Sends a line and checks the reply, given without its newline; "" for none. */
-static void check(int at, const char *line, const char *reply)
+/* Checks a line from the session, given without its newline; "" for none.
+   line is what was sent, if anything. */
+static void expect(int at, const char *line, hud_str got, const char *reply)
 {
-    hud_str got = session_receive(session, (hud_str){line, strlen(line)});
     size_t len = strlen(reply);
     bool same = len ? got.len == len + 1 && memcmp(got.data, reply, len) == 0 && got.data[len] == '\n'
                     : got.len == 0;
@@ -31,6 +31,12 @@ static void check(int at, const char *line, const char *reply)
                 (int)got.len, got.data);
         exit(1);
     }
+}
+
+/* Sends a line and checks the reply. */
+static void check(int at, const char *line, const char *reply)
+{
+    expect(at, line, session_receive(session, (hud_str){line, strlen(line)}), reply);
 }
 
 static void raw(int at, const char *line, const char *reply)
@@ -336,7 +342,8 @@ static void test_view_set(void)
          "root.padding: must be a number from 0 to 1000000");
     FAIL("view.set", "{'window':'main','root':{'type':'row','padding':'1'}}",
          "root.padding: must be a number from 0 to 1000000");
-    FAIL("view.set", "{'window':'main','root':{'type':'row','on':['click']}}", "root.on[0]: row has no event 'click'");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','id':'r','on':['click']}}", "root.on[0]: row has no event 'click'");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','on':['click']}}", "root.on: needs the node to have an id");
     FAIL("view.set", "{'window':'main','root':{'type':'row','children':{}}}", "root.children: must be an array");
     FAIL("view.set", "{'window':'main','root':{'type':'row','children':[1]}}", "root.children[0]: must be an object");
     FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'row'},{'type':'colunm'}]}}",
@@ -349,9 +356,9 @@ static void test_view_set(void)
          "root.children[0].children[0].children: box cannot have children");
     FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'button','on':'click'}]}}",
          "root.children[0].on: must be an array");
-    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'button','on':['click',1]}]}}",
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'button','id':'b','on':['click',1]}]}}",
          "root.children[0].on[1]: must be a string");
-    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'button','on':['hover']}]}}",
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'button','id':'b','on':['hover']}]}}",
          "root.children[0].on[0]: button has no event 'hover'");
     FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'button','disabled':1}]}}",
          "root.children[0].disabled: must be true or false");
@@ -797,6 +804,51 @@ static void test_hostile_text(void)
     end();
 }
 
+/* Checks an event line, given without its newline and with ' for ". */
+static void check_event(int at, hud_str got, const char *line)
+{
+    snprintf(want, sizeof want, "%s", line);
+    unquote(want);
+    expect(at, "", got, want);
+}
+
+#define EVENT(got, line) check_event(__LINE__, got, line)
+
+static void test_events(void)
+{
+    begin_main();
+    OK("view.set",
+       "{'window':'main','root':{'type':'row','children':["
+       "{'type':'button','id':'ok','on':['click'],'children':[{'type':'box','id':'inner'}]},"
+       "{'type':'button','id':'quiet'},{'type':'button','id':'empty','on':[]},{'type':'button','on':[]}]}}",
+       "{'revision':11}");
+
+    EVENT(session_click(session, node("main", "ok")),
+          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':11,'node':'ok','type':'click'}}");
+    /* Nodes that did not ask for clicks, and ones that cannot be clicked. */
+    EVENT(session_click(session, node("main", "quiet")), "");
+    EVENT(session_click(session, node("main", "empty")), "");
+    EVENT(session_click(session, node("main", "inner")), "");
+    EVENT(session_click(session, window("main")), "");
+    EVENT(session_click(session, HUD_NO_HANDLE), "");
+
+    /* Close requests are always sent, with the current revision. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'ok','props':{'disabled':true}}]}", "{'revision':12}");
+    EVENT(session_close_requested(session, window("main")),
+          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':12,'type':'close_requested'}}");
+
+    /* The node or window is gone. */
+    hud_handle ok_node = node("main", "ok"), main_window = window("main");
+    OK("view.patch", "{'window':'main','ops':[{'op':'remove','node':'ok'}]}", "{'revision':13}");
+    EVENT(session_click(session, ok_node), "");
+    OK("window.close", "{'window':'main'}", "{}");
+    EVENT(session_close_requested(session, main_window), "");
+
+    /* The event does not disturb the next reply. */
+    OK("window.open", "{'window':'next','title':'','width':1,'height':1}", "{'revision':4}");
+    end();
+}
+
 int main(void)
 {
     test_example();
@@ -812,5 +864,6 @@ int main(void)
     test_notifications();
     test_windows_share_ids();
     test_hostile_text();
+    test_events();
     return 0;
 }

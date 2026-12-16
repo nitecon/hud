@@ -359,3 +359,43 @@ hud_str session_snapshot_reply(hud_session *s, const uint8_t *png, size_t len)
     protocol_end_object(s->writer);
     return protocol_finish(s->writer);
 }
+
+/* Events */
+
+/* Writes the event up to its type. */
+static void begin_event(hud_session *s, hud_handle window)
+{
+    protocol_begin_event(s->writer);
+    protocol_begin_object(s->writer);
+    protocol_key(s->writer, HUD_STR("window"));
+    protocol_value(s->writer, hud_string(store_id(s->store, window)));
+    protocol_key(s->writer, HUD_STR("revision"));
+    protocol_value(s->writer, hud_number((double)store_revision(s->store, window)));
+}
+
+static hud_str finish_event(hud_session *s, hud_str type)
+{
+    protocol_key(s->writer, HUD_STR("type"));
+    protocol_value(s->writer, hud_string(type));
+    protocol_end_object(s->writer);
+    return protocol_finish(s->writer);
+}
+
+hud_str session_click(hud_session *s, hud_handle node)
+{
+    const hud_value *on = store_get(s->store, node, HUD_KEY_ON_CLICK);
+    if (!on || !on->as.boolean)
+        return (hud_str){"", 0};
+    begin_event(s, store_root(s->store, node));
+    protocol_key(s->writer, HUD_STR("node"));
+    protocol_value(s->writer, hud_string(store_id(s->store, node)));
+    return finish_event(s, HUD_STR("click"));
+}
+
+hud_str session_close_requested(hud_session *s, hud_handle window)
+{
+    if (!store_exists(s->store, window))
+        return (hud_str){"", 0};
+    begin_event(s, window);
+    return finish_event(s, HUD_STR("close_requested"));
+}

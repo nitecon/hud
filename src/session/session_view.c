@@ -105,6 +105,9 @@ static bool set_events(hud_session *s, const hud_type *type, hud_handle node, co
     const protocol_json *item;
     bool ok = session_require(s, json, PROTOCOL_ARRAY);
 
+    /* An event names its node by ID, so the host must be able to tell which. */
+    if (ok && items.remaining && !store_id(s->store, node).len)
+        return session_fail(s, "needs the node to have an id");
     for (size_t i = 0; ok && protocol_next(&items, &key, &item); i++) {
         size_t mark = session_path_index(s, i);
         hud_value name = protocol_scalar(item);

@@ -1,53 +1,75 @@
-#include "app.h"
+#include "app_private.h"
 #include "image.h"
-#include "layout.h"
-#include "paint.h"
 #include "primitives.h"
-#include "protocol.h"
-#include "session.h"
 #include "software.h"
-#include "store.h"
 #include "widgets.h"
 
 #include <stdlib.h>
 
-/* Draws the window for the waiting snapshot request and returns the reply
-   line, or an empty string if the picture cannot be encoded. */
-static hud_str snapshot_reply(const hud_store *store, hud_session *session, session_snapshot snapshot)
+uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height)
 {
     /* Each node is offered to every module, and only its owner draws it. */
-    hud_layout *layout = layout_new();
-    hud_paint *paint = paint_new();
     size_t count;
-    const hud_placed *placed = layout_arrange(layout, store, snapshot.window, &count);
-    paint_begin(paint, snapshot.scale);
+    const hud_placed *placed = layout_arrange(a->layout, a->store, window, &count);
+    paint_begin(a->paint, scale);
     for (size_t i = 0; i < count; i++) {
-        layout_draw(store, paint, placed[i]);
-        widgets_draw(store, paint, placed[i]);
-        primitives_draw(store, paint, placed[i]);
+        layout_draw(a->store, a->paint, placed[i]);
+        widgets_draw(a->store, a->paint, placed[i]);
+        primitives_draw(a->store, a->paint, placed[i]);
     }
-    const hud_draw *list = paint_list(paint, &count);
+    const hud_draw *list = paint_list(a->paint, &count);
 
-    size_t pixel_count = (size_t)snapshot.width * (size_t)snapshot.height;
+    size_t pixel_count = (size_t)width * (size_t)height;
     uint32_t *pixels = hud_realloc(NULL, pixel_count, sizeof *pixels);
     for (size_t i = 0; i < pixel_count; i++)
         pixels[i] = 0xFFFFFFFF;
-    software_draw(pixels, snapshot.width, snapshot.height, list, count);
+    software_draw(pixels, width, height, list, count);
+    return pixels;
+}
+
+/* Draws the window for the waiting snapshot request and returns the reply
+   line, or an empty string if the picture cannot be encoded. */
+static hud_str snapshot_reply(app *a, session_snapshot snapshot)
+{
+    uint32_t *pixels = app_draw(a, snapshot.window, snapshot.scale, snapshot.width, snapshot.height);
     size_t size;
     uint8_t *png = image_png(pixels, snapshot.width, snapshot.height, &size);
-    hud_str reply = png ? session_snapshot_reply(session, png, size) : (hud_str){"", 0};
-
+    hud_str reply = png ? session_snapshot_reply(a->session, png, size) : (hud_str){"", 0};
     free(png);
     free(pixels);
-    paint_free(paint);
-    layout_free(layout);
     return reply;
 }
 
-/* Reads and answers lines until the input ends. Returns NULL, or a description
-   of what went wrong. */
-static const char *serve(FILE *in, FILE *out, const hud_store *store, hud_session *session,
-                         protocol_input *input)
+const char *app_send(app *a, hud_str line)
+{
+    if (line.len && (fwrite(line.data, 1, line.len, a->out) != line.len || fflush(a->out) != 0))
+        return "cannot write to the host";
+    return NULL;
+}
+
+const char *app_receive(app *a, hud_str bytes)
+{
+    if (!protocol_feed(a->input, bytes))
+        return "message from the host is too long";
+
+    hud_str line;
+    while (protocol_next_line(a->input, &line)) {
+        hud_str reply = session_receive(a->session, line);
+        session_snapshot snapshot;
+        if (session_snapshot_pending(a->session, &snapshot)) {
+            reply = snapshot_reply(a, snapshot);
+            if (!reply.len)
+                return "cannot encode a snapshot";
+        }
+        const char *error = app_send(a, reply);
+        if (error)
+            return error;
+    }
+    return NULL;
+}
+
+/* Reads and answers lines until the input ends, without a platform. */
+static const char *serve(app *a, FILE *in)
 {
     char chunk[4096];
     size_t len = 0;
@@ -63,37 +85,33 @@ static const char *serve(FILE *in, FILE *out, const hud_store *store, hud_sessio
            for the whole chunk, and a host waiting for a reply would hang. */
         if (len < sizeof chunk && c != '\n')
             continue;
-        if (!protocol_feed(input, (hud_str){chunk, len}))
-            return "message from the host is too long";
+        const char *error = app_receive(a, (hud_str){chunk, len});
+        if (error)
+            return error;
         len = 0;
-
-        hud_str line;
-        while (protocol_next_line(input, &line)) {
-            hud_str reply = session_receive(session, line);
-            session_snapshot snapshot;
-            if (session_snapshot_pending(session, &snapshot)) {
-                reply = snapshot_reply(store, session, snapshot);
-                if (!reply.len)
-                    return "cannot encode a snapshot";
-            }
-            if (reply.len && (fwrite(reply.data, 1, reply.len, out) != reply.len || fflush(out) != 0))
-                return "cannot write to the host";
-        }
     }
 }
 
-int app_run(FILE *in, FILE *out)
+int app_run(FILE *in, FILE *out, const hal_platform *platform)
 {
-    hud_store *store = store_new();
-    hud_session *session = session_new(store);
-    protocol_input *input = protocol_input_new();
+    app a = {
+        .out = out,
+        .platform = platform,
+        .store = store_new(),
+        .input = protocol_input_new(),
+        .layout = layout_new(),
+        .paint = paint_new(),
+    };
+    a.session = session_new(a.store);
 
-    const char *error = serve(in, out, store, session, input);
+    const char *error = platform ? app_run_platform(&a, in) : serve(&a, in);
     if (error)
         fprintf(stderr, "hud: %s\n", error);
 
-    protocol_input_free(input);
-    session_free(session);
-    store_free(store);
+    paint_free(a.paint);
+    layout_free(a.layout);
+    protocol_input_free(a.input);
+    session_free(a.session);
+    store_free(a.store);
     return error != NULL;
 }

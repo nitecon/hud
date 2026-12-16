@@ -60,7 +60,8 @@ typedef enum {
     HUD_KEY_BACKGROUND, HUD_KEY_RADIUS,
     HUD_KEY_DISABLED,
     HUD_KEY_ON_CLICK,
-    HUD_KEY_TITLE
+    HUD_KEY_TITLE,
+    HUD_KEY_WIDGET_STATE /* internal: kept by input, never set or read by the host */
 } hud_key;
 
 /* Keeps sizes well within what a float can add up. */

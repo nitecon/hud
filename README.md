@@ -39,14 +39,16 @@ The replies:
 
 Or run `hud` with no arguments and paste lines in by hand. It stops when its input ends.
 
-Windows are not shown on screen yet, but `window.snapshot` returns a picture of one. The reply holds a PNG in base64, drawn at a scale from 0.5 to 4 (1 if not given), and its size in pixels:
+On Windows, `window.open` opens a real window that follows the monitor's scale. Clicking a button that lists `"on":["click"]` sends `{"jsonrpc":"2.0","method":"event","params":{"window":"main","revision":14,"node":"save","type":"click"}}`, and closing a window sends a `close_requested` event: hud leaves it open, and the host decides. Linux and macOS do not show windows yet. Run `hud --headless` to open no windows on any platform, as the tests do.
+
+`window.snapshot` returns a picture of a window, with or without a display. The reply holds a PNG in base64, drawn at a scale from 0.5 to 4 (1 if not given), and its size in pixels:
 
 ```
 printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"hud.initialize","params":{"protocol":1,"app":{"id":"a","name":"A"}}}' \
   '{"jsonrpc":"2.0","id":2,"method":"window.open","params":{"window":"main","title":"M","width":320,"height":200}}' \
   '{"jsonrpc":"2.0","id":3,"method":"view.set","params":{"window":"main","root":{"type":"panel","background":"#CBD5E1","radius":8,"children":[{"type":"button","background":"#2563EB","radius":6}]}}}' \
-  '{"jsonrpc":"2.0","id":4,"method":"window.snapshot","params":{"window":"main","scale":2}}' | build/release/hud
+  '{"jsonrpc":"2.0","id":4,"method":"window.snapshot","params":{"window":"main","scale":2}}' | build/release/hud --headless
 ```
 
 The last reply is `{"jsonrpc":"2.0","id":4,"result":{"revision":10,"width":640,"height":400,"png":"iVBORw0KGgo..."}}`.

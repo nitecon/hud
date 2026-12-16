@@ -33,7 +33,7 @@ def draw(hud, name, scale):
     request = {"jsonrpc": "2.0", "id": "snapshot", "method": "window.snapshot",
                "params": {"window": "main", "scale": float(scale)}}
     lines += json.dumps(request).encode() + b"\n"
-    result = subprocess.run([hud], input=lines, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    result = subprocess.run([hud, "--headless"], input=lines, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             timeout=TIMEOUT)
     if result.returncode != 0:
         fail("%s@%s: exit code %d: %s" % (name, scale, result.returncode,

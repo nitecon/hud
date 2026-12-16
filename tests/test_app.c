@@ -2,6 +2,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 
 #include "app.h"
+#include "hal.h"
 #include "image.h"
 #include "protocol.h"
 #include "test.h"
@@ -31,18 +32,25 @@ static FILE *file_with(const char *text, size_t len)
     return file;
 }
 
-/* Runs app_run over the input and leaves what it wrote in output. */
-static int run_bytes(const char *input, size_t len)
+/* Runs app_run and leaves what it wrote in output. */
+static int run_app(FILE *in, const struct hal_platform *platform)
 {
-    FILE *in = file_with(input, len);
     FILE *out = tmpfile();
     CHECK(out);
-    int code = app_run(in, out);
+    int code = app_run(in, out, platform);
     rewind(out);
     size_t got = fread(output, 1, MAX_TEXT - 1, out);
     output[got] = 0;
-    fclose(in);
     fclose(out);
+    return code;
+}
+
+/* Runs app_run, headless, over the input. */
+static int run_bytes(const char *input, size_t len)
+{
+    FILE *in = file_with(input, len);
+    int code = run_app(in, NULL);
+    fclose(in);
     return code;
 }
 
@@ -145,7 +153,7 @@ static void test_too_long(void)
     for (size_t i = 0; i <= PROTOCOL_MAX_BUFFER / sizeof block; i++)
         CHECK(fwrite(block, 1, sizeof block, in) == sizeof block);
     rewind(in);
-    CHECK(app_run(in, out) == 1);
+    CHECK(app_run(in, out, NULL) == 1);
     fclose(in);
     fclose(out);
 }
@@ -265,6 +273,263 @@ static void test_snapshot_errors(void)
               "{'jsonrpc':'2.0','id':4,'error':{'code':-32602,'message':'window: would be over 8192 pixels on a side at this scale'}}\n");
 }
 
+
+/* A fake platform. run delivers a script of events, in which input is written
+   with ' for ", and records what app asks of it. */
+
+typedef struct {
+    hal_event_type type;
+    const char *input; /* HAL_INPUT */
+    int window;        /* index in fake_windows, for window events */
+    int width, height; /* HAL_RESIZED, with scale */
+    float scale;
+    float x, y;        /* pointer events */
+    bool failed;       /* HAL_INPUT_ENDED */
+} step;
+
+struct hal_window {
+    hud_handle node;
+    char title[16];
+    double width, height;
+    bool open;
+    int closed_at; /* the step it was closed in */
+    int repaints, presents;
+    int image_width, image_height;
+    uint32_t *image; /* a copy of the last one presented */
+};
+
+static const step *script;
+static size_t script_len;
+static bool stopped;
+static int current_step;
+static hal_window fake_windows[4];
+static int fake_window_count;
+
+static bool fake_run(FILE *in, hal_handler handler, void *context)
+{
+    (void)in;
+    for (size_t i = 0; i < script_len && !stopped; i++) {
+        const step *s = &script[i];
+        static char text[MAX_TEXT];
+        current_step = (int)i;
+        hal_event e = {.type = s->type, .failed = s->failed, .width = s->width, .height = s->height,
+                       .scale = s->scale, .x = s->x, .y = s->y};
+        if (s->type == HAL_INPUT) {
+            snprintf(text, sizeof text, "%s", s->input);
+            unquote(text);
+            e.bytes = (hud_str){text, strlen(text)};
+        } else if (s->type != HAL_INPUT_ENDED) {
+            CHECK(s->window < fake_window_count);
+            e.window = fake_windows[s->window].node;
+        }
+        handler(context, &e);
+    }
+    return true;
+}
+
+static void fake_stop(void)
+{
+    CHECK(!stopped);
+    stopped = true;
+}
+
+static hal_window *fake_open(hud_handle node, hud_str title, double width, double height)
+{
+    if (hud_str_equal(title, HUD_STR("fail")))
+        return NULL;
+    CHECK(fake_window_count < 4 && title.len < 16);
+    hal_window *w = &fake_windows[fake_window_count++];
+    *w = (hal_window){.node = node, .width = width, .height = height, .open = true};
+    memcpy(w->title, title.data, title.len);
+    return w;
+}
+
+static void fake_close(hal_window *w)
+{
+    CHECK(w->open);
+    w->open = false;
+    w->closed_at = current_step;
+}
+
+static void fake_repaint(hal_window *w)
+{
+    CHECK(w->open);
+    w->repaints++;
+}
+
+static void fake_present(hal_window *w, const uint32_t *pixels, int width, int height)
+{
+    CHECK(w->open);
+    w->presents++;
+    w->image_width = width;
+    w->image_height = height;
+    size_t size = (size_t)width * (size_t)height * sizeof *pixels;
+    w->image = realloc(w->image, size);
+    CHECK(w->image);
+    memcpy(w->image, pixels, size);
+}
+
+static const hal_platform fake = {fake_run, fake_stop, fake_open, fake_close, fake_repaint, fake_present};
+
+/* Runs the script with the fake platform and leaves what app wrote in output. */
+static int run_fake(const step *steps, size_t count)
+{
+    for (int i = 0; i < fake_window_count; i++)
+        free(fake_windows[i].image);
+    script = steps;
+    script_len = count;
+    stopped = false;
+    fake_window_count = 0;
+    return run_app(NULL, &fake);
+}
+
+/* Runs the script and checks the output, written with '. */
+static int run_script(int at, const step *steps, size_t count, const char *want)
+{
+    int code = run_fake(steps, count);
+    char expected[MAX_TEXT];
+    snprintf(expected, sizeof expected, "%s", want);
+    unquote(expected);
+    if (strcmp(output, expected) != 0) {
+        fprintf(stderr, "test_app.c:%d:\n  want: %s\n  got:  %s\n", at, expected, output);
+        exit(1);
+    }
+    return code;
+}
+
+#define RUN_SCRIPT(steps, want) run_script(__LINE__, steps, sizeof steps / sizeof *steps, want)
+#define INPUT(text) {.type = HAL_INPUT, .input = text}
+#define ENDED {.type = HAL_INPUT_ENDED}
+#define AT(kind, w, px, py) {.type = kind, .window = w, .x = px, .y = py}
+#define ON(kind, w) {.type = kind, .window = w}
+
+/* A 100 x 50 button "ok" at the top left of a window "main" of 480 x 320. */
+#define BUTTON_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'row','padding':0," \
+                    "'children':[{'type':'button','id':'ok','on':['click'],'width':100,'height':50,'background':'#FF0000'}]}}}\n"
+#define BUTTON_VIEW_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':11}}\n"
+#define STATE(id) "{'jsonrpc':'2.0','id':" #id ",'method':'state.get','params':{'window':'main'}}\n"
+
+static void test_platform_window(void)
+{
+    static const step steps[] = {
+        INPUT(INIT OPEN BUTTON_VIEW),
+        /* At 125%, and then made larger by the user. */
+        {.type = HAL_RESIZED, .window = 0, .width = 600, .height = 400, .scale = 1.25f},
+        INPUT(STATE(4)),
+        {.type = HAL_RESIZED, .window = 0, .width = 1000, .height = 500, .scale = 1.25f},
+        INPUT(STATE(5)),
+        ON(HAL_PAINT, 0),
+        INPUT(SNAPSHOT(6, "{'window':'main','scale':1.25}")),
+        ENDED,
+        INPUT(STATE(7)), /* after the end, ignored */
+    };
+    const char *want = INIT_REPLY OPEN_REPLY BUTTON_VIEW_REPLY
+        "{'jsonrpc':'2.0','id':4,'result':{'revision':11,'window':{'width':480,'height':320}}}\n"
+        "{'jsonrpc':'2.0','id':5,'result':{'revision':13,'window':{'width':800,'height':400}}}\n";
+    CHECK(run_fake(steps, sizeof steps / sizeof *steps) == 0);
+    char expected[MAX_TEXT];
+    snprintf(expected, sizeof expected, "%s", want);
+    unquote(expected);
+    CHECK(strncmp(output, expected, strlen(expected)) == 0);
+
+    /* The window was opened as asked, drawn at its size in pixels, and closed
+       when the input ended. */
+    hal_window *w = &fake_windows[0];
+    CHECK(fake_window_count == 1 && strcmp(w->title, "M") == 0 && w->width == 480 && w->height == 320);
+    CHECK(stopped && !w->open);
+    CHECK(w->presents == 1 && w->image_width == 1000 && w->image_height == 500);
+    CHECK(w->image[0] == 0xFFFF0000 && w->image[1000 * 500 - 1] == 0xFFFFFFFF);
+
+    /* The snapshot at the same scale is the same picture. */
+    const char *next = check_snapshot(output + strlen(expected),
+                                      "{'jsonrpc':'2.0','id':6,'result':{'revision':13,'width':1000,'height':500,'png':'",
+                                      w->image, 1000, 500);
+    CHECK(*next == 0);
+}
+
+static void test_platform_click(void)
+{
+    static const step steps[] = {
+        INPUT(INIT OPEN BUTTON_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        /* A click. */
+        AT(HAL_POINTER_MOVE, 0, 10, 10),
+        AT(HAL_POINTER_DOWN, 0, 10, 10),
+        AT(HAL_POINTER_UP, 0, 20, 20),
+        /* Released elsewhere. */
+        AT(HAL_POINTER_DOWN, 0, 10, 10),
+        AT(HAL_POINTER_UP, 0, 200, 20),
+        /* Interrupted. */
+        AT(HAL_POINTER_DOWN, 0, 10, 10),
+        ON(HAL_CAPTURE_LOST, 0),
+        AT(HAL_POINTER_UP, 0, 10, 10),
+        ON(HAL_POINTER_LEAVE, 0),
+        /* The host removes the button between press and release. */
+        AT(HAL_POINTER_DOWN, 0, 10, 10),
+        INPUT("{'jsonrpc':'2.0','id':4,'method':'view.patch','params':{'window':'main','ops':[{'op':'remove','node':'ok'}]}}\n"),
+        AT(HAL_POINTER_UP, 0, 10, 10),
+        ON(HAL_CLOSE_REQUESTED, 0),
+        ENDED,
+    };
+    int code = RUN_SCRIPT(steps, INIT_REPLY OPEN_REPLY BUTTON_VIEW_REPLY
+                          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':14,'node':'ok','type':'click'}}\n"
+                          "{'jsonrpc':'2.0','id':4,'result':{'revision':24}}\n"
+                          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':24,'type':'close_requested'}}\n");
+    CHECK(code == 0 && stopped);
+    /* hud did not close the window when asked, only when the input ended. */
+    CHECK(!fake_windows[0].open && fake_windows[0].closed_at == (int)(sizeof steps / sizeof *steps) - 1);
+}
+
+static void test_platform_windows(void)
+{
+    static const step steps[] = {
+        INPUT(INIT WINDOW("a", 10, 10)),
+        INPUT(WINDOW("b", 20, 10)),
+        ON(HAL_CLOSE_REQUESTED, 1),
+        /* Many changes in one chunk ask for one paint. */
+        INPUT("{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'b','root':{'type':'row'}}}\n"
+              "{'jsonrpc':'2.0','id':4,'method':'view.set','params':{'window':'b','root':{'type':'column'}}}\n"),
+        INPUT("{'jsonrpc':'2.0','id':5,'method':'window.close','params':{'window':'a'}}\n"),
+        /* Events for a closed window are ignored. */
+        ON(HAL_CLOSE_REQUESTED, 0),
+        INPUT(WINDOW("a", 30, 10)),
+        ENDED,
+    };
+    int code = RUN_SCRIPT(steps, INIT_REPLY "{'jsonrpc':'2.0','id':2,'result':{'revision':4}}\n"
+                                            "{'jsonrpc':'2.0','id':2,'result':{'revision':4}}\n"
+                                            "{'jsonrpc':'2.0','method':'event','params':{'window':'b','revision':4,'type':'close_requested'}}\n"
+                                            "{'jsonrpc':'2.0','id':3,'result':{'revision':5}}\n"
+                                            "{'jsonrpc':'2.0','id':4,'result':{'revision':7}}\n"
+                                            "{'jsonrpc':'2.0','id':5,'result':{}}\n"
+                                            "{'jsonrpc':'2.0','id':2,'result':{'revision':4}}\n");
+    CHECK(code == 0 && stopped && fake_window_count == 3);
+    CHECK(fake_windows[0].width == 10 && fake_windows[1].width == 20 && fake_windows[2].width == 30);
+    CHECK(fake_windows[1].repaints == 1 && fake_windows[0].repaints == 0);
+    /* All closed: a by the host, the others when the input ended. */
+    CHECK(!fake_windows[0].open && !fake_windows[1].open && !fake_windows[2].open);
+}
+
+static void test_platform_failures(void)
+{
+    /* Reading failed. */
+    static const step failed[] = {INPUT(INIT WINDOW("a", 10, 10)), {.type = HAL_INPUT_ENDED, .failed = true}};
+    CHECK(RUN_SCRIPT(failed, INIT_REPLY "{'jsonrpc':'2.0','id':2,'result':{'revision':4}}\n") == 1);
+    CHECK(stopped && !fake_windows[0].open);
+
+    /* A window cannot be opened: hud stops. */
+    static const step cannot_open[] = {
+        INPUT(INIT "{'jsonrpc':'2.0','id':2,'method':'window.open','params':{'window':'a','title':'fail','width':1,'height':1}}\n"),
+        INPUT(STATE(3)),
+    };
+    CHECK(RUN_SCRIPT(cannot_open, INIT_REPLY "{'jsonrpc':'2.0','id':2,'result':{'revision':4}}\n") == 1);
+    CHECK(stopped && fake_window_count == 0);
+
+    /* The script ends without the input ending: the platform stopped by itself. */
+    static const step no_end[] = {INPUT(INIT WINDOW("a", 10, 10))};
+    CHECK(RUN_SCRIPT(no_end, INIT_REPLY "{'jsonrpc':'2.0','id':2,'result':{'revision':4}}\n") == 0);
+    CHECK(!stopped && !fake_windows[0].open);
+}
+
 int main(void)
 {
     test_conversation();
@@ -276,5 +541,11 @@ int main(void)
     test_too_long();
     test_snapshot();
     test_snapshot_errors();
+    test_platform_window();
+    test_platform_click();
+    test_platform_windows();
+    test_platform_failures();
+    for (int i = 0; i < fake_window_count; i++)
+        free(fake_windows[i].image);
     return 0;
 }

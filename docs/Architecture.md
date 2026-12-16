@@ -285,7 +285,7 @@ Any of these may be sent as a notification, without an `id`, if the host does no
 
 hud sends replies and one kind of notification, `event`. It never sends a request that the host must answer, which keeps host code simple.
 
-Node events are opt-in. A node lists the events it wants, so hover and mouse movement create no traffic unless requested.
+Node events are opt-in. A node lists the events it wants, so hover and mouse movement create no traffic unless requested. An event names its node by ID, so a node that asks for events must have one.
 
 Events and replies about a window include its current revision.
 

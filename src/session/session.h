@@ -36,4 +36,13 @@ bool session_snapshot_pending(const hud_session *session, session_snapshot *snap
    string if no request is waiting. */
 hud_str session_snapshot_reply(hud_session *session, const uint8_t *png, size_t len);
 
+/* Events for the host. Each returns the complete line, valid until the next
+   call, or an empty string if there is none. */
+
+/* A click on the node, if it asked for click events. */
+hud_str session_click(hud_session *session, hud_handle node);
+
+/* The user asked to close the window. hud leaves it open: the host decides. */
+hud_str session_close_requested(hud_session *session, hud_handle window);
+
 #endif
