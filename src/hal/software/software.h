@@ -10,10 +10,14 @@
    the nearest whole pixel; the parts outside the image are left out. The same
    input gives the same pixels on every platform.
 
+   Items are cut to their clips in the clip list, which must hold every clip
+   they name, and every clip a clip names as its parent must come before it.
+   The items of a clip and of the clips in it must follow one another.
+
    Glyphs read their coverage from the atlas, one byte per pixel in rows of
    atlas_width bytes, which must hold every glyph's rectangle. The coverage
    scales the alpha directly, without a gamma step. */
 void software_draw(uint32_t *pixels, int width, int height, const hud_draw *list, size_t count,
-                   const uint8_t *atlas, int atlas_width);
+                   const hud_clip *clips, const uint8_t *atlas, int atlas_width);
 
 #endif

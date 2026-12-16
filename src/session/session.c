@@ -69,15 +69,16 @@ static bool initialize(hud_session *s, const protocol_json *params)
 
 static bool window_open(hud_session *s, const protocol_json *params)
 {
-    static const char *const members[] = {"window", "title", "width", "height", NULL};
+    static const char *const members[] = {"window", "title", "width", "height", "padding", NULL};
     static const char *const size = "must be a number above 0, up to 1000000";
-    hud_value name, title, width, height;
+    hud_value name, title, width, height, padding = hud_none();
 
     if (!session_only_members(s, params, members) ||
         !session_scalar_member(s, params, "window", true, session_is_name, SESSION_NAME, &name) ||
         !session_scalar_member(s, params, "title", true, session_is_string, "must be a string", &title) ||
         !session_scalar_member(s, params, "width", true, is_positive_size, size, &width) ||
-        !session_scalar_member(s, params, "height", true, is_positive_size, size, &height))
+        !session_scalar_member(s, params, "height", true, is_positive_size, size, &height) ||
+        !session_scalar_member(s, params, "padding", false, session_is_size, SESSION_SIZE, &padding))
         return false;
 
     if (store_exists(s->store, store_find(s->store, HUD_NO_HANDLE, name.as.string))) {
@@ -91,6 +92,8 @@ static bool window_open(hud_session *s, const protocol_json *params)
     store_set(s->store, window, HUD_KEY_TITLE, title);
     store_set(s->store, window, HUD_KEY_WIDTH, width);
     store_set(s->store, window, HUD_KEY_HEIGHT, height);
+    if (padding.type != HUD_VALUE_NONE)
+        store_set(s->store, window, HUD_KEY_PADDING, padding);
     write_revision(s, window);
     return true;
 }

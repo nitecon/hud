@@ -56,7 +56,8 @@ bool hud_value_equal(hud_value a, hud_value b);
 /* Keys of the values kept on nodes. Shared, because several modules read them. */
 typedef enum {
     HUD_KEY_WIDTH = 1, HUD_KEY_HEIGHT, HUD_KEY_GROW,
-    HUD_KEY_PADDING, HUD_KEY_GAP,
+    HUD_KEY_PADDING, HUD_KEY_GAP, HUD_KEY_MARGIN,
+    HUD_KEY_AREA,
     HUD_KEY_BACKGROUND, HUD_KEY_RADIUS,
     HUD_KEY_DISABLED,
     HUD_KEY_ON_CLICK,
@@ -73,8 +74,12 @@ typedef enum {
     HUD_PROPERTY_BOOL,
     HUD_PROPERTY_SIZE,   /* a number from 0 to HUD_MAX_SIZE */
     HUD_PROPERTY_COLOR,  /* "#RRGGBB" or "#RRGGBBAA" */
-    HUD_PROPERTY_STRING  /* any string, including an empty one */
+    HUD_PROPERTY_STRING, /* any string, including an empty one */
+    HUD_PROPERTY_AREA    /* a hud_area, given by name */
 } hud_property_kind;
+
+/* Where a child of a dock goes (architecture 7.5). */
+typedef enum { HUD_AREA_CENTER, HUD_AREA_TOP, HUD_AREA_BOTTOM, HUD_AREA_LEFT, HUD_AREA_RIGHT } hud_area;
 
 typedef struct {
     hud_str name;
@@ -97,6 +102,7 @@ typedef struct {
     size_t property_count;
     const hud_event *events;
     size_t event_count;
+    float padding, gap;   /* the defaults, for a type with those properties */
 } hud_type;
 
 /* The store type of a window, the root of each tree. */
@@ -105,18 +111,23 @@ enum { HUD_WINDOW_TYPE = 1 };
 /* Type IDs start here for each module, so the owner of a node is known from its type. */
 enum { HUD_LAYOUT_TYPES = 0x100, HUD_WIDGET_TYPES = 0x200, HUD_PRIMITIVE_TYPES = 0x300 };
 
-/* The default padding and gap of every type that has them (architecture 7.2). */
+/* The spacing types use by default where they add any (architecture 7.2). */
 enum { HUD_DEFAULT_SPACING = 10 };
 
 typedef struct {
     float x, y, width, height;
 } hud_rect;
 
-/* Where a node is within its window, in logical units. */
+/* Where a node is within its window, in logical units. clip is the index, in
+   the same list, of the nearest ancestor that cuts it at its outline, or
+   HUD_NO_CLIP. */
 typedef struct {
     hud_handle node;
     hud_rect rect;
+    size_t clip;
 } hud_placed;
+
+#define HUD_NO_CLIP SIZE_MAX
 
 /* What a draw list item is. */
 enum { HUD_DRAW_BOX, HUD_DRAW_GLYPH };
@@ -129,6 +140,8 @@ enum { HUD_DRAW_BOX, HUD_DRAW_GLYPH };
    atlas, from the rectangle of the same size at (atlas_x, atlas_y). Each
    pixel gets the color with its alpha scaled by the coverage there.
 
+   An item with a clip is cut to that clip and to every clip it is in.
+
    Every field is 32 bits, so a GPU renderer can use the list as it is. */
 typedef struct {
     hud_rect rect;
@@ -136,10 +149,22 @@ typedef struct {
     uint32_t color;
     uint32_t kind;     /* HUD_DRAW_BOX or HUD_DRAW_GLYPH */
     int32_t atlas_x, atlas_y; /* a glyph's coverage */
+    uint32_t clip;     /* 0, or 1 + the index of its clip in the clip list */
 } hud_draw;
 
+/* A rounded rectangle that draw list items are cut to, in device pixels, with
+   edges on whole pixels and a radius at most half the shorter side. Together,
+   the items of one clip and of the clips in it are cut as one picture, so
+   colors that meet at its edge show none of what is beneath. */
+typedef struct {
+    hud_rect rect;
+    float radius;
+    uint32_t parent;   /* 0, or 1 + the index of the clip it is in */
+} hud_clip;
+
 /* Finds a property of this type, including those every type has (width,
-   height, grow). NULL if there is none. */
+   height, grow, margin, and area, which only a child of a dock may have).
+   NULL if there is none. */
 const hud_property *hud_find_property(const hud_type *type, hud_str name);
 
 /* Finds an event of this type. NULL if there is none. */

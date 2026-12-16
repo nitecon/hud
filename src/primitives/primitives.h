@@ -16,7 +16,9 @@ const hud_type *primitives_type(hud_str name);
 const hud_type *primitives_type_by_id(uint16_t id);
 
 /* The size of the node's own content, in logical units, such as the width and
-   line height of a text node's text. 0 by 0 for nodes without any. */
+   line height of the text of a text or heading node, and 1 by 1 for a
+   divider, which a row or column stretches across. 0 by 0 for nodes without
+   any. */
 void primitives_measure(const struct hud_store *store, struct text_engine *engine, hud_handle node,
                         float *width, float *height);
 
@@ -29,5 +31,13 @@ bool primitives_draw(const struct hud_store *store, struct hud_paint *paint, str
 /* Draws the background every box-like type shares: the node's background and
    radius. Nothing is drawn without a background. An unset radius is 0. */
 void primitives_draw_box(const struct hud_store *store, struct hud_paint *paint, hud_placed placed);
+
+/* As primitives_draw_box, for a node that cuts what is in it at its outline:
+   cuts what is drawn next for the node and its descendants to its rectangle
+   and radius, and draws its background within that. */
+void primitives_draw_cutting_box(const struct hud_store *store, struct hud_paint *paint, hud_placed placed);
+
+/* Draws a divider line filling the rectangle, in the divider's default color. */
+void primitives_draw_line(struct hud_paint *paint, hud_rect rect);
 
 #endif

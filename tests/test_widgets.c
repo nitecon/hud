@@ -14,17 +14,20 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("button")));
     CHECK(type->id == 0x200);
     CHECK(type->has_children == true);
-    CHECK(type->property_count == 4);
+    CHECK(type->property_count == 5);
     CHECK(type->event_count == 1);
     CHECK(hud_str_equal(type->properties[0].name, HUD_STR("padding")) && type->properties[0].key == HUD_KEY_PADDING &&
           type->properties[0].kind == HUD_PROPERTY_SIZE);
-    CHECK(hud_str_equal(type->properties[1].name, HUD_STR("background")) && type->properties[1].key == HUD_KEY_BACKGROUND &&
-          type->properties[1].kind == HUD_PROPERTY_COLOR);
-    CHECK(hud_str_equal(type->properties[2].name, HUD_STR("radius")) && type->properties[2].key == HUD_KEY_RADIUS &&
-          type->properties[2].kind == HUD_PROPERTY_SIZE);
-    CHECK(hud_str_equal(type->properties[3].name, HUD_STR("disabled")) && type->properties[3].key == HUD_KEY_DISABLED &&
-          type->properties[3].kind == HUD_PROPERTY_BOOL);
+    CHECK(hud_str_equal(type->properties[1].name, HUD_STR("gap")) && type->properties[1].key == HUD_KEY_GAP &&
+          type->properties[1].kind == HUD_PROPERTY_SIZE);
+    CHECK(hud_str_equal(type->properties[2].name, HUD_STR("background")) && type->properties[2].key == HUD_KEY_BACKGROUND &&
+          type->properties[2].kind == HUD_PROPERTY_COLOR);
+    CHECK(hud_str_equal(type->properties[3].name, HUD_STR("radius")) && type->properties[3].key == HUD_KEY_RADIUS &&
+          type->properties[3].kind == HUD_PROPERTY_SIZE);
+    CHECK(hud_str_equal(type->properties[4].name, HUD_STR("disabled")) && type->properties[4].key == HUD_KEY_DISABLED &&
+          type->properties[4].kind == HUD_PROPERTY_BOOL);
     CHECK(hud_str_equal(type->events[0].name, HUD_STR("click")) && type->events[0].key == HUD_KEY_ON_CLICK);
+    CHECK(type->padding == 10 && type->gap == 10);
 
     /* IDs are in this module's range and unique. */
     static const char *const names[] = {"button"};
@@ -62,7 +65,7 @@ static hud_paint *p;
 static const hud_draw *draw(hud_handle node, size_t *count)
 {
     paint_begin(p, 2);
-    widgets_draw(s, p, (hud_placed){node, {1, 2, 30, 40}});
+    widgets_draw(s, p, (hud_placed){node, {1, 2, 30, 40}, HUD_NO_CLIP});
     return paint_list(p, count);
 }
 

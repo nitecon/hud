@@ -51,6 +51,27 @@ static bool parse_color(hud_str text, uint32_t *color)
     return true;
 }
 
+static bool is_dock(const hud_store *store, hud_handle node)
+{
+    return store_type(store, node) == layout_type(HUD_STR("dock"))->id;
+}
+
+/* The names of the hud_area values, in order. */
+static const hud_str area_names[] = {
+    HUD_STR("center"), HUD_STR("top"), HUD_STR("bottom"), HUD_STR("left"), HUD_STR("right"),
+};
+
+static bool parse_area(hud_value value, hud_value *area)
+{
+    for (size_t i = 0; value.type == HUD_VALUE_STRING && i < sizeof area_names / sizeof *area_names; i++) {
+        if (hud_str_equal(value.as.string, area_names[i])) {
+            *area = hud_number((double)i);
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool cannot_have_children(hud_session *s, const hud_type *type)
 {
     session_fail(s, "");
@@ -74,6 +95,8 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
         session_add(s, type->name);
         return false;
     }
+    if (property->key == HUD_KEY_AREA && !is_dock(s->store, store_parent(s->store, node)))
+        return session_fail(s, "needs the parent to be a dock");
 
     /* null restores the default. */
     bool is_null = protocol_kind_of(json) == PROTOCOL_SCALAR && value.type == HUD_VALUE_NONE;
@@ -85,7 +108,7 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
             break;
         case HUD_PROPERTY_SIZE:
             if (!session_is_size(value))
-                return session_fail(s, "must be a number from 0 to 1000000");
+                return session_fail(s, SESSION_SIZE);
             break;
         case HUD_PROPERTY_COLOR:
             if (value.type != HUD_VALUE_STRING || !parse_color(value.as.string, &color))
@@ -95,6 +118,10 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
         case HUD_PROPERTY_STRING:
             if (value.type != HUD_VALUE_STRING)
                 return session_fail(s, "must be a string");
+            break;
+        case HUD_PROPERTY_AREA:
+            if (!parse_area(value, &value))
+                return session_fail(s, "must be \"top\", \"bottom\", \"left\", \"right\" or \"center\"");
             break;
         }
     }
@@ -280,6 +307,10 @@ bool session_apply_op(hud_session *s, const protocol_json *op, hud_handle window
             !session_node_member(s, op, "node", window, true, &node) ||
             !place_members(s, op, window, node, &parent, &before))
             return false;
+        if (store_get(s->store, node, HUD_KEY_AREA) && !is_dock(s->store, parent)) {
+            session_path_key(s, HUD_STR("parent"));
+            return session_fail(s, "must be a dock, as the node has an area");
+        }
         store_move(s->store, node, parent, before);
         return true;
     } else {

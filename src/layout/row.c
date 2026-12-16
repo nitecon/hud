@@ -11,4 +11,5 @@ const hud_type layout_row_type = {
     .has_children = true,
     .properties = properties,
     .property_count = sizeof properties / sizeof *properties,
+    .gap = HUD_DEFAULT_SPACING,
 };

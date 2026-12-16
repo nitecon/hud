@@ -457,8 +457,8 @@ A **surface** is a node with an outline of its own: `panel`, `dock`, `popup`, `b
 
 **Sections** are surfaces that meet. `dock` arranges them, at any level of a window and not only for the main areas:
 
-- Each child has an `area`: `top`, `bottom`, `left`, `right` or `center`, the default. Children take space from the edges in the order given, and those in the centre share what is left. Every area is optional and may be used more than once.
-- **Where two sections meet:** at the same elevation, the dock draws a thin divider between them. At different elevations the shadow already shows the edge, so there is none.
+- Each child has an `area`: `top`, `bottom`, `left`, `right` or `center`, the default. Children take space from the edges in the order given, and those in the centre share what is left evenly, side by side. Every area is optional and may be used more than once.
+- **Where sections meet:** a section along an edge has a thin divider down its whole inner side, whatever lies beyond it, and so do neighbours in the centre. The divider adds to the section's size, so it hides nothing. A raised or sunken section has none, because its shadow already shows the edge.
 - A section fills its area right up to its neighbours. With a `margin` it stands free of them, keeping its own rounded corners.
 
 | To get | Use a dock with |

@@ -6,7 +6,7 @@
 #define NONE HUD_NO_HANDLE
 #define SAME(a, b) CHECK(hud_handle_equal(a, b))
 
-enum { ROW = HUD_LAYOUT_TYPES, BUTTON = HUD_WIDGET_TYPES, BOX = HUD_PRIMITIVE_TYPES };
+enum { ROW = HUD_LAYOUT_TYPES, PANEL = HUD_LAYOUT_TYPES + 2, BUTTON = HUD_WIDGET_TYPES, BOX = HUD_PRIMITIVE_TYPES };
 
 static hud_store *s;
 static hud_placed placed[8];
@@ -15,7 +15,7 @@ static size_t count;
 static hud_handle add(hud_handle parent, uint16_t type, float x, float y, float w, float h)
 {
     hud_handle node = store_create(s, parent, NONE, type, HUD_STR(""));
-    placed[count++] = (hud_placed){node, {x, y, w, h}};
+    placed[count++] = (hud_placed){node, {x, y, w, h}, HUD_NO_CLIP};
     return node;
 }
 
@@ -197,6 +197,57 @@ static void test_deleted_while_pressed(void)
     store_free(s);
 }
 
+/* A panel at (0, 0), 40 x 40 with radius 10, cuts what is in it: a button
+   filling it and more, and a button in a nested panel at (20, 0), 40 x 20,
+   whose right half is outside the outer panel. */
+static void test_cut_off(void)
+{
+    s = store_new();
+    count = 0;
+    window = store_create(s, NONE, NONE, HUD_WINDOW_TYPE, HUD_STR("main"));
+    hud_handle panel = add(window, PANEL, 0, 0, 40, 40);
+    store_set(s, panel, HUD_KEY_RADIUS, hud_number(10));
+    hud_handle big = add(panel, BUTTON, -10, -10, 60, 60);
+    placed[count - 1].clip = 0;
+    hud_handle inner = add(panel, PANEL, 20, 0, 40, 20);
+    placed[count - 1].clip = 0;
+    hud_handle small = add(inner, BUTTON, 20, 0, 40, 20);
+    placed[count - 1].clip = 2;
+
+    /* Inside both outlines. */
+    SAME(event(INPUT_PRESS, 10, 10), NONE);
+    SAME(event(INPUT_RELEASE, 10, 10), big);
+    SAME(event(INPUT_PRESS, 25, 10), NONE);
+    SAME(event(INPUT_RELEASE, 25, 10), small);
+
+    /* Beyond the outer panel's rectangle, and in its rounded corners. */
+    SAME(event(INPUT_PRESS, 45, 10), NONE);
+    SAME(event(INPUT_RELEASE, 45, 10), NONE);
+    SAME(event(INPUT_PRESS, 1, 1), NONE);
+    SAME(event(INPUT_RELEASE, 1, 1), NONE);
+    SAME(event(INPUT_PRESS, 38, 38), NONE);
+    SAME(event(INPUT_RELEASE, 38, 38), NONE);
+    CHECK(state_of(big) == WIDGET_NORMAL);
+    SAME(event(INPUT_PRESS, 3, 3), NONE); /* just within the curve */
+    SAME(event(INPUT_RELEASE, 3, 3), big);
+
+    /* In the outer panel's top right corner, the small button is cut off
+       by it, though not by its own panel, so the big one is under the
+       pointer there, and it too is cut off. */
+    SAME(event(INPUT_PRESS, 39, 1), NONE);
+    SAME(event(INPUT_RELEASE, 39, 1), NONE);
+    SAME(event(INPUT_PRESS, 35, 5), NONE);
+    SAME(event(INPUT_RELEASE, 35, 5), small);
+
+    /* Without a radius, the corners count. */
+    store_set(s, panel, HUD_KEY_RADIUS, hud_none());
+    SAME(event(INPUT_PRESS, 1, 1), NONE);
+    SAME(event(INPUT_RELEASE, 1, 1), big);
+    SAME(event(INPUT_PRESS, 39, 1), NONE);
+    SAME(event(INPUT_RELEASE, 39, 1), small);
+    store_free(s);
+}
+
 int main(void)
 {
     test_hover();
@@ -206,5 +257,6 @@ int main(void)
     test_disabled();
     test_cancel();
     test_deleted_while_pressed();
+    test_cut_off();
     return 0;
 }

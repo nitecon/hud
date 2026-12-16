@@ -12,4 +12,5 @@ const hud_type layout_panel_type = {
     .has_children = true,
     .properties = properties,
     .property_count = sizeof properties / sizeof *properties,
+    .padding = HUD_DEFAULT_SPACING,
 };

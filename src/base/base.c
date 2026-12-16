@@ -66,6 +66,8 @@ static const hud_property common_properties[] = {
     {HUD_STR("width"), HUD_KEY_WIDTH, HUD_PROPERTY_SIZE},
     {HUD_STR("height"), HUD_KEY_HEIGHT, HUD_PROPERTY_SIZE},
     {HUD_STR("grow"), HUD_KEY_GROW, HUD_PROPERTY_SIZE},
+    {HUD_STR("margin"), HUD_KEY_MARGIN, HUD_PROPERTY_SIZE},
+    {HUD_STR("area"), HUD_KEY_AREA, HUD_PROPERTY_AREA}, /* for a child of a dock */
 };
 
 const hud_property *hud_find_property(const hud_type *type, hud_str name)

@@ -2,6 +2,7 @@
 
 static const hud_property properties[] = {
     {HUD_STR("padding"), HUD_KEY_PADDING, HUD_PROPERTY_SIZE},
+    {HUD_STR("gap"), HUD_KEY_GAP, HUD_PROPERTY_SIZE},
     {HUD_STR("background"), HUD_KEY_BACKGROUND, HUD_PROPERTY_COLOR},
     {HUD_STR("radius"), HUD_KEY_RADIUS, HUD_PROPERTY_SIZE},
     {HUD_STR("disabled"), HUD_KEY_DISABLED, HUD_PROPERTY_BOOL},
@@ -19,4 +20,6 @@ const hud_type widgets_button_type = {
     .property_count = sizeof properties / sizeof *properties,
     .events = events,
     .event_count = sizeof events / sizeof *events,
+    .padding = HUD_DEFAULT_SPACING,
+    .gap = HUD_DEFAULT_SPACING,
 };

@@ -19,8 +19,8 @@ static void start(int w, int h, uint32_t value)
 
 static void draw(float x, float y, float w, float h, float radius, uint32_t color)
 {
-    hud_draw d = {{x, y, w, h}, radius, color, HUD_DRAW_BOX, 0, 0};
-    software_draw(image, width, height, &d, 1, NULL, 0);
+    hud_draw d = {{x, y, w, h}, radius, color, HUD_DRAW_BOX, 0, 0, 0};
+    software_draw(image, width, height, &d, 1, NULL, NULL, 0);
 }
 
 static uint32_t at(int x, int y)
@@ -65,10 +65,10 @@ static void test_overlapping(void)
     /* Later items are on top. */
     start(4, 4, WHITE);
     hud_draw list[] = {
-        {{0, 0, 3, 3}, 0, 0xFF0000FF, HUD_DRAW_BOX, 0, 0},
-        {{1, 1, 3, 3}, 0, 0x0000FFFF, HUD_DRAW_BOX, 0, 0},
+        {{0, 0, 3, 3}, 0, 0xFF0000FF, HUD_DRAW_BOX, 0, 0, 0},
+        {{1, 1, 3, 3}, 0, 0x0000FFFF, HUD_DRAW_BOX, 0, 0, 0},
     };
-    software_draw(image, width, height, list, 2, NULL, 0);
+    software_draw(image, width, height, list, 2, NULL, NULL, 0);
     CHECK(at(0, 0) == 0xFFFF0000 && at(2, 0) == 0xFFFF0000 && at(0, 2) == 0xFFFF0000);
     CHECK(at(1, 1) == 0xFF0000FF && at(3, 3) == 0xFF0000FF && at(2, 2) == 0xFF0000FF);
     CHECK(at(3, 0) == WHITE && at(0, 3) == WHITE);
@@ -203,11 +203,11 @@ static void test_edge_cases(void)
 {
     /* An empty list, and an image without pixels. */
     start(2, 2, WHITE);
-    software_draw(image, width, height, NULL, 0, NULL, 0);
+    software_draw(image, width, height, NULL, 0, NULL, NULL, 0);
     CHECK(only_in(0, 0, 0, 0, 0, WHITE));
-    hud_draw d = {{0, 0, 1, 1}, 0, 0x000000FF, HUD_DRAW_BOX, 0, 0};
-    software_draw(NULL, 0, 0, &d, 1, NULL, 0);
-    software_draw(NULL, -1, 5, &d, 1, NULL, 0);
+    hud_draw d = {{0, 0, 1, 1}, 0, 0x000000FF, HUD_DRAW_BOX, 0, 0, 0};
+    software_draw(NULL, 0, 0, &d, 1, NULL, NULL, 0);
+    software_draw(NULL, -1, 5, &d, 1, NULL, NULL, 0);
 
     /* One pixel. */
     start(1, 1, WHITE);
@@ -230,8 +230,8 @@ static const uint8_t atlas[] = {
 
 static void glyph(float x, float y, float w, float h, int32_t atlas_x, int32_t atlas_y, uint32_t color)
 {
-    hud_draw d = {{x, y, w, h}, 0, color, HUD_DRAW_GLYPH, atlas_x, atlas_y};
-    software_draw(image, width, height, &d, 1, atlas, ATLAS_WIDTH);
+    hud_draw d = {{x, y, w, h}, 0, color, HUD_DRAW_GLYPH, atlas_x, atlas_y, 0};
+    software_draw(image, width, height, &d, 1, NULL, atlas, ATLAS_WIDTH);
 }
 
 /* The atlas coverage at (x, y). */
@@ -275,8 +275,8 @@ static void test_glyphs(void)
         start(1, 1, 0);
         for (uint32_t c = 1; c < 256; c++) {
             image[0] = 0xFF2080F0;
-            hud_draw d = {{0, 0, 1, 1}, 0, 0x10C04000 | alphas[a], HUD_DRAW_GLYPH, (int32_t)c, 0};
-            software_draw(image, 1, 1, &d, 1, ramp, 256);
+            hud_draw d = {{0, 0, 1, 1}, 0, 0x10C04000 | alphas[a], HUD_DRAW_GLYPH, (int32_t)c, 0, 0};
+            software_draw(image, 1, 1, &d, 1, NULL, ramp, 256);
             uint32_t alpha = (alphas[a] * c + 127) / 255;
             CHECK(image[0] == (0xFF000000 | over(0x10, 0x20, alpha) << 16 | over(0xC0, 0x80, alpha) << 8 |
                                over(0x40, 0xF0, alpha)));
@@ -317,12 +317,140 @@ static void test_glyph_clipping(void)
     /* Glyphs and boxes are drawn in list order. */
     start(2, 1, WHITE);
     hud_draw list[] = {
-        {{0, 0, 2, 1}, 0, 0xFF0000FF, HUD_DRAW_BOX, 0, 0},
-        {{0, 0, 2, 1}, 0, 0x0000FFFF, HUD_DRAW_GLYPH, 1, 1},
-        {{1, 0, 1, 1}, 0, 0x00FF00FF, HUD_DRAW_BOX, 0, 0},
+        {{0, 0, 2, 1}, 0, 0xFF0000FF, HUD_DRAW_BOX, 0, 0, 0},
+        {{0, 0, 2, 1}, 0, 0x0000FFFF, HUD_DRAW_GLYPH, 1, 1, 0},
+        {{1, 0, 1, 1}, 0, 0x00FF00FF, HUD_DRAW_BOX, 0, 0, 0},
     };
-    software_draw(image, width, height, list, 3, atlas, ATLAS_WIDTH);
+    software_draw(image, width, height, list, 3, NULL, atlas, ATLAS_WIDTH);
     CHECK(at(0, 0) == 0xFF0000FF && at(1, 0) == 0xFF00FF00);
+}
+
+/* Clips */
+
+static hud_draw box(float x, float y, float w, float h, float radius, uint32_t color, uint32_t clip)
+{
+    return (hud_draw){{x, y, w, h}, radius, color, HUD_DRAW_BOX, 0, 0, clip};
+}
+
+static void draw_list(const hud_draw *list, size_t count, const hud_clip *clips)
+{
+    software_draw(image, width, height, list, count, clips, atlas, ATLAS_WIDTH);
+}
+
+static uint32_t saved[MAX_SIDE * MAX_SIDE];
+
+static void save(void)
+{
+    for (int i = 0; i < width * height; i++)
+        saved[i] = image[i];
+}
+
+static bool same_as_saved(void)
+{
+    for (int i = 0; i < width * height; i++)
+        if (image[i] != saved[i])
+            return false;
+    return true;
+}
+
+static void test_clip_rectangle(void)
+{
+    /* A square clip keeps items within its rectangle, glyphs too. */
+    hud_clip clips[] = {{{1, 1, 2, 2}, 0, 0}};
+    hud_draw list[] = {box(0, 0, 4, 4, 0, 0x000000FF, 1)};
+    start(4, 4, WHITE);
+    draw_list(list, 1, clips);
+    CHECK(only_in(1, 1, 3, 3, 0xFF000000, WHITE));
+    hud_draw text[] = {{{0, 0, 4, 2}, 0, 0x000000FF, HUD_DRAW_GLYPH, 0, 1, 1}};
+    start(4, 4, WHITE);
+    draw_list(text, 1, clips);
+    CHECK(at(0, 1) == WHITE && at(1, 1) == gray(cover(1, 2), 255) && at(2, 1) == gray(cover(2, 2), 255));
+    CHECK(at(3, 1) == WHITE && at(1, 0) == WHITE && at(1, 2) == WHITE);
+
+    /* Clips partly or wholly outside the image, and empty ones. */
+    hud_clip outside[] = {{{-5, 2, 7, 10}, 3, 0}, {{10, 0, 4, 4}, 0, 0}, {{1, 1, 0, 2}, 0, 0}};
+    hud_draw cut[] = {box(0, 0, 4, 4, 0, 0x000000FF, 1), box(0, 0, 4, 4, 0, 0x000000FF, 2),
+                      box(0, 0, 4, 4, 0, 0x000000FF, 3)};
+    start(4, 4, WHITE);
+    draw_list(cut, 3, outside);
+    CHECK(at(0, 3) == 0xFF000000 && at(0, 2) != 0xFF000000 && at(0, 2) != WHITE && at(1, 2) == WHITE);
+    CHECK(at(2, 3) == WHITE && at(0, 1) == WHITE);
+}
+
+static void test_clip_corners(void)
+{
+    /* An opaque square in a rounded clip is the same as a rounded box. */
+    start(20, 20, WHITE);
+    draw(2, 2, 16, 16, 5, 0x2563EBFF);
+    save();
+    hud_clip clips[] = {{{2, 2, 16, 16}, 5, 0}, {{2, 2, 16, 16}, 5, 1}, {{4, 4, 12, 12}, 3, 1}};
+    hud_draw one[] = {box(2, 2, 16, 16, 0, 0x2563EBFF, 1)};
+    start(20, 20, WHITE);
+    draw_list(one, 1, clips);
+    CHECK(same_as_saved());
+
+    /* A square over another at the corners shows nothing of the one beneath,
+       nor of the white beyond: the same as a rounded box of its color. Also
+       when it reaches past the clip, and when the beneath one was drawn with
+       its own rounding. */
+    hud_draw two[] = {box(2, 2, 16, 16, 0, 0xDC2626FF, 1), box(0, 0, 20, 20, 0, 0x2563EBFF, 1)};
+    start(20, 20, WHITE);
+    draw_list(two, 2, clips);
+    CHECK(same_as_saved());
+    two[0].radius = 5;
+    start(20, 20, WHITE);
+    draw_list(two, 2, clips);
+    CHECK(at(2, 2) == WHITE && at(10, 10) == 0xFF2563EB && at(3, 3) == saved[3 * 20 + 3]);
+
+    /* The same with a clip in a clip of the same outline. */
+    hud_draw nested[] = {box(2, 2, 16, 16, 0, 0xDC2626FF, 1), box(2, 2, 16, 16, 0, 0x059669FF, 2),
+                         box(2, 2, 16, 16, 0, 0x2563EBFF, 2)};
+    start(20, 20, WHITE);
+    draw_list(nested, 3, clips);
+    CHECK(same_as_saved());
+
+    /* A smaller clip inside: its corners are rounded over the outer color,
+       as boxes drawn one over the other would be. */
+    start(20, 20, WHITE);
+    draw(2, 2, 16, 16, 5, 0xDC2626FF);
+    draw(4, 4, 12, 12, 3, 0x2563EBFF);
+    save();
+    hud_draw inner[] = {box(2, 2, 16, 16, 0, 0xDC2626FF, 1), box(0, 0, 20, 20, 0, 0x2563EBFF, 3)};
+    start(20, 20, WHITE);
+    draw_list(inner, 2, clips);
+    CHECK(same_as_saved());
+
+    /* Something drawn later, in no clip, is not cut, even at the corners. */
+    hud_draw after[] = {box(2, 2, 16, 16, 0, 0xDC2626FF, 1), box(0, 0, 4, 4, 0, 0x059669FF, 0)};
+    start(20, 20, WHITE);
+    draw_list(after, 2, clips);
+    CHECK(at(0, 0) == 0xFF059669 && at(2, 2) == 0xFF059669 && at(3, 3) == 0xFF059669);
+    CHECK(at(4, 4) == 0xFFDC2626 && at(2, 6) != 0xFFDC2626 && at(2, 6) != WHITE);
+
+    /* Two clips one after the other, each cut at its own corners. */
+    hud_clip pair[] = {{{0, 0, 10, 10}, 5, 0}, {{10, 0, 10, 10}, 5, 0}};
+    hud_draw both[] = {box(0, 0, 10, 10, 0, 0x000000FF, 1), box(10, 0, 10, 10, 0, 0x000000FF, 2)};
+    start(20, 10, WHITE);
+    draw(0, 0, 10, 10, 5, 0x000000FF);
+    draw(10, 0, 10, 10, 5, 0x000000FF);
+    save();
+    start(20, 10, WHITE);
+    draw_list(both, 2, pair);
+    CHECK(same_as_saved());
+
+    /* A translucent color in a clip is within a step of rounding of the same
+       rounded box. */
+    start(20, 20, WHITE);
+    draw(2, 2, 16, 16, 5, 0x2563EB80);
+    save();
+    hud_draw faint[] = {box(2, 2, 16, 16, 0, 0x2563EB80, 1)};
+    start(20, 20, WHITE);
+    draw_list(faint, 1, clips);
+    for (int i = 0; i < width * height; i++)
+        for (int shift = 0; shift < 24; shift += 8) {
+            int a = (int)(image[i] >> shift & 0xFF), b = (int)(saved[i] >> shift & 0xFF);
+            CHECK(a - b <= 1 && b - a <= 1);
+        }
 }
 
 int main(void)
@@ -335,5 +463,7 @@ int main(void)
     test_edge_cases();
     test_glyphs();
     test_glyph_clipping();
+    test_clip_rectangle();
+    test_clip_corners();
     return 0;
 }

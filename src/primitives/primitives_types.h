@@ -6,5 +6,7 @@
 
 extern const hud_type primitives_box_type;
 extern const hud_type primitives_text_type;
+extern const hud_type primitives_heading_type;
+extern const hud_type primitives_divider_type;
 
 #endif

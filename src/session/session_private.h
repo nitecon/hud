@@ -26,6 +26,7 @@ struct hud_session {
 };
 
 #define SESSION_NAME "must be a non-empty string"
+#define SESSION_SIZE "must be a number from 0 to 1000000"
 
 /* session_read.c */
 

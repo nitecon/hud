@@ -226,17 +226,19 @@ static void run_quoted(const char *input)
 
 static void test_snapshot(void)
 {
-    /* A red panel with a box of half-transparent blue inside its padding. */
+    /* A red panel with a box of half-transparent blue inside its padding, in
+       a window without padding. */
     uint32_t pixels[8 * 5];
     for (int i = 0; i < 15; i++)
         pixels[i] = i / 5 == 1 && i % 5 >= 1 && i % 5 <= 3 ? 0xFF7F0080 : 0xFFFF0000;
-    run_quoted(INIT WINDOW("main", 5, 3)
+    run_quoted(INIT "{'jsonrpc':'2.0','id':2,'method':'window.open','params':{'window':'main','title':'M',"
+               "'width':5,'height':3,'padding':0}}\n"
                "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':"
                "{'type':'panel','padding':1,'background':'#FF0000','children':[{'type':'box','background':'#0000FF80'}]}}}\n"
                SNAPSHOT(4, "{'window':'main'}"));
-    const char *next = output + strlen(INIT_REPLY) + strlen("{'jsonrpc':'2.0','id':2,'result':{'revision':4}}\n") +
-                       strlen("{'jsonrpc':'2.0','id':3,'result':{'revision':9}}\n");
-    next = check_snapshot(next, "{'jsonrpc':'2.0','id':4,'result':{'revision':9,'width':5,'height':3,'png':'", pixels, 5, 3);
+    const char *next = output + strlen(INIT_REPLY) + strlen("{'jsonrpc':'2.0','id':2,'result':{'revision':5}}\n") +
+                       strlen("{'jsonrpc':'2.0','id':3,'result':{'revision':10}}\n");
+    next = check_snapshot(next, "{'jsonrpc':'2.0','id':4,'result':{'revision':10,'width':5,'height':3,'png':'", pixels, 5, 3);
     CHECK(*next == 0);
 
     /* Scaled sizes are rounded: 7.5 and 4.5 pixels. With nothing in the
@@ -439,7 +441,8 @@ static int run_script(int at, const step *steps, size_t count, const char *want)
 #define AT(kind, w, px, py) {.type = kind, .window = w, .x = px, .y = py}
 #define ON(kind, w) {.type = kind, .window = w}
 
-/* A 100 x 50 button "ok" at the top left of a window "main" of 480 x 320. */
+/* A 100 x 50 button "ok" at the top left of a window "main" of 480 x 320,
+   within its padding of 10. */
 #define BUTTON_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'row','padding':0," \
                     "'children':[{'type':'button','id':'ok','on':['click'],'width':100,'height':50,'background':'#FF0000'}]}}}\n"
 #define BUTTON_VIEW_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':11}}\n"
@@ -474,7 +477,7 @@ static void test_platform_window(void)
     CHECK(fake_window_count == 1 && strcmp(w->title, "M") == 0 && w->width == 480 && w->height == 320);
     CHECK(stopped && !w->open);
     CHECK(w->presents == 1 && w->image_width == 1000 && w->image_height == 500);
-    CHECK(w->image[0] == 0xFFFF0000 && w->image[1000 * 500 - 1] == 0xFFFFFFFF);
+    CHECK(w->image[0] == 0xFFFFFFFF && w->image[20 * 1000 + 20] == 0xFFFF0000 && w->image[1000 * 500 - 1] == 0xFFFFFFFF);
 
     /* The snapshot at the same scale is the same picture. */
     const char *next = check_snapshot(output + strlen(expected),

@@ -13,7 +13,8 @@ static bool paint_nodes(app *a, const hud_placed *placed, size_t count, float sc
     bool complete = true;
     paint_begin(a->paint, scale);
     for (size_t i = 0; i < count; i++) {
-        layout_draw(a->store, a->paint, placed[i]);
+        paint_node(a->paint, placed, i);
+        layout_draw(a->layout, a->store, a->paint, i);
         widgets_draw(a->store, a->paint, placed[i]);
         if (!primitives_draw(a->store, a->paint, a->text, placed[i]))
             complete = false;
@@ -33,13 +34,15 @@ uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height
         paint_nodes(a, placed, count, scale);
     }
     const hud_draw *list = paint_list(a->paint, &count);
+    size_t clip_count;
+    const hud_clip *clips = paint_clips(a->paint, &clip_count);
     text_atlas atlas = text_get_atlas(a->text);
 
     size_t pixel_count = (size_t)width * (size_t)height;
     uint32_t *pixels = hud_realloc(NULL, pixel_count, sizeof *pixels);
     for (size_t i = 0; i < pixel_count; i++)
         pixels[i] = 0xFFFFFFFF;
-    software_draw(pixels, width, height, list, count, atlas.pixels, atlas.width);
+    software_draw(pixels, width, height, list, count, clips, atlas.pixels, atlas.width);
     return pixels;
 }
 

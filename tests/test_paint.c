@@ -186,6 +186,122 @@ static void test_order_and_reuse(void)
     CHECK(d[2].rect.x == 3 && d[2].rect.width == 2); /* 3 to 4.5 */
 }
 
+static void test_line(void)
+{
+    size_t count;
+    const hud_draw *d;
+
+    /* Snapped as a box, and square. */
+    paint_begin(p, 1.5f);
+    paint_line(p, (hud_rect){1, 3, 20, 1}, 0x00000026);
+    d = list(&count);
+    CHECK(count == 1 && d->rect.x == 2 && d->rect.y == 5 && d->rect.width == 30 && d->rect.height == 1);
+    CHECK(d->radius == 0 && d->color == 0x00000026 && d->kind == HUD_DRAW_BOX);
+
+    /* A side that would be empty after snapping is one pixel, from its
+       first edge, on either axis. */
+    paint_begin(p, 0.5f);
+    paint_line(p, (hud_rect){3, 0, 1, 10}, 0x000000FF);  /* 1.5 to 2: 2 to 2 */
+    paint_line(p, (hud_rect){0, 3, 10, 1}, 0x000000FF);
+    d = list(&count);
+    CHECK(count == 2 && d[0].rect.x == 2 && d[0].rect.width == 1 && d[0].rect.height == 5);
+    CHECK(d[1].rect.y == 2 && d[1].rect.height == 1 && d[1].rect.width == 5);
+
+    /* Nothing for an empty rectangle or a transparent color. */
+    paint_begin(p, 2);
+    paint_line(p, (hud_rect){0, 0, 0, 10}, 0x000000FF);
+    paint_line(p, (hud_rect){0, 0, 10, -1}, 0x000000FF);
+    paint_line(p, (hud_rect){0, 0, 10, 1}, 0x00000000);
+    list(&count);
+    CHECK(count == 0);
+}
+
+static bool is_clip(const hud_clip *c, float x, float y, float width, float height, float radius, uint32_t parent)
+{
+    return c->rect.x == x && c->rect.y == y && c->rect.width == width && c->rect.height == height &&
+           c->radius == radius && c->parent == parent;
+}
+
+static void test_clips(void)
+{
+    size_t count, clip_count;
+    const hud_draw *d;
+    const hud_clip *c;
+
+    /* Without paint_node, nothing is cut. */
+    paint_begin(p, 2);
+    paint_box(p, (hud_rect){0, 0, 10, 10}, 0, 0xFFFFFFFF);
+    d = list(&count);
+    paint_clips(p, &clip_count);
+    CHECK(count == 1 && d->clip == 0 && clip_count == 0);
+
+    /* Node 0 cuts, node 1 is in it and cuts too, node 2 is in node 1, node 3
+       in node 0, and node 4 in nothing. */
+    hud_placed placed[] = {
+        {{1, 1}, {0, 0, 0, 0}, HUD_NO_CLIP},
+        {{2, 1}, {0, 0, 0, 0}, 0},
+        {{3, 1}, {0, 0, 0, 0}, 1},
+        {{4, 1}, {0, 0, 0, 0}, 0},
+        {{5, 1}, {0, 0, 0, 0}, HUD_NO_CLIP},
+    };
+    paint_begin(p, 2);
+    paint_node(p, placed, 0);
+    paint_box(p, (hud_rect){0, 0, 50, 50}, 3, 0x000001FF); /* before its cut, so in none */
+    paint_cut(p, (hud_rect){0.25f, 0, 50, 40}, 30);
+    paint_box(p, (hud_rect){0, 0, 50, 50}, 0, 0x000002FF);
+    paint_node(p, placed, 1);
+    paint_cut(p, (hud_rect){10, 30, 100, 100}, 2);
+    paint_box(p, (hud_rect){10, 30, 5, 5}, 0, 0x000003FF);
+    paint_node(p, placed, 2);
+    paint_box(p, (hud_rect){12, 32, 5, 5}, 0, 0x000004FF);
+    paint_box(p, (hud_rect){51, 35, 5, 5}, 0, 0x000005FF);  /* within node 1 but not node 0: dropped */
+    paint_box(p, (hud_rect){5, 5, 3, 3}, 0, 0x000006FF);    /* outside node 1: dropped */
+    paint_node(p, placed, 3);
+    paint_box(p, (hud_rect){45, 35, 5, 5}, 0, 0x000007FF);
+    paint_box(p, (hud_rect){-10, 0, 10, 10}, 0, 0x000008FF); /* touching from outside: dropped */
+    paint_box(p, (hud_rect){-10, 0, 11, 10}, 0, 0x000009FF);   /* one pixel in */
+    paint_node(p, placed, 4);
+    paint_box(p, (hud_rect){200, 200, 5, 5}, 0, 0x00000AFF);
+    d = list(&count);
+    c = paint_clips(p, &clip_count);
+    CHECK(count == 7);
+    static const uint32_t colors[] = {0x000001FF, 0x000002FF, 0x000003FF, 0x000004FF, 0x000007FF, 0x000009FF, 0x00000AFF};
+    static const uint32_t clips[] = {0, 1, 2, 2, 1, 1, 0};
+    for (size_t i = 0; i < count; i++)
+        CHECK(d[i].color == colors[i] && d[i].clip == clips[i]);
+    /* Snapped as boxes are, with the radius limited to half the shorter side. */
+    CHECK(clip_count == 2);
+    CHECK(is_clip(&c[0], 1, 0, 100, 80, 40, 0));
+    CHECK(is_clip(&c[1], 20, 60, 200, 200, 4, 1));
+
+    /* An empty clip leaves out everything in it, and the next paint starts
+       with none. */
+    paint_begin(p, 1);
+    paint_node(p, placed, 0);
+    paint_cut(p, (hud_rect){0, 0, 0, 10}, 5);
+    paint_box(p, (hud_rect){0, 0, 10, 10}, 0, 0xFFFFFFFF);
+    list(&count);
+    c = paint_clips(p, &clip_count);
+    CHECK(count == 0 && clip_count == 1 && c->radius == 0);
+    paint_begin(p, 1);
+    paint_clips(p, &clip_count);
+    CHECK(clip_count == 0);
+
+    /* Many nodes and clips. */
+    enum { N = 1000 };
+    static hud_placed many[N];
+    paint_begin(p, 1);
+    for (size_t i = 0; i < N; i++) {
+        many[i] = (hud_placed){{(uint32_t)i + 1, 1}, {0, 0, 0, 0}, i ? i - 1 : HUD_NO_CLIP};
+        paint_node(p, many, i);
+        paint_cut(p, (hud_rect){(float)i, 0, 2000, 10}, 0);
+        paint_box(p, (hud_rect){(float)i, 0, 1, 1}, 0, 0xFFFFFFFF);
+    }
+    d = list(&count);
+    c = paint_clips(p, &clip_count);
+    CHECK(count == N && clip_count == N && d[N - 1].clip == N && c[N - 1].parent == N - 1);
+}
+
 /* Text */
 
 static text_engine *engine;
@@ -222,7 +338,7 @@ static bool is_cut(float scale, float x, float y, const char *string, float size
         if (!(x1 > x0 && y1 > y0))
             continue;
         hud_draw want = {{x0, y0, x1 - x0, y1 - y0}, 0, 0x11223380, HUD_DRAW_GLYPH,
-                         g[i].atlas_x + cut_x, g[i].atlas_y + cut_y};
+                         g[i].atlas_x + cut_x, g[i].atlas_y + cut_y, 0};
         if (n >= count || memcmp(&d[n++], &want, sizeof want) != 0)
             return false;
     }
@@ -365,6 +481,8 @@ int main(void)
     test_skipped();
     test_large();
     test_order_and_reuse();
+    test_line();
+    test_clips();
 
     engine = text_new();
     test_text_place();

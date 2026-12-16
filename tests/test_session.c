@@ -285,6 +285,84 @@ static void test_text(void)
     end();
 }
 
+/* Docks, their areas, headings, dividers and margins. */
+static void test_sections(void)
+{
+    char before[SNAPSHOT_SIZE], after[SNAPSHOT_SIZE];
+
+    begin_main();
+    OK("view.set",
+       "{'window':'main','root':{'type':'dock','id':'d','padding':2,'gap':0,'background':'#FFFFFF','radius':8,'children':["
+       "{'type':'heading','id':'h','area':'top','text':'Title','size':16,'color':'#FFFFFF','padding':6,'background':'#1E3A8A'},"
+       "{'type':'panel','id':'l','area':'left','margin':4},"
+       "{'type':'divider','id':'v','area':'right','color':'#00000040'},"
+       "{'type':'column','id':'c','area':'center','children':[{'type':'text','id':'t','margin':2}]}]}}",
+       "{'revision':26}");
+    CHECK(hud_value_equal(*value("h", HUD_KEY_AREA), hud_number(HUD_AREA_TOP)));
+    CHECK(hud_value_equal(*value("l", HUD_KEY_AREA), hud_number(HUD_AREA_LEFT)));
+    CHECK(hud_value_equal(*value("v", HUD_KEY_AREA), hud_number(HUD_AREA_RIGHT)));
+    CHECK(hud_value_equal(*value("c", HUD_KEY_AREA), hud_number(HUD_AREA_CENTER)));
+    CHECK(hud_value_equal(*value("l", HUD_KEY_MARGIN), hud_number(4)));
+    CHECK(hud_value_equal(*value("t", HUD_KEY_MARGIN), hud_number(2)));
+    CHECK(hud_value_equal(*value("h", HUD_KEY_PADDING), hud_number(6)));
+    CHECK(value("h", HUD_KEY_BACKGROUND)->as.number == (double)0x1E3A8AFF);
+    CHECK(value("v", HUD_KEY_COLOR)->as.number == (double)0x00000040);
+    CHECK(value("d", HUD_KEY_RADIUS)->as.number == 8);
+
+    snapshot("main", before);
+    /* An area needs a dock as the parent, wherever it is given. */
+    FAIL("view.set", "{'window':'main','root':{'type':'dock','area':'top'}}", "root.area: needs the parent to be a dock");
+    FAIL("view.set", "{'window':'main','root':{'type':'column','children':[{'type':'box','area':'left'}]}}",
+         "root.children[0].area: needs the parent to be a dock");
+    FAIL("view.set", "{'window':'main','root':{'type':'column','children':[{'type':'box','area':null}]}}",
+         "root.children[0].area: needs the parent to be a dock");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'t','props':{'area':'top'}}]}",
+         "ops[0].props.area: needs the parent to be a dock");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'c','node':{'type':'box','area':'top'}}]}",
+         "ops[0].node.area: needs the parent to be a dock");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'h','parent':'c'}]}",
+         "ops[0].parent: must be a dock, as the node has an area");
+    FAIL("view.patch",
+         "{'window':'main','ops':[{'op':'move','node':'t','parent':'d'},{'op':'set','node':'t','props':{'area':'top'}},"
+         "{'op':'move','node':'t','parent':'c'}]}",
+         "ops[2].parent: must be a dock, as the node has an area");
+    /* Its value is one of five names. */
+    static const char *const bad_areas[] = {"'middle'", "'Top'", "''", "1", "true"};
+    for (size_t i = 0; i < sizeof bad_areas / sizeof *bad_areas; i++) {
+        char params[256];
+        snprintf(params, sizeof params, "{'window':'main','ops':[{'op':'set','node':'h','props':{'area':%s}}]}",
+                 bad_areas[i]);
+        FAIL("view.patch", params, "ops[0].props.area: must be 'top', 'bottom', 'left', 'right' or 'center'");
+    }
+    /* Each type has its own properties, and margin is every type's. */
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'h','props':{'radius':2}}]}",
+         "ops[0].props.radius: not a property of heading");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'v','props':{'text':'a'}}]}",
+         "ops[0].props.text: not a property of divider");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'v','props':{'background':'#000000'}}]}",
+         "ops[0].props.background: not a property of divider");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'d','props':{'color':'#000000'}}]}",
+         "ops[0].props.color: not a property of dock");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'t','props':{'margin':-1}}]}",
+         "ops[0].props.margin: must be a number from 0 to 1000000");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'v','node':{'type':'box'}}]}",
+         "ops[0].parent: divider cannot have children");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'h','node':{'type':'box'}}]}",
+         "ops[0].parent: heading cannot have children");
+    snapshot("main", after);
+    CHECK(strcmp(before, after) == 0);
+
+    /* Without its area, a node may leave the dock, and any node may join one. */
+    OK("view.patch",
+       "{'window':'main','ops':[{'op':'set','node':'h','props':{'area':null}},{'op':'move','node':'h','parent':'c'},"
+       "{'op':'move','node':'t','parent':'d','before':'l'},{'op':'set','node':'t','props':{'area':'bottom','margin':null}}]}",
+       "{'revision':31}");
+    CHECK(!value("h", HUD_KEY_AREA) && strcmp(children("c"), "h") == 0);
+    CHECK(strcmp(children("d"), "t,l,v,c") == 0);
+    CHECK(hud_value_equal(*value("t", HUD_KEY_AREA), hud_number(HUD_AREA_BOTTOM)) && !value("t", HUD_KEY_MARGIN));
+    end();
+}
+
 static void test_state_rules(void)
 {
     begin();
@@ -365,6 +443,20 @@ static void test_window(void)
 
     /* A closed name can be opened again. */
     OK("window.open", "{'window':'x','title':'','width':1,'height':1}", "{'revision':4}");
+
+    /* Padding is optional, and kept only when given. */
+    CHECK(!store_get(store, window("x"), HUD_KEY_PADDING));
+    FAIL("window.open", "{'window':'p','title':'','width':1,'height':1,'padding':-1}",
+         "padding: must be a number from 0 to 1000000");
+    FAIL("window.open", "{'window':'p','title':'','width':1,'height':1,'padding':'1'}",
+         "padding: must be a number from 0 to 1000000");
+    FAIL("window.open", "{'window':'p','title':'','width':1,'height':1,'padding':1000001}",
+         "padding: must be a number from 0 to 1000000");
+    CHECK(!store_exists(store, window("p")));
+    OK("window.open", "{'window':'p','title':'','width':1,'height':1,'padding':0}", "{'revision':5}");
+    CHECK(hud_value_equal(*store_get(store, window("p"), HUD_KEY_PADDING), hud_number(0)));
+    OK("window.open", "{'window':'q','title':'','width':1,'height':1,'padding':24.5}", "{'revision':5}");
+    CHECK(hud_value_equal(*store_get(store, window("q"), HUD_KEY_PADDING), hud_number(24.5)));
     end();
 }
 
@@ -920,6 +1012,7 @@ int main(void)
 {
     test_example();
     test_text();
+    test_sections();
     test_state_rules();
     test_initialize_errors();
     test_window();

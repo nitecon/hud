@@ -7,11 +7,15 @@
 static const hud_type *const types[] = {
     &primitives_box_type,
     &primitives_text_type,
+    &primitives_heading_type,
+    &primitives_divider_type,
 };
 
-/* A text node's defaults. */
+/* Defaults. A line is translucent, so it shows on white and on light grey. */
 #define TEXT_SIZE 14
+#define HEADING_SIZE 20
 #define TEXT_COLOR 0x111827FFu
+#define LINE_COLOR 0x00000026u
 
 const hud_type *primitives_type(hud_str name)
 {
@@ -41,12 +45,28 @@ static double number(const hud_store *store, hud_handle node, uint16_t key, doub
     return value && value->type == HUD_VALUE_NUMBER ? value->as.number : fallback;
 }
 
+/* The text size of a text or heading node, and 0 for any other. */
+static float text_size(const hud_store *store, hud_handle node)
+{
+    uint16_t type = store_type(store, node);
+    if (type == primitives_text_type.id)
+        return (float)number(store, node, HUD_KEY_SIZE, TEXT_SIZE);
+    if (type == primitives_heading_type.id)
+        return (float)number(store, node, HUD_KEY_SIZE, HEADING_SIZE);
+    return 0;
+}
+
 void primitives_measure(const hud_store *store, text_engine *engine, hud_handle node, float *width, float *height)
 {
     *width = *height = 0;
-    if (store_type(store, node) != primitives_text_type.id)
+    if (store_type(store, node) == primitives_divider_type.id) {
+        *width = *height = 1;
         return;
-    text_metrics m = text_measure(engine, text_of(store, node), (float)number(store, node, HUD_KEY_SIZE, TEXT_SIZE));
+    }
+    float size = text_size(store, node);
+    if (size == 0)
+        return;
+    text_metrics m = text_measure(engine, text_of(store, node), size);
     *width = m.width;
     *height = m.line_height;
 }
@@ -54,12 +74,19 @@ void primitives_measure(const hud_store *store, text_engine *engine, hud_handle 
 bool primitives_draw(const hud_store *store, hud_paint *paint, text_engine *engine, hud_placed placed)
 {
     uint16_t type = store_type(store, placed.node);
-    if (type == primitives_box_type.id)
+    hud_rect rect = placed.rect;
+    if (type == primitives_box_type.id || type == primitives_heading_type.id)
         primitives_draw_box(store, paint, placed);
-    if (type != primitives_text_type.id)
+    if (type == primitives_divider_type.id)
+        paint_line(paint, rect, (uint32_t)number(store, placed.node, HUD_KEY_COLOR, LINE_COLOR));
+    if (type == primitives_heading_type.id) {
+        float padding = (float)number(store, placed.node, HUD_KEY_PADDING, primitives_heading_type.padding);
+        rect = (hud_rect){rect.x + padding, rect.y + padding, rect.width - 2 * padding, rect.height - 2 * padding};
+    }
+    float size = text_size(store, placed.node);
+    if (size == 0)
         return true;
-    return paint_text(paint, engine, placed.rect, text_of(store, placed.node),
-                      (float)number(store, placed.node, HUD_KEY_SIZE, TEXT_SIZE),
+    return paint_text(paint, engine, rect, text_of(store, placed.node), size,
                       (uint32_t)number(store, placed.node, HUD_KEY_COLOR, TEXT_COLOR));
 }
 
@@ -71,4 +98,17 @@ void primitives_draw_box(const hud_store *store, hud_paint *paint, hud_placed pl
         return;
     paint_box(paint, placed.rect, (float)number(store, placed.node, HUD_KEY_RADIUS, 0),
               (uint32_t)background->as.number);
+}
+
+void primitives_draw_cutting_box(const hud_store *store, hud_paint *paint, hud_placed placed)
+{
+    paint_cut(paint, placed.rect, (float)number(store, placed.node, HUD_KEY_RADIUS, 0));
+    const hud_value *background = store_get(store, placed.node, HUD_KEY_BACKGROUND);
+    if (background && background->type == HUD_VALUE_NUMBER)
+        paint_box(paint, placed.rect, 0, (uint32_t)background->as.number);
+}
+
+void primitives_draw_line(hud_paint *paint, hud_rect rect)
+{
+    paint_line(paint, rect, LINE_COLOR);
 }

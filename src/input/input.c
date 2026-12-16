@@ -20,12 +20,39 @@ static bool step(hud_store *store, hud_handle widget, int event)
     return true;
 }
 
-/* The widget that the topmost node at x, y is in, or HUD_NO_HANDLE. */
+static bool inside(hud_rect r, float x, float y)
+{
+    return x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
+}
+
+/* True if x, y is within the node's rounded outline. */
+static bool inside_outline(const hud_store *store, hud_placed p, float x, float y)
+{
+    if (!inside(p.rect, x, y))
+        return false;
+    const hud_value *value = store_get(store, p.node, HUD_KEY_RADIUS);
+    float half = (p.rect.width < p.rect.height ? p.rect.width : p.rect.height) / 2;
+    float radius = value && value->type == HUD_VALUE_NUMBER ? (float)value->as.number : 0;
+    if (radius > half)
+        radius = half;
+    float left = p.rect.x + radius, right = p.rect.x + p.rect.width - radius;
+    float top = p.rect.y + radius, bottom = p.rect.y + p.rect.height - radius;
+    float dx = x < left ? left - x : x > right ? x - right : 0;
+    float dy = y < top ? top - y : y > bottom ? y - bottom : 0;
+    return dx * dx + dy * dy <= radius * radius;
+}
+
+/* The widget that the topmost node at x, y is in, or HUD_NO_HANDLE. A node
+   counts only where its cutting ancestors leave it visible. */
 static hud_handle widget_at(const hud_store *store, const hud_placed *placed, size_t count, float x, float y)
 {
     for (size_t i = count; i-- > 0;) {
-        hud_rect r = placed[i].rect;
-        if (x < r.x || y < r.y || x >= r.x + r.width || y >= r.y + r.height)
+        if (!inside(placed[i].rect, x, y))
+            continue;
+        size_t clip = placed[i].clip;
+        while (clip != HUD_NO_CLIP && inside_outline(store, placed[clip], x, y))
+            clip = placed[clip].clip;
+        if (clip != HUD_NO_CLIP)
             continue;
         for (hud_handle node = placed[i].node; store_exists(store, node); node = store_parent(store, node))
             if (is_widget(store, node))

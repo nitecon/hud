@@ -33,6 +33,11 @@ int main(void)
     CHECK(property && property->key == HUD_KEY_GROW && property->kind == HUD_PROPERTY_SIZE);
     property = hud_find_property(&bare, HUD_STR("width"));
     CHECK(property && property->key == HUD_KEY_WIDTH);
+    property = hud_find_property(&bare, HUD_STR("margin"));
+    CHECK(property && property->key == HUD_KEY_MARGIN && property->kind == HUD_PROPERTY_SIZE);
+    property = hud_find_property(&bare, HUD_STR("area"));
+    CHECK(property && property->key == HUD_KEY_AREA && property->kind == HUD_PROPERTY_AREA);
+    CHECK(HUD_AREA_CENTER == 0); /* an unset area is the centre */
     property = hud_find_property(&full, HUD_STR("padding"));
     CHECK(property && property->key == HUD_KEY_PADDING);
     CHECK(!hud_find_property(&bare, HUD_STR("padding")));
@@ -52,10 +57,13 @@ int main(void)
     CHECK(numbers[1] == 7);
     free(numbers);
 
-    /* Draw items are nine 32-bit fields with no padding, and one left at
-       zero is a box. */
-    CHECK(sizeof(hud_draw) == 9 * sizeof(uint32_t));
-    hud_draw item = {{1, 2, 3, 4}, 0, 0, 0, 0, 0};
-    CHECK(item.kind == HUD_DRAW_BOX && HUD_DRAW_GLYPH != HUD_DRAW_BOX);
+    /* Draw items are ten 32-bit fields with no padding, and one left at
+       zero is a box in no clip. */
+    CHECK(sizeof(hud_draw) == 10 * sizeof(uint32_t));
+    hud_draw item = {{1, 2, 3, 4}, 0, 0, 0, 0, 0, 0};
+    CHECK(item.kind == HUD_DRAW_BOX && HUD_DRAW_GLYPH != HUD_DRAW_BOX && item.clip == 0);
+
+    /* Spacing is defined once, and types without it default to none. */
+    CHECK(HUD_DEFAULT_SPACING == 10 && bare.padding == 0 && bare.gap == 0);
     return 0;
 }
