@@ -81,12 +81,13 @@ The default font, default styles and shaders are embedded in the binary.
 +----------------------------------------------------------------+
 | hud                                                            |
 |                                                                |
-|  Protocol     parse, validate, reply, queue events             |
+|  Coordination   app, session                                   |
 |  ------------------------------------------------------------  |
-|  Core         node tree, styles, layout, input routing,        |
-|  (portable)   animation, text, accessibility tree              |
+|  UI             layout, input, animation, paint, access        |
 |  ------------------------------------------------------------  |
-|  Painter      node tree -> draw list                           |
+|  Blocks         state, store, style, text, image, protocol     |
+|  ------------------------------------------------------------  |
+|  Base           memory, handles, shared data types             |
 |  ============================================================  |
 |  HAL          platform: win32 | macos | linux (wayland, x11)   |
 |               graphics: vulkan | software                      |
@@ -95,9 +96,11 @@ The default font, default styles and shaders are embedded in the binary.
 
 Three rules keep this simple:
 
-1. **The host holds the truth.** hud is a view of the host's state. If hud crashes, the host can restart it and send the current view again.
+1. **Each side owns its own state.** The host owns the application's data and the view it describes. hud owns interaction state, such as typed text and scroll position, and reports it on request ([§5.4](#54-state)). If hud crashes, the host can restart it and send the current view again.
 2. **The host sends changes, never frames.** It describes what the UI is and what changed. hud works out when and how to draw.
 3. **Only the HAL knows the OS.** No file above the HAL line includes an OS or graphics header.
+
+The modules inside hud follow strict boundaries, set out in [§5.5](#55-module-boundaries).
 
 ### 5.1 What we borrow
 
@@ -124,6 +127,73 @@ Three rules keep this simple:
 
 Threads exchange messages through queues and share no mutable state. The main thread never waits on the pipe. It waits for the display's frame signal rather than blocking while presenting a frame. Painting produces a self-contained draw list, so drawing can move to its own thread later if measurement shows a need.
 
+### 5.4 State
+
+**Retrieving state.** The host can ask for hud's interaction state at any time with `state.get`, so it never depends on having caught every event. This covers text, checked and slider values, focus, scroll position, and window size and scale. Hover and press are left out because they are momentary.
+
+Each window has a **revision**, a number that goes up whenever its state changes. hud records on each node the revision at which it last changed, so `state.get` with `since` returns only what is newer. A host that falls behind catches up with one small message.
+
+**State machines.** Anything with distinct states has an explicit table of states and allowed transitions:
+
+| Machine | States |
+|---|---|
+| Connection | waiting for `hud.initialize`, ready, closing |
+| Window | opening, open, close requested, closed |
+| Control | normal, hovered, pressed, disabled |
+
+Focus is separate from the control machine, since a focused control can also be hovered or pressed. A message that is not valid in the current state gets an error that names the state.
+
+These machines are internal. Hosts cannot define their own, because that would move business logic into hud.
+
+### 5.5 Module boundaries
+
+**This section is a requirement, not a guideline.** Code that breaks it is not merged.
+
+hud is built from small modules. Each has one job and knows nothing about the modules beside it. Dependencies point only downward.
+
+| Layer | Module | Its one job | May use |
+|---|---|---|---|
+| **Coordination** | `app` | Run the main loop and call the other modules in order | any module, HAL |
+| | `session` | Turn protocol messages into changes and queries, and UI events into messages | `protocol`, `store`, `state`, `style` |
+| **UI** | `layout` | Work out the size and position of nodes | `store`, `style`, `text` |
+| | `input` | Work out which node an input event affects, and how | `store`, `state` |
+| | `animation` | Work out animated values at a given time | `store`, `style` |
+| | `paint` | Turn nodes into a draw list | `store`, `style`, `text` |
+| | `access` | Describe nodes for screen readers | `store` |
+| **Blocks** | `state` | Define states and the transitions between them | `base` |
+| | `store` | Create, read, update and delete nodes, windows and assets | `base` |
+| | `style` | Resolve style inheritance, tokens and themes | `base` |
+| | `text` | Turn text and fonts into positioned glyphs | `base` |
+| | `image` | Decode image files to pixels | `base` |
+| | `protocol` | Convert between bytes and JSON-RPC messages | `base` |
+| **Base** | `base` | Memory, handles and plain data types shared by several modules | nothing |
+
+Every module may use `base`. The HAL backends sit behind the interface in [§10](#10-hardware-abstraction-layer-hal) and use only `base`.
+
+**Rules**
+
+1. **One job.** If a module's job cannot be stated in one short sentence, split it.
+2. **Downward only.** A module uses only what the table lists. Modules in the Blocks and UI layers never use others in their own layer.
+3. **No circular dependencies**, direct or indirect.
+4. **No hidden links.** A module does not call back into higher layers or share global variables. It takes data in and returns results.
+5. **Logic stays in its own module.** `store` does not decide whether a change is allowed. `state` does not save anything. `protocol` does not know what any method does.
+6. **One public header per module.** Everything else in the module is private.
+7. **Testable alone.** Each module's unit tests link only that module and what the table allows.
+8. **New dependencies are design changes.** They update the table above and are reviewed as such.
+
+**Example: pressing a button.** `state` and `store` never learn about each other. `input` uses both:
+
+1. `input` reads the control's current state from `store`. To `store`, it is just a value.
+2. `input` asks `state` what "normal, then pressed" leads to. `state` answers from its table and remembers nothing.
+3. `input` writes the new value to `store`.
+
+**Enforcement.** Each module is its own CMake library that declares its dependencies:
+
+- Including the header of an undeclared module fails to compile.
+- A circular dependency stops CMake from generating the build (`GLOBAL_DEPENDS_NO_CYCLES`).
+
+The build cannot judge whether logic is in the right module. That remains a matter for review.
+
 ## 6. Protocol
 
 ### 6.1 Transport
@@ -143,6 +213,7 @@ Threads exchange messages through queues and share no mutable state. The main th
 | `window.open` / `window.update` / `window.close` | Manage windows. |
 | `view.set` | Replace a window's whole view. |
 | `view.patch` | Apply a list of changes to a view. |
+| `state.get` | Return interaction state for a window or chosen nodes, optionally only what changed since a revision. |
 | `animation.play` / `animation.stop` | Run a keyframe animation. |
 | `dialog.open` | Show a native file or message dialog. The reply arrives when the user finishes. |
 | `clipboard.read` / `clipboard.write` | Use the clipboard. |
@@ -154,6 +225,8 @@ Any of these may be sent as a notification, without an `id`, if the host does no
 hud sends replies and one kind of notification, `event`. It never sends a request that the host must answer, which keeps host code simple.
 
 Node events are opt-in. A node lists the events it wants, so hover and mouse movement create no traffic unless requested.
+
+Events and replies about a window include its current revision.
 
 ### 6.4 Example
 
@@ -179,7 +252,7 @@ The user clicks the button, and the host responds with a patch:
 
 ```json
 {"jsonrpc":"2.0","method":"event","params":{
-  "window":"main","node":"save","type":"click"}}
+  "window":"main","revision":12,"node":"save","type":"click"}}
 
 {"jsonrpc":"2.0","method":"view.patch","params":{
   "window":"main",
@@ -187,6 +260,15 @@ The user clicks the button, and the host responds with a patch:
     {"op":"set","node":"status","props":{"text":"Saved"}},
     {"op":"set","node":"save","props":{"disabled":true}}
   ]}}
+```
+
+If the host has missed some events, it asks for what changed and gets only that:
+
+```json
+{"jsonrpc":"2.0","id":4,"method":"state.get","params":{"window":"main","since":12}}
+
+{"jsonrpc":"2.0","id":4,"result":{
+  "revision":15,"nodes":{"name":{"text":"Ann","focused":true}}}}
 ```
 
 Patch operations are `set`, `insert`, `remove` and `move`. Nodes are addressed by the IDs the host gave them, and nodes that are never addressed do not need one.
@@ -302,7 +384,7 @@ Text uses the same engine on every OS, so line breaks and sizes match everywhere
 - **Keyboard events** go to the focused node, then up through its parents. Tab order follows the tree unless overridden.
 - **Built-in behaviour** covers hover, press, focus, scrolling and text editing. It responds on the next frame regardless of how busy the host is.
 
-**Text fields** need care because the user and the host can change the same text at once. hud owns the text while it is being edited, including cursor, selection, undo and IME composition. Each `change` event carries a revision number. When the host sets the text, it includes the last revision it saw, and hud rejects the update if the user has typed since. Keystrokes are never lost to a late reply.
+**Text fields** need care because the user and the host can change the same text at once. hud owns the text while it is being edited, including cursor, selection, undo and IME composition. When the host sets the text, it includes the last window revision it saw ([§5.4](#54-state)), and hud rejects the update if the user has changed that field since. Keystrokes are never lost to a late reply.
 
 ### 8.4 Accessibility
 
@@ -457,10 +539,10 @@ Points to note:
 docs/            design and protocol documentation
 src/
   main.c         startup and shutdown
-  protocol/      JSON-RPC, validation, event queue
-  core/          nodes, styles, layout, input, animation
-  text/          fonts, shaping, line layout, glyph atlas
-  paint/         draw list
+  app/  session/
+  layout/  input/  animation/  paint/  access/
+  state/  store/  style/  text/  image/  protocol/
+  base/
   hal/
     hal.h        the two function tables
     win32/  macos/  linux/
@@ -471,6 +553,8 @@ tests/           unit, protocol, image and fuzz tests
 examples/        small host programs
 ```
 
+Each folder under `src/`, other than `hal/`, is one module from [§5.5](#55-module-boundaries).
+
 - **Language:** C11, with assembly and macOS Objective-C as described above.
 - **Build:** CMake with Clang on all platforms, so there is one compiler to support. Shaders are compiled to SPIR-V during the build.
 - **Releases:** tagged `vMAJOR.MINOR.PATCH`, with signed Windows and macOS binaries.
@@ -479,6 +563,7 @@ examples/        small host programs
 
 hud reads text and draws pixels, which makes it easy to test automatically.
 
+- **Unit tests:** each module is tested on its own, linked only with the modules it may use.
 - **Image tests:** a headless mode reads a recorded session, draws with the software renderer and compares the result with a saved image. It needs no display or GPU, so it runs on any CI machine.
 - **GPU tests:** the Vulkan backend is compared with the software renderer, allowing a small tolerance.
 - **Protocol tests:** recorded input is replayed and the replies and events are checked. A user's recorded session can become a regression test.
