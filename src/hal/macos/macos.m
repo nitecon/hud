@@ -230,8 +230,10 @@ static void make_menu(void)
     NSApp.mainMenu = bar;
 }
 
-static bool run(FILE *in, hal_handler handler, void *context)
+/* hit is not asked yet: every window has a title bar. */
+static bool run(FILE *in, hal_handler handler, hal_hit hit, void *context)
 {
+    (void)hit;
     /* Without a window server, AppKit cannot start. */
     CFDictionaryRef session = CGSessionCopyCurrentDictionary();
     if (!session)
@@ -294,8 +296,10 @@ static void stop(void)
              atStart:YES];
 }
 
-static hal_window *window_open(hud_handle node, hud_str title, double width, double height)
+/* title_bar is not followed yet. */
+static hal_window *window_open(hud_handle node, hud_str title, double width, double height, bool title_bar)
 {
+    (void)title_bar;
     platform.busy++;
     NSWindow *window = [[NSWindow alloc]
         initWithContentRect:NSMakeRect(0, 0, width, height)
@@ -366,6 +370,15 @@ static void window_present(hal_window *window, const uint32_t *pixels, int width
     CGColorSpaceRelease(space);
 }
 
+static void window_control(hal_window *window, hal_control control)
+{
+    NSWindow *ns = ((__bridge HudView *)window).window;
+    if (control == HAL_MINIMIZE)
+        [ns miniaturize:nil];
+    else
+        [ns zoom:nil];
+}
+
 const hal_platform macos_platform = {
     .run = run,
     .stop = stop,
@@ -373,4 +386,5 @@ const hal_platform macos_platform = {
     .window_close = window_close,
     .window_repaint = window_repaint,
     .window_present = window_present,
+    .window_control = window_control,
 };

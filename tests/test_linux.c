@@ -193,7 +193,7 @@ static void on_input(const hal_event *e)
     if (t.inputs == 1) {
         /* Three bytes, though the reader asks for more. */
         CHECK(e->bytes.len == 3 && memcmp(e->bytes.data, "abc", 3) == 0);
-        t.window = p->window_open(node, (hud_str){title, sizeof title - 1}, 300, 200);
+        t.window = p->window_open(node, (hud_str){title, sizeof title - 1}, 300, 200, true);
         CHECK(t.window);
         CHECK(t.resizes == 0); /* not inside the call */
         return;
@@ -316,7 +316,7 @@ static void test_window(void)
 {
     FILE *in = pipe_input(&t.write);
     put(t.write, "abc");
-    CHECK(p->run(in, handler, &t));
+    CHECK(p->run(in, handler, NULL, &t));
     CHECK(t.ended && t.close_requested && t.paints >= 1 && t.resizes == 2);
 
     /* The window outlives run: closing it is up to the caller. */
@@ -335,7 +335,7 @@ static void stop_on_input(void *context, const hal_event *e)
     if (*window)
         return;
     CHECK(e->type == HAL_INPUT);
-    *window = p->window_open(node, HUD_STR("hud test_linux"), 300, 200);
+    *window = p->window_open(node, HUD_STR("hud test_linux"), 300, 200, true);
     p->stop();
 }
 
@@ -347,7 +347,7 @@ static void test_stop_while_reading(void)
     put(write_end, "x");
     hal_window *window = NULL;
     double start = now();
-    CHECK(p->run(in, stop_on_input, &window));
+    CHECK(p->run(in, stop_on_input, NULL, &window));
     CHECK(window && now() - start < 2);
     p->window_close(window);
     close(write_end);
@@ -367,7 +367,7 @@ static void test_read_fails(void)
     FILE *in = fopen("/", "rb");
     CHECK(in);
     bool failed = false;
-    CHECK(p->run(in, expect_failure, &failed));
+    CHECK(p->run(in, expect_failure, NULL, &failed));
     CHECK(failed);
     fclose(in);
 }
@@ -387,7 +387,7 @@ static void test_no_display(void)
     CHECK(setenv("DISPLAY", ":4095", 1) == 0);
     int write_end;
     FILE *in = pipe_input(&write_end);
-    CHECK(!p->run(in, never, NULL));
+    CHECK(!p->run(in, never, NULL, NULL));
     close(write_end);
     fclose(in);
     CHECK(saved ? setenv("DISPLAY", saved, 1) == 0 : unsetenv("DISPLAY") == 0);

@@ -16,7 +16,8 @@ typedef struct hal_window hal_window;
 typedef enum {
     HAL_INPUT,           /* bytes: the next bytes read from the input */
     HAL_INPUT_ENDED,     /* failed: true if reading failed rather than reaching the end */
-    HAL_RESIZED,         /* width and height of the content in pixels, and the scale */
+    HAL_RESIZED,         /* width and height of the content in pixels, the scale, and
+                            maximized; also sent when only maximized changes */
     HAL_PAINT,           /* the content needs drawing and presenting */
     HAL_POINTER_MOVE,    /* x, y */
     HAL_POINTER_LEAVE,   /* the pointer left the window */
@@ -34,29 +35,53 @@ typedef struct {
     int width, height;
     float scale;       /* device pixels per logical unit */
     float x, y;        /* in logical units, from the content's top left */
+    bool maximized;
 } hal_event;
 
 typedef void (*hal_handler)(void *context, const hal_event *event);
+
+/* What a point of a window without a title bar is (architecture 7.6). */
+typedef enum {
+    HAL_PART_CONTENT,  /* what the window's content handles */
+    HAL_PART_DRAG,     /* moves the window, as a title bar does */
+    HAL_PART_MAXIMIZE  /* the maximize button, where Windows offers snap layouts */
+} hal_part;
+
+/* Answers at once what is at x, y, in logical units from the content's top
+   left, changing nothing. Asked only for windows without a title bar, on the
+   main thread, and never from inside the handler or a call to the table:
+   then the backend takes the answer to be HAL_PART_CONTENT. */
+typedef hal_part (*hal_hit)(void *context, hud_handle window, float x, float y);
+
+typedef enum {
+    HAL_MINIMIZE,
+    HAL_TOGGLE_MAXIMIZE /* maximizes, or restores a maximized window */
+} hal_control;
 
 typedef struct hal_platform {
     /* Reads the input on its own, delivering what arrives, and runs the event
        loop until stop is called. A chunk of input is delivered as soon as it
        arrives, and the next is read only after the handler returns. Events
        already on their way may still arrive after stop. Returns false if the
-       platform cannot start. Windows still open stay open. */
-    bool (*run)(FILE *in, hal_handler handler, void *context);
+       platform cannot start. Windows still open stay open. The handler and
+       hit are both given the context. */
+    bool (*run)(FILE *in, hal_handler handler, hal_hit hit, void *context);
     void (*stop)(void);
 
     /* Opens a window with content of width x height logical units, and
        reports its size in pixels with HAL_RESIZED before asking for paint.
-       Returns NULL on failure. */
-    hal_window *(*window_open)(hud_handle window, hud_str title, double width, double height);
+       Without a title bar, the content reaches the top edge, and hit says
+       which parts of it move the window. Returns NULL on failure. */
+    hal_window *(*window_open)(hud_handle window, hud_str title, double width, double height, bool title_bar);
     void (*window_close)(hal_window *window);
     /* Asks for HAL_PAINT. Many requests before it give one paint. */
     void (*window_repaint)(hal_window *window);
     /* Shows pixels, 0xAARRGGBB in rows from the top without padding, at the
        content's top left. */
     void (*window_present)(hal_window *window, const uint32_t *pixels, int width, int height);
+    /* Does what a window button does. A change of size is reported later
+       with HAL_RESIZED. */
+    void (*window_control)(hal_window *window, hal_control control);
 } hal_platform;
 
 #endif

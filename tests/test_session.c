@@ -568,6 +568,58 @@ static void test_window(void)
     end();
 }
 
+/* Architecture 7.6: a window without a title bar, the parts that move it,
+   and its buttons. */
+static void test_title_bar(void)
+{
+    begin_main();
+    /* Kept only when false. */
+    CHECK(!store_get(store, window("main"), HUD_KEY_TITLE_BAR));
+    OK("window.open", "{'window':'a','title':'','width':1,'height':1,'title_bar':true}", "{'revision':4}");
+    CHECK(!store_get(store, window("a"), HUD_KEY_TITLE_BAR));
+    OK("window.open", "{'window':'b','title':'','width':1,'height':1,'title_bar':false}", "{'revision':5}");
+    CHECK(hud_value_equal(*store_get(store, window("b"), HUD_KEY_TITLE_BAR), hud_bool(false)));
+    FAIL("window.open", "{'window':'c','title':'','width':1,'height':1,'title_bar':0}", "title_bar: must be true or false");
+    FAIL("window.open", "{'window':'c','title':'','width':1,'height':1,'title_bar':'no'}",
+         "title_bar: must be true or false");
+    FAIL("window.open", "{'window':'c','title':'','width':1,'height':1,'title_bar':null}",
+         "title_bar: must be true or false");
+    CHECK(!store_exists(store, window("c")));
+
+    /* drag_window on every surface but a button, which is a widget, and on a heading. */
+    OK("view.set",
+       "{'window':'main','root':{'type':'dock','id':'d','drag_window':true,'children':["
+       "{'type':'panel','id':'p','area':'top','drag_window':false,'children':["
+       "{'type':'heading','id':'h','text':'T','drag_window':true},{'type':'box','id':'x','drag_window':true},"
+       "{'type':'window_buttons','id':'w','color':'#FFFFFF'}]}]}}",
+       "{'revision':16}");
+    CHECK(value("d", HUD_KEY_DRAG_WINDOW)->as.boolean && !value("p", HUD_KEY_DRAG_WINDOW)->as.boolean);
+    CHECK(value("h", HUD_KEY_DRAG_WINDOW)->as.boolean && value("x", HUD_KEY_DRAG_WINDOW)->as.boolean);
+    CHECK(store_type(store, node("main", "w")) == 0x201 && value("w", HUD_KEY_COLOR)->as.number == (double)0xFFFFFFFF);
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'h','props':{'drag_window':null}}]}",
+       "{'revision':17}");
+    CHECK(!value("h", HUD_KEY_DRAG_WINDOW));
+    FAIL("view.set", "{'window':'main','root':{'type':'row','drag_window':true}}",
+         "root.drag_window: not a property of row");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'button','drag_window':true}]}}",
+         "root.children[0].drag_window: not a property of button");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'text','drag_window':true}]}}",
+         "root.children[0].drag_window: not a property of text");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'window_buttons','drag_window':true}]}}",
+         "root.children[0].drag_window: not a property of window_buttons");
+    FAIL("view.set", "{'window':'main','root':{'type':'panel','drag_window':1}}", "root.drag_window: must be true or false");
+
+    /* window_buttons has a color and nothing else. */
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'window_buttons','background':'#FFFFFF'}]}}",
+         "root.children[0].background: not a property of window_buttons");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'window_buttons','children':[]}]}}",
+         "root.children[0].children: window_buttons cannot have children");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'window_buttons','id':'q','on':['click']}]}}",
+         "root.children[0].on[0]: window_buttons has no event 'click'");
+    FAIL("view.set", "{'window':'main','root':{'type':'window_buttons'}}", "root.type: must be a layout, not 'window_buttons'");
+    end();
+}
+
 static void test_view_set(void)
 {
     char before[SNAPSHOT_SIZE], after[SNAPSHOT_SIZE];
@@ -1125,6 +1177,7 @@ int main(void)
     test_state_rules();
     test_initialize_errors();
     test_window();
+    test_title_bar();
     test_view_set();
     test_patch();
     test_patch_errors();

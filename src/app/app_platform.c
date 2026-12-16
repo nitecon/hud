@@ -1,5 +1,6 @@
 #include "app_private.h"
 #include "input.h"
+#include "widgets.h"
 
 #include <stdlib.h>
 
@@ -37,7 +38,8 @@ static const char *update_windows(app *a)
 
         hal_window *hal = a->platform->window_open(node, store_get(a->store, node, HUD_KEY_TITLE)->as.string,
                                                    store_get(a->store, node, HUD_KEY_WIDTH)->as.number,
-                                                   store_get(a->store, node, HUD_KEY_HEIGHT)->as.number);
+                                                   store_get(a->store, node, HUD_KEY_HEIGHT)->as.number,
+                                                   !store_get(a->store, node, HUD_KEY_TITLE_BAR));
         if (!hal)
             return "cannot open a window";
         if (a->window_count == a->window_capacity) {
@@ -80,6 +82,7 @@ static const char *window_event(app *a, const hal_event *event)
         w->scale = event->scale;
         store_set(a->store, w->node, HUD_KEY_WIDTH, hud_number(event->width / (double)event->scale));
         store_set(a->store, w->node, HUD_KEY_HEIGHT, hud_number(event->height / (double)event->scale));
+        store_set(a->store, w->node, HUD_KEY_MAXIMIZED, event->maximized ? hud_bool(true) : hud_none());
         a->platform->window_repaint(w->hal);
         return NULL;
     case HAL_PAINT:
@@ -95,6 +98,13 @@ static const char *window_event(app *a, const hal_event *event)
         size_t count;
         const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, &count);
         hud_handle clicked = input_pointer_event(a->store, placed, count, pointer[event->type], event->x, event->y);
+        /* Leaving and losing the capture have no position. */
+        bool at = event->type != HAL_POINTER_LEAVE && event->type != HAL_CAPTURE_LOST;
+        widgets_part part = widgets_pointer(a->store, placed, count, at ? event->x : -1, at ? event->y : -1, clicked);
+        if (part == WIDGETS_MINIMIZE || part == WIDGETS_MAXIMIZE)
+            a->platform->window_control(w->hal, part == WIDGETS_MINIMIZE ? HAL_MINIMIZE : HAL_TOGGLE_MAXIMIZE);
+        if (part == WIDGETS_CLOSE)
+            return app_send(a, session_close_requested(a->session, w->node));
         return app_send(a, session_click(a->session, clicked));
     }
     default:
@@ -123,9 +133,28 @@ static void on_event(void *context, const hal_event *event)
     }
 }
 
+/* What the window has at x, y: a part that moves it, its maximize button, or
+   content. Changes nothing in the store. */
+static hal_part on_hit(void *context, hud_handle window, float x, float y)
+{
+    app *a = context;
+    app_window *w = find(a, window);
+    if (a->stopping || !w)
+        return HAL_PART_CONTENT;
+    size_t count;
+    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, &count);
+    bool drag;
+    hud_handle widget = input_hit(a->store, placed, count, x, y, &drag);
+    for (size_t i = 0; i < count; i++)
+        if (hud_handle_equal(placed[i].node, widget) &&
+            widgets_part_at(a->store, placed[i], x, y) == WIDGETS_MAXIMIZE)
+            return HAL_PART_MAXIMIZE;
+    return drag ? HAL_PART_DRAG : HAL_PART_CONTENT;
+}
+
 const char *app_run_platform(app *a, FILE *in)
 {
-    if (!a->platform->run(in, on_event, a))
+    if (!a->platform->run(in, on_event, on_hit, a))
         a->error = "cannot start the platform";
     /* When the input ends, hud closes its windows and exits. */
     for (size_t i = 0; i < a->window_count; i++)

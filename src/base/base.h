@@ -64,8 +64,13 @@ typedef enum {
     HUD_KEY_DISABLED,
     HUD_KEY_ON_CLICK,
     HUD_KEY_TITLE,
+    HUD_KEY_TITLE_BAR, /* a window's: false when it has none, otherwise not set */
+    HUD_KEY_DRAG_WINDOW,
     HUD_KEY_TEXT, HUD_KEY_SIZE, HUD_KEY_COLOR,
-    HUD_KEY_WIDGET_STATE /* internal: kept by input, never set or read by the host */
+    /* Internal: never set or read by the host. */
+    HUD_KEY_WIDGET_STATE, /* kept by input */
+    HUD_KEY_WIDGET_PART,  /* kept by widgets: the part of a widget hovered or pressed */
+    HUD_KEY_MAXIMIZED     /* kept by app: true on a maximized window, otherwise not set */
 } hud_key;
 
 /* Keeps sizes well within what a float can add up. */

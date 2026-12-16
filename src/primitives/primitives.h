@@ -9,6 +9,9 @@ struct hud_store;
 struct hud_paint;
 struct text_engine;
 
+/* The color of text where none is given. */
+#define PRIMITIVES_TEXT_COLOR 0x111827FFu
+
 /* Finds a type of this module by name. NULL for a name the module does not own. */
 const hud_type *primitives_type(hud_str name);
 
@@ -46,5 +49,14 @@ void primitives_draw_cutting_box(const struct hud_store *store, struct hud_paint
 
 /* Draws a divider line filling the rectangle, in the divider's default color. */
 void primitives_draw_line(struct hud_paint *paint, hud_rect rect);
+
+/* Draws the rectangle filled with the color, each edge on the nearest whole
+   pixel: a highlight, or a stroke of a symbol. */
+void primitives_draw_rect(struct hud_paint *paint, hud_rect rect, uint32_t color);
+
+/* Draws one line of text centred in the rectangle, as a symbol. Returns false
+   if the text atlas is full, as paint_text does. */
+bool primitives_draw_centred_text(struct hud_paint *paint, struct text_engine *engine, hud_rect rect, hud_str text,
+                                  float size, uint32_t color);
 
 #endif

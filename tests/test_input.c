@@ -9,7 +9,7 @@
 enum { ROW = HUD_LAYOUT_TYPES, PANEL = HUD_LAYOUT_TYPES + 2, BUTTON = HUD_WIDGET_TYPES, BOX = HUD_PRIMITIVE_TYPES };
 
 static hud_store *s;
-static hud_placed placed[8];
+static hud_placed placed[16];
 static size_t count;
 
 static hud_handle add(hud_handle parent, uint16_t type, float x, float y, float w, float h)
@@ -248,6 +248,104 @@ static void test_cut_off(void)
     store_free(s);
 }
 
+static hud_handle hit(float x, float y, bool *drag)
+{
+    return input_hit(s, placed, count, x, y, drag);
+}
+
+/* A header that moves the window: a panel with drag_window, holding a heading
+   with text, a row with a text node and a button, and a raised box from
+   elsewhere drawn over part of it. */
+static void test_hit(void)
+{
+    enum { TEXT = HUD_PRIMITIVE_TYPES + 1, HEADING = HUD_PRIMITIVE_TYPES + 2 };
+    bool drag;
+    s = store_new();
+    count = 0;
+    window = store_create(s, NONE, NONE, HUD_WINDOW_TYPE, HUD_STR("main"));
+    hud_handle header = add(window, PANEL, 0, 0, 200, 40);
+    store_set(s, header, HUD_KEY_DRAG_WINDOW, hud_bool(true));
+    hud_handle heading = add(header, HEADING, 0, 0, 60, 40);
+    row = add(header, ROW, 60, 0, 140, 40);
+    add(row, TEXT, 60, 10, 30, 20);
+    b = add(row, BUTTON, 150, 0, 40, 40);
+    add(b, TEXT, 160, 10, 20, 20);
+    d = add(window, BOX, 100, 0, 30, 30);
+    hud_handle body = add(window, PANEL, 0, 40, 200, 60);
+
+    /* Through the heading's text, the row and its text, to the header. */
+    drag = false;
+    SAME(hit(10, 10, &drag), NONE);
+    CHECK(drag);
+    drag = false;
+    SAME(hit(70, 20, &drag), NONE);
+    CHECK(drag);
+    drag = false;
+    SAME(hit(95, 35, &drag), NONE);
+    CHECK(drag);
+
+    /* A heading can move the window on its own, in a header that does not. */
+    store_set(s, header, HUD_KEY_DRAG_WINDOW, hud_bool(false));
+    SAME(hit(10, 10, &drag), NONE);
+    CHECK(!drag);
+    store_set(s, heading, HUD_KEY_DRAG_WINDOW, hud_bool(true));
+    SAME(hit(10, 10, &drag), NONE);
+    CHECK(drag);
+    SAME(hit(70, 20, &drag), NONE);
+    CHECK(!drag);
+    store_set(s, header, HUD_KEY_DRAG_WINDOW, hud_bool(true));
+
+    /* A widget on it keeps its clicks, through its own children. */
+    SAME(hit(155, 5, &drag), b);
+    CHECK(!drag);
+    SAME(hit(165, 15, &drag), b);
+    CHECK(!drag);
+
+    /* The box drawn over the header does not move the window, below it it does. */
+    SAME(hit(110, 10, &drag), NONE);
+    CHECK(!drag);
+    SAME(hit(110, 35, &drag), NONE);
+    CHECK(drag);
+
+    /* The body, and nothing at all. */
+    SAME(hit(50, 50, &drag), NONE);
+    CHECK(!drag);
+    store_set(s, body, HUD_KEY_DRAG_WINDOW, hud_bool(true));
+    SAME(hit(50, 50, &drag), NONE);
+    CHECK(drag);
+    SAME(hit(250, 50, &drag), NONE);
+    CHECK(!drag);
+
+    /* Asking changes nothing. */
+    CHECK(state_of(b) == WIDGET_NORMAL);
+    store_free(s);
+}
+
+/* A panel with radius 10 that does not move the window cuts a child filling
+   it that does. */
+static void test_hit_cut_off(void)
+{
+    bool drag;
+    s = store_new();
+    count = 0;
+    window = store_create(s, NONE, NONE, HUD_WINDOW_TYPE, HUD_STR("main"));
+    hud_handle outer = add(window, PANEL, 0, 0, 40, 40);
+    store_set(s, outer, HUD_KEY_RADIUS, hud_number(10));
+    hud_handle inner = add(outer, PANEL, 0, 0, 40, 40);
+    placed[count - 1].clip = 0;
+    store_set(s, inner, HUD_KEY_DRAG_WINDOW, hud_bool(true));
+
+    SAME(hit(20, 20, &drag), NONE);
+    CHECK(drag);
+    SAME(hit(1, 1, &drag), NONE);
+    CHECK(!drag);
+    SAME(hit(39, 39, &drag), NONE);
+    CHECK(!drag);
+    SAME(hit(3, 3, &drag), NONE); /* just within the curve */
+    CHECK(drag);
+    store_free(s);
+}
+
 int main(void)
 {
     test_hover();
@@ -258,5 +356,7 @@ int main(void)
     test_cancel();
     test_deleted_while_pressed();
     test_cut_off();
+    test_hit();
+    test_hit_cut_off();
     return 0;
 }

@@ -186,10 +186,12 @@ static void add(hud_layout *layout, const hud_store *store, struct text_engine *
         .margin = number(store, node, HUD_KEY_MARGIN, 0),
         .set = {number(store, node, HUD_KEY_WIDTH, -1), number(store, node, HUD_KEY_HEIGHT, -1)},
     };
-    /* A primitive has no children, so its own content, such as text, is
-       measured here, once, as if it were their largest. */
+    /* Its own content, such as text, is measured here, once, as if it were
+       the largest of its children. */
     if (id >= HUD_PRIMITIVE_TYPES && (it->set[0] < 0 || it->set[1] < 0))
         primitives_measure(store, engine, node, layout->line, &it->max[0], &it->max[1]);
+    else if (id >= HUD_WIDGET_TYPES && (it->set[0] < 0 || it->set[1] < 0))
+        widgets_measure(store, node, &it->max[0], &it->max[1]);
     if (it->elevation > 0)
         layout->raised = true;
 
@@ -480,6 +482,11 @@ const hud_placed *layout_arrange(hud_layout *layout, const hud_store *store, str
     if (layout->raised)
         order_by_elevation(layout, *count);
     return layout->placed;
+}
+
+float layout_line(const hud_layout *layout)
+{
+    return layout->line;
 }
 
 /* Drawing */

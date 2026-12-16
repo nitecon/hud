@@ -42,8 +42,10 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("panel")));
     CHECK(type->id == 0x102);
     CHECK(type->has_children == true);
-    CHECK(type->property_count == 5);
+    CHECK(type->property_count == 6);
     CHECK(type->event_count == 0);
+    CHECK(hud_str_equal(type->properties[5].name, HUD_STR("drag_window")) &&
+          type->properties[5].key == HUD_KEY_DRAG_WINDOW && type->properties[5].kind == HUD_PROPERTY_BOOL);
     CHECK(hud_str_equal(type->properties[0].name, HUD_STR("padding")) && type->properties[0].key == HUD_KEY_PADDING &&
           type->properties[0].kind == HUD_PROPERTY_SIZE);
     CHECK(hud_str_equal(type->properties[1].name, HUD_STR("background")) && type->properties[1].key == HUD_KEY_BACKGROUND &&
@@ -61,8 +63,10 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("dock")));
     CHECK(type->id == 0x103);
     CHECK(type->has_children == true);
-    CHECK(type->property_count == 6);
+    CHECK(type->property_count == 7);
     CHECK(type->event_count == 0);
+    CHECK(hud_str_equal(type->properties[6].name, HUD_STR("drag_window")) &&
+          type->properties[6].key == HUD_KEY_DRAG_WINDOW && type->properties[6].kind == HUD_PROPERTY_BOOL);
     CHECK(hud_str_equal(type->properties[0].name, HUD_STR("padding")) && type->properties[0].key == HUD_KEY_PADDING &&
           type->properties[0].kind == HUD_PROPERTY_SIZE);
     CHECK(hud_str_equal(type->properties[1].name, HUD_STR("gap")) && type->properties[1].key == HUD_KEY_GAP &&
@@ -1129,6 +1133,53 @@ static void test_dock_elevation(void)
 
 /* Lines are a whole number of pixels thick, at least one, so at any scale
    every line is as thick, and none covers a section. */
+/* window_buttons measures itself: 138 x 32, stretched across a row or
+   column like any other child. */
+static void test_window_buttons(void)
+{
+    enum { WINDOW_BUTTONS = HUD_WIDGET_TYPES + 1 };
+    begin();
+    hud_handle w = window_bare("w", 400, 100);
+    hud_handle row = add(w, ROW);
+    hud_handle grow = add(row, BOX);
+    set(grow, HUD_KEY_GROW, 1);
+    hud_handle buttons = add(row, WINDOW_BUTTONS);
+    arrange(w);
+    CHECK(is_at(1, grow, 0, 0, 252, 100) && is_at(2, buttons, 262, 0, 138, 100));
+
+    /* In a column, the row is as tall as the buttons, or as it is set. */
+    hud_handle column = add(w, COLUMN);
+    store_move(s, row, column, NONE);
+    arrange(w);
+    CHECK(is_at(1, row, 0, 0, 400, 32) && is_at(3, buttons, 262, 0, 138, 32));
+    set(row, HUD_KEY_HEIGHT, 40);
+    arrange(w);
+    CHECK(is_at(3, buttons, 262, 0, 138, 40));
+
+    /* Across a column, and at a size of its own. */
+    store_move(s, buttons, column, NONE);
+    arrange(w);
+    CHECK(is_at(3, buttons, 0, 50, 400, 32));
+    set(buttons, HUD_KEY_WIDTH, 90);
+    set(buttons, HUD_KEY_HEIGHT, 20);
+    arrange(w);
+    CHECK(is_at(3, buttons, 0, 50, 90, 20));
+    end();
+}
+
+static void test_line(void)
+{
+    begin();
+    hud_handle w = window_new("w", 10, 10);
+    static const float scales[] = {1, 1.25f, 1.5f, 2, 3};
+    static const float pixels[] = {1, 1, 2, 2, 3};
+    for (size_t i = 0; i < sizeof scales / sizeof *scales; i++) {
+        arrange_at(w, scales[i]);
+        CHECK(near(layout_line(l), pixels[i] / scales[i]));
+    }
+    end();
+}
+
 static void test_line_thickness(void)
 {
     begin();
@@ -1378,6 +1429,8 @@ int main(void)
     test_elevation_order();
     test_elevation_many();
     test_dock_elevation();
+    test_window_buttons();
+    test_line();
 
     p = paint_new();
     test_draw();

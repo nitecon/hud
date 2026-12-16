@@ -28,6 +28,10 @@ void layout_free(hud_layout *layout); /* NULL is allowed */
 const hud_placed *layout_arrange(hud_layout *layout, const struct hud_store *store, struct text_engine *engine,
                                  float scale, hud_handle window, size_t *count);
 
+/* How thick lines are in the last layout_arrange, in logical units: a whole
+   number of pixels at its scale, at least one. */
+float layout_line(const hud_layout *layout);
+
 /* Finds a type of this module by name. NULL for a name the module does not own. */
 const hud_type *layout_type(hud_str name);
 

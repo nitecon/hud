@@ -14,7 +14,6 @@ static const hud_type *const types[] = {
 /* Defaults. A line is translucent, so it shows on white and on light grey. */
 #define TEXT_SIZE 14
 #define HEADING_SIZE 20
-#define TEXT_COLOR 0x111827FFu
 #define LINE_COLOR 0x00000026u
 
 const hud_type *primitives_type(hud_str name)
@@ -88,7 +87,7 @@ bool primitives_draw(const hud_store *store, hud_paint *paint, text_engine *engi
     if (size == 0)
         return true;
     return paint_text(paint, engine, rect, text_of(store, placed.node), size,
-                      (uint32_t)number(store, placed.node, HUD_KEY_COLOR, TEXT_COLOR));
+                      (uint32_t)number(store, placed.node, HUD_KEY_COLOR, PRIMITIVES_TEXT_COLOR));
 }
 
 /* A shadow in logical units. blur is twice the gaussian's standard deviation. */
@@ -154,4 +153,17 @@ void primitives_draw_cutting_box(const hud_store *store, hud_paint *paint, hud_p
 void primitives_draw_line(hud_paint *paint, hud_rect rect)
 {
     paint_line(paint, rect, LINE_COLOR);
+}
+
+void primitives_draw_rect(hud_paint *paint, hud_rect rect, uint32_t color)
+{
+    paint_box(paint, rect, 0, color);
+}
+
+bool primitives_draw_centred_text(hud_paint *paint, text_engine *engine, hud_rect rect, hud_str text, float size,
+                                  uint32_t color)
+{
+    float width = text_measure(engine, text, size).width;
+    return paint_text(paint, engine, (hud_rect){rect.x + (rect.width - width) / 2, rect.y, width, rect.height}, text,
+                      size, color);
 }

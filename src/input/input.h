@@ -28,4 +28,11 @@ typedef enum {
 hud_handle input_pointer_event(struct hud_store *store, const hud_placed *placed, size_t count,
                                input_pointer event, float x, float y);
 
+/* What is at x, y, by the rule input_pointer_event uses: from the topmost
+   node there upwards, the first that is a widget or has drag_window true.
+   Returns that widget, or HUD_NO_HANDLE, and sets *drag if it is a node that
+   moves the window. Changes nothing. */
+hud_handle input_hit(const struct hud_store *store, const hud_placed *placed, size_t count, float x, float y,
+                     bool *drag);
+
 #endif

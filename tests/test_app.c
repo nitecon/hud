@@ -313,24 +313,29 @@ static void test_snapshot_errors(void)
 
 
 /* A fake platform. run delivers a script of events, in which input is written
-   with ' for ", and records what app asks of it. */
+   with ' for ", and records what app asks of it. A step can instead ask what
+   is at a point of a window, between events, and check the answer. */
 
 typedef struct {
     hal_event_type type;
     const char *input; /* HAL_INPUT */
     int window;        /* index in fake_windows, for window events */
-    int width, height; /* HAL_RESIZED, with scale */
+    int width, height; /* HAL_RESIZED, with scale and maximized */
     float scale;
-    float x, y;        /* pointer events */
+    bool maximized;
+    float x, y;        /* pointer events, and hit */
     bool failed;       /* HAL_INPUT_ENDED */
+    bool hit;          /* instead of an event, asks hit at x, y and checks it gives part */
+    hal_part part;
 } step;
 
 struct hal_window {
     hud_handle node;
     char title[16];
     double width, height;
-    bool open;
+    bool open, title_bar;
     int closed_at; /* the step it was closed in */
+    int minimized, maximize_toggles; /* window_control calls */
     int repaints, presents;
     int image_width, image_height;
     uint32_t *image; /* a copy of the last one presented */
@@ -343,15 +348,23 @@ static int current_step;
 static hal_window fake_windows[4];
 static int fake_window_count;
 
-static bool fake_run(FILE *in, hal_handler handler, void *context)
+static bool fake_run(FILE *in, hal_handler handler, hal_hit hit, void *context)
 {
     (void)in;
     for (size_t i = 0; i < script_len && !stopped; i++) {
         const step *s = &script[i];
         static char text[MAX_TEXT];
         current_step = (int)i;
+        if (s->hit) {
+            CHECK(s->window < fake_window_count);
+            if (hit(context, fake_windows[s->window].node, s->x, s->y) != s->part) {
+                fprintf(stderr, "test_app.c: step %zu: hit at %g, %g is not %d\n", i, s->x, s->y, (int)s->part);
+                exit(1);
+            }
+            continue;
+        }
         hal_event e = {.type = s->type, .failed = s->failed, .width = s->width, .height = s->height,
-                       .scale = s->scale, .x = s->x, .y = s->y};
+                       .scale = s->scale, .maximized = s->maximized, .x = s->x, .y = s->y};
         if (s->type == HAL_INPUT) {
             snprintf(text, sizeof text, "%s", s->input);
             unquote(text);
@@ -371,13 +384,13 @@ static void fake_stop(void)
     stopped = true;
 }
 
-static hal_window *fake_open(hud_handle node, hud_str title, double width, double height)
+static hal_window *fake_open(hud_handle node, hud_str title, double width, double height, bool title_bar)
 {
     if (hud_str_equal(title, HUD_STR("fail")))
         return NULL;
     CHECK(fake_window_count < 4 && title.len < 16);
     hal_window *w = &fake_windows[fake_window_count++];
-    *w = (hal_window){.node = node, .width = width, .height = height, .open = true};
+    *w = (hal_window){.node = node, .width = width, .height = height, .open = true, .title_bar = title_bar};
     memcpy(w->title, title.data, title.len);
     return w;
 }
@@ -407,7 +420,16 @@ static void fake_present(hal_window *w, const uint32_t *pixels, int width, int h
     memcpy(w->image, pixels, size);
 }
 
-static const hal_platform fake = {fake_run, fake_stop, fake_open, fake_close, fake_repaint, fake_present};
+static void fake_control(hal_window *w, hal_control control)
+{
+    CHECK(w->open);
+    if (control == HAL_MINIMIZE)
+        w->minimized++;
+    else
+        w->maximize_toggles++;
+}
+
+static const hal_platform fake = {fake_run, fake_stop, fake_open, fake_close, fake_repaint, fake_present, fake_control};
 
 /* Runs the script with the fake platform and leaves what app wrote in output. */
 static int run_fake(const step *steps, size_t count)
@@ -590,6 +612,75 @@ static void test_platform_depth(void)
                             "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':31,'node':'b','type':'click'}}\n") == 0);
 }
 
+/* A window without a title bar: a header that moves it, with a heading that
+   grows and window_buttons at its right, 342 to 480 by 32, in black, over a
+   body that does not. */
+#define BAR_OPEN "{'jsonrpc':'2.0','id':2,'method':'window.open','params':{'window':'main','title':'M','width':480,'height':320,'title_bar':false}}\n"
+#define BAR_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'dock','children':[" \
+                 "{'type':'panel','area':'top','padding':0,'drag_window':true,'children':[{'type':'row','children':[" \
+                 "{'type':'heading','text':'Notes','size':13,'padding':6,'grow':1},{'type':'window_buttons','color':'#000000'}]}]}," \
+                 "{'type':'panel','children':[{'type':'button','id':'ok','on':['click'],'width':50,'height':20}]}]}}}\n"
+#define HIT(px, py, want) {.hit = true, .window = 0, .x = px, .y = py, .part = want}
+
+static void test_platform_title_bar(void)
+{
+    static const step steps[] = {
+        INPUT(INIT BAR_OPEN BAR_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        /* The header and its heading move the window, its buttons and the body do not. */
+        HIT(10, 10, HAL_PART_DRAG),
+        HIT(300, 30, HAL_PART_DRAG),
+        HIT(360, 16, HAL_PART_CONTENT),
+        HIT(400, 5, HAL_PART_MAXIMIZE),
+        HIT(433, 31, HAL_PART_MAXIMIZE),
+        HIT(460, 16, HAL_PART_CONTENT),
+        HIT(200, 100, HAL_PART_CONTENT),
+        HIT(20, 45, HAL_PART_CONTENT), /* the button in the body */
+        /* Minimize, then maximize. */
+        CLICK(360, 16),
+        CLICK(411, 16),
+        /* Pressed on minimize and released on close, or the other way: nothing. */
+        AT(HAL_POINTER_DOWN, 0, 360, 16),
+        AT(HAL_POINTER_UP, 0, 460, 16),
+        AT(HAL_POINTER_DOWN, 0, 460, 16),
+        AT(HAL_POINTER_MOVE, 0, 360, 16),
+        AT(HAL_POINTER_UP, 0, 360, 16),
+        /* Pressed and the capture lost. */
+        AT(HAL_POINTER_DOWN, 0, 411, 16),
+        ON(HAL_CAPTURE_LOST, 0),
+        AT(HAL_POINTER_UP, 0, 411, 16),
+        AT(HAL_POINTER_MOVE, 0, 200, 200),
+        /* Maximized at the same size, the button shows restore. */
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1, .maximized = true},
+        ON(HAL_PAINT, 0),
+        /* Close asks the host. */
+        CLICK(460, 16),
+        ENDED,
+    };
+    int code = RUN_SCRIPT(steps, INIT_REPLY "{'jsonrpc':'2.0','id':2,'result':{'revision':5}}\n"
+                                            "{'jsonrpc':'2.0','id':3,'result':{'revision':23}}\n"
+                                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':54,'type':'close_requested'}}\n");
+    CHECK(code == 0);
+    hal_window *w = &fake_windows[0];
+    CHECK(!w->title_bar && w->minimized == 1 && w->maximize_toggles == 1);
+    /* Restore: the back square starts 2 to the right of the front one, which
+       is 2 lower. The square of maximize would have its corner at 406, 11. */
+    CHECK(w->presents == 1 && w->image[11 * 480 + 406] == 0xFFFFFFFF && w->image[11 * 480 + 408] == 0xFF000000 &&
+          w->image[13 * 480 + 406] == 0xFF000000);
+
+    /* Hit is not asked for a window with a title bar, but answers alike. */
+    static const step plain[] = {
+        INPUT(INIT OPEN BAR_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        HIT(10, 10, HAL_PART_DRAG),
+        ON(HAL_PAINT, 0),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(plain, INIT_REPLY OPEN_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':22}}\n") == 0);
+    w = &fake_windows[0];
+    CHECK(w->title_bar && w->image[11 * 480 + 406] == 0xFF000000);
+}
+
 static void test_platform_windows(void)
 {
     static const step steps[] = {
@@ -656,6 +747,7 @@ int main(void)
     test_platform_click();
     test_platform_label();
     test_platform_depth();
+    test_platform_title_bar();
     test_platform_windows();
     test_platform_failures();
     for (int i = 0; i < fake_window_count; i++)

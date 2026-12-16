@@ -23,6 +23,11 @@ static bool is_version_1(hud_value v)
     return v.type == HUD_VALUE_NUMBER && v.as.number == 1;
 }
 
+static bool is_bool(hud_value v)
+{
+    return v.type == HUD_VALUE_BOOL;
+}
+
 static bool is_scale(hud_value v)
 {
     return v.type == HUD_VALUE_NUMBER && v.as.number >= 0.5 && v.as.number <= 4;
@@ -69,16 +74,17 @@ static bool initialize(hud_session *s, const protocol_json *params)
 
 static bool window_open(hud_session *s, const protocol_json *params)
 {
-    static const char *const members[] = {"window", "title", "width", "height", "padding", NULL};
+    static const char *const members[] = {"window", "title", "width", "height", "padding", "title_bar", NULL};
     static const char *const size = "must be a number above 0, up to 1000000";
-    hud_value name, title, width, height, padding = hud_none();
+    hud_value name, title, width, height, padding = hud_none(), title_bar = hud_bool(true);
 
     if (!session_only_members(s, params, members) ||
         !session_scalar_member(s, params, "window", true, session_is_name, SESSION_NAME, &name) ||
         !session_scalar_member(s, params, "title", true, session_is_string, "must be a string", &title) ||
         !session_scalar_member(s, params, "width", true, is_positive_size, size, &width) ||
         !session_scalar_member(s, params, "height", true, is_positive_size, size, &height) ||
-        !session_scalar_member(s, params, "padding", false, session_is_size, SESSION_SIZE, &padding))
+        !session_scalar_member(s, params, "padding", false, session_is_size, SESSION_SIZE, &padding) ||
+        !session_scalar_member(s, params, "title_bar", false, is_bool, "must be true or false", &title_bar))
         return false;
 
     if (store_exists(s->store, store_find(s->store, HUD_NO_HANDLE, name.as.string))) {
@@ -94,6 +100,8 @@ static bool window_open(hud_session *s, const protocol_json *params)
     store_set(s->store, window, HUD_KEY_HEIGHT, height);
     if (padding.type != HUD_VALUE_NONE)
         store_set(s->store, window, HUD_KEY_PADDING, padding);
+    if (!title_bar.as.boolean)
+        store_set(s->store, window, HUD_KEY_TITLE_BAR, title_bar);
     write_revision(s, window);
     return true;
 }

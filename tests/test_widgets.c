@@ -1,7 +1,9 @@
 #include "widgets.h"
 #include "paint.h"
+#include "state.h"
 #include "store.h"
 #include "test.h"
+#include "text.h"
 
 #include <string.h>
 
@@ -33,8 +35,16 @@ static void test_types(void)
     CHECK(hud_str_equal(type->events[0].name, HUD_STR("click")) && type->events[0].key == HUD_KEY_ON_CLICK);
     CHECK(type->padding == 10 && type->gap == 10);
 
+    /* window_buttons has a color, and no children or events. */
+    type = widgets_type(HUD_STR("window_buttons"));
+    CHECK(type && type->id == 0x201 && !type->has_children && type->property_count == 1 && type->event_count == 0);
+    CHECK(hud_str_equal(type->properties[0].name, HUD_STR("color")) && type->properties[0].key == HUD_KEY_COLOR &&
+          type->properties[0].kind == HUD_PROPERTY_COLOR);
+    CHECK(type->padding == 0 && type->gap == 0);
+    CHECK(widgets_type_by_id(0x201) == type);
+
     /* IDs are in this module's range and unique. */
-    static const char *const names[] = {"button"};
+    static const char *const names[] = {"button", "window_buttons"};
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
         hud_str name = {names[i], strlen(names[i])};
         type = widgets_type(name);
@@ -59,7 +69,7 @@ static void test_types(void)
     CHECK(!widgets_type_by_id(1));
     CHECK(!widgets_type_by_id(0x100));
     CHECK(!widgets_type_by_id(0x300));
-    CHECK(!widgets_type_by_id(0x201));
+    CHECK(!widgets_type_by_id(0x202));
 }
 
 static hud_store *s;
@@ -69,7 +79,7 @@ static hud_paint *p;
 static const hud_draw *draw(hud_handle node, size_t *count)
 {
     paint_begin(p, 2);
-    widgets_draw(s, p, (hud_placed){node, {1, 2, 30, 40}, HUD_NO_CLIP});
+    CHECK(widgets_draw(s, p, NULL, (hud_placed){node, {1, 2, 30, 40}, HUD_NO_CLIP}, 0.5f));
     return paint_list(p, count);
 }
 
@@ -125,6 +135,195 @@ static void test_draw(void)
     CHECK(count == 0);
 }
 
+static text_engine *engine;
+
+/* window_buttons, 138 x 32, at (100, 0) in a window. */
+static hud_handle buttons_window, buttons;
+static hud_placed buttons_placed;
+
+static void add_buttons(void)
+{
+    buttons_window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("b"));
+    buttons = store_create(s, buttons_window, HUD_NO_HANDLE, HUD_WIDGET_TYPES + 1, HUD_STR(""));
+    buttons_placed = (hud_placed){buttons, {100, 0, 138, 32}, HUD_NO_CLIP};
+}
+
+static void test_window_buttons_parts(void)
+{
+    float width, height;
+    add_buttons();
+    widgets_measure(s, buttons, &width, &height);
+    CHECK(width == 138 && height == 32);
+
+    /* Other nodes have no content of their own. */
+    hud_handle button = store_create(s, buttons_window, HUD_NO_HANDLE, HUD_WIDGET_TYPES + 0, HUD_STR(""));
+    widgets_measure(s, button, &width, &height);
+    CHECK(width == 0 && height == 0);
+    widgets_measure(s, HUD_NO_HANDLE, &width, &height);
+    CHECK(width == 0 && height == 0);
+
+    /* Three equal parts, whatever the width. */
+    CHECK(widgets_part_at(s, buttons_placed, 100, 0) == WIDGETS_MINIMIZE);
+    CHECK(widgets_part_at(s, buttons_placed, 145.9f, 31.9f) == WIDGETS_MINIMIZE);
+    CHECK(widgets_part_at(s, buttons_placed, 146, 10) == WIDGETS_MAXIMIZE);
+    CHECK(widgets_part_at(s, buttons_placed, 191.9f, 10) == WIDGETS_MAXIMIZE);
+    CHECK(widgets_part_at(s, buttons_placed, 192, 10) == WIDGETS_CLOSE);
+    CHECK(widgets_part_at(s, buttons_placed, 237.9f, 10) == WIDGETS_CLOSE);
+    hud_placed wide = {buttons, {0, 0, 300, 50}, HUD_NO_CLIP};
+    CHECK(widgets_part_at(s, wide, 99, 49) == WIDGETS_MINIMIZE && widgets_part_at(s, wide, 100, 0) == WIDGETS_MAXIMIZE &&
+          widgets_part_at(s, wide, 299, 0) == WIDGETS_CLOSE);
+
+    /* Outside, and other nodes. */
+    CHECK(widgets_part_at(s, buttons_placed, 99.9f, 10) == WIDGETS_NO_PART);
+    CHECK(widgets_part_at(s, buttons_placed, 238, 10) == WIDGETS_NO_PART);
+    CHECK(widgets_part_at(s, buttons_placed, 150, 32) == WIDGETS_NO_PART);
+    CHECK(widgets_part_at(s, buttons_placed, 150, -1) == WIDGETS_NO_PART);
+    CHECK(widgets_part_at(s, (hud_placed){button, {100, 0, 138, 32}, HUD_NO_CLIP}, 150, 10) == WIDGETS_NO_PART);
+    CHECK(widgets_part_at(s, (hud_placed){HUD_NO_HANDLE, {100, 0, 138, 32}, HUD_NO_CLIP}, 150, 10) == WIDGETS_NO_PART);
+    store_delete(s, buttons_window);
+}
+
+/* Gives the node the state input would, then follows the event. */
+static widgets_part pointer(int state, float x, float y, bool clicked)
+{
+    store_set(s, buttons, HUD_KEY_WIDGET_STATE, state == WIDGET_NORMAL ? hud_none() : hud_number(state));
+    return widgets_pointer(s, &buttons_placed, 1, x, y, clicked ? buttons : HUD_NO_HANDLE);
+}
+
+static int kept(void)
+{
+    const hud_value *value = store_get(s, buttons, HUD_KEY_WIDGET_PART);
+    return value ? (int)value->as.number : 0;
+}
+
+static void test_window_buttons_pointer(void)
+{
+    add_buttons();
+    /* Hovering follows the part under the pointer. */
+    CHECK(pointer(WIDGET_HOVERED, 120, 10, false) == WIDGETS_NO_PART && kept() == WIDGETS_MINIMIZE);
+    CHECK(pointer(WIDGET_HOVERED, 200, 10, false) == WIDGETS_NO_PART && kept() == WIDGETS_CLOSE);
+    CHECK(pointer(WIDGET_NORMAL, 300, 10, false) == WIDGETS_NO_PART && kept() == 0);
+    CHECK(!store_get(s, buttons, HUD_KEY_WIDGET_PART));
+
+    /* A press keeps its part, though the pointer moves, and clicks it if
+       released there. */
+    for (int part = WIDGETS_MINIMIZE; part <= WIDGETS_CLOSE; part++) {
+        float x = 100 + 46 * (float)part - 23;
+        CHECK(pointer(WIDGET_PRESSED, x, 10, false) == WIDGETS_NO_PART);
+        int pressed = kept();
+        CHECK(pressed != 0 && pressed != part);
+        CHECK(pointer(WIDGET_PRESSED, 300, 10, false) == WIDGETS_NO_PART && kept() == pressed);
+        CHECK(pointer(WIDGET_PRESSED, 101, 10, false) == WIDGETS_NO_PART && kept() == pressed);
+        CHECK(pointer(WIDGET_HOVERED, x, 10, true) == (widgets_part)part && kept() == part);
+    }
+
+    /* Pressed on one part and released on another: nothing. */
+    pointer(WIDGET_PRESSED, 120, 10, false);
+    CHECK(pointer(WIDGET_HOVERED, 200, 10, true) == WIDGETS_NO_PART && kept() == WIDGETS_CLOSE);
+    pointer(WIDGET_PRESSED, 200, 10, false);
+    CHECK(pointer(WIDGET_HOVERED, 120, 10, true) == WIDGETS_NO_PART && kept() == WIDGETS_MINIMIZE);
+
+    /* A click that input did not report, and a cancelled press. */
+    pointer(WIDGET_PRESSED, 120, 10, false);
+    CHECK(pointer(WIDGET_HOVERED, 120, 10, false) == WIDGETS_NO_PART);
+    pointer(WIDGET_PRESSED, 120, 10, false);
+    CHECK(pointer(WIDGET_NORMAL, -1, -1, false) == WIDGETS_NO_PART && kept() == 0);
+    CHECK(pointer(WIDGET_HOVERED, 120, 10, true) == WIDGETS_NO_PART);
+
+    /* Other nodes in the list are left alone. */
+    hud_handle button = store_create(s, buttons_window, HUD_NO_HANDLE, HUD_WIDGET_TYPES + 0, HUD_STR(""));
+    hud_placed list[] = {{button, {100, 0, 138, 32}, HUD_NO_CLIP}};
+    store_set(s, button, HUD_KEY_WIDGET_STATE, hud_number(WIDGET_PRESSED));
+    CHECK(widgets_pointer(s, list, 1, 120, 10, button) == WIDGETS_NO_PART);
+    CHECK(!store_get(s, button, HUD_KEY_WIDGET_PART));
+    store_delete(s, buttons_window);
+}
+
+static const hud_draw *draw_buttons(size_t *count)
+{
+    paint_begin(p, 1);
+    CHECK(widgets_draw(s, p, engine, buttons_placed, 1));
+    return paint_list(p, count);
+}
+
+static bool is_rect(const hud_draw *d, float x, float y, float width, float height, uint32_t color)
+{
+    return d->kind == HUD_DRAW_BOX && d->rect.x == x && d->rect.y == y && d->rect.width == width &&
+           d->rect.height == height && d->radius == 0 && d->color == color;
+}
+
+static void test_window_buttons_draw(void)
+{
+    size_t count;
+    const hud_draw *d;
+    add_buttons();
+
+    /* A line, a square and a glyph, in the text color, centred in their parts. */
+    d = draw_buttons(&count);
+    CHECK(count >= 6);
+    CHECK(is_rect(d, 118, 16, 10, 1, 0x111827FF));
+    CHECK(is_rect(d + 1, 164, 11, 10, 1, 0x111827FF) && is_rect(d + 2, 164, 20, 10, 1, 0x111827FF));
+    CHECK(is_rect(d + 3, 164, 12, 1, 8, 0x111827FF) && is_rect(d + 4, 173, 12, 1, 8, 0x111827FF));
+    /* The glyph is about 10 across, with a pixel at each side that is only partly covered. */
+    CHECK(count == 6 && d[5].kind == HUD_DRAW_GLYPH && d[5].color == 0x111827FF);
+    CHECK(d[5].rect.x >= 208 && d[5].rect.x + d[5].rect.width <= 222 && d[5].rect.width >= 10);
+    CHECK(d[5].rect.y >= 10 && d[5].rect.y + d[5].rect.height <= 22 && d[5].rect.height >= 9);
+    size_t plain = count;
+
+    /* Lines as thick as given. */
+    paint_begin(p, 2);
+    CHECK(widgets_draw(s, p, engine, buttons_placed, 1));
+    d = paint_list(p, &count);
+    CHECK(is_rect(d, 236, 31, 20, 2, 0x111827FF));
+
+    /* Hovered, the part has a light shade of the color behind it. */
+    store_set(s, buttons, HUD_KEY_COLOR, hud_number(0xFFFFFFFF));
+    store_set(s, buttons, HUD_KEY_WIDGET_STATE, hud_number(WIDGET_HOVERED));
+    store_set(s, buttons, HUD_KEY_WIDGET_PART, hud_number(WIDGETS_MAXIMIZE));
+    d = draw_buttons(&count);
+    CHECK(count == plain + 1 && is_rect(d, 118, 16, 10, 1, 0xFFFFFFFF) && is_rect(d + 1, 146, 0, 46, 32, 0xFFFFFF1A) &&
+          is_rect(d + 2, 164, 11, 10, 1, 0xFFFFFFFF));
+
+    /* Pressed, a stronger one. */
+    pointer(WIDGET_PRESSED, 150, 10, false);
+    d = draw_buttons(&count);
+    CHECK(count == plain + 1 && is_rect(d + 1, 146, 0, 46, 32, 0xFFFFFF33));
+
+    /* Close is red, with a white symbol, and a little lighter when pressed. */
+    store_set(s, buttons, HUD_KEY_COLOR, hud_number(0x000000FF));
+    pointer(WIDGET_HOVERED, 200, 10, false);
+    d = draw_buttons(&count);
+    CHECK(count == plain + 1 && is_rect(d + 5, 192, 0, 46, 32, 0xC42B1CFF) && d[6].kind == HUD_DRAW_GLYPH &&
+          d[6].color == 0xFFFFFFFF && d[0].color == 0x000000FF);
+    pointer(WIDGET_PRESSED, 200, 10, false);
+    d = draw_buttons(&count);
+    CHECK(count == plain + 1 && is_rect(d + 5, 192, 0, 46, 32, 0xC42B1CE6) && d[6].color == 0xFFFFFFFF);
+    pointer(WIDGET_NORMAL, -1, -1, false);
+
+    /* In a maximized window, maximize shows restore: the front square and
+       what shows of the one behind it. */
+    store_set(s, buttons_window, HUD_KEY_MAXIMIZED, hud_bool(true));
+    d = draw_buttons(&count);
+    CHECK(count == plain + 4);
+    CHECK(is_rect(d + 1, 166, 11, 8, 1, 0x000000FF) && is_rect(d + 2, 173, 12, 1, 7, 0x000000FF));
+    CHECK(is_rect(d + 3, 166, 12, 1, 1, 0x000000FF) && is_rect(d + 4, 172, 18, 1, 1, 0x000000FF));
+    CHECK(is_rect(d + 5, 164, 13, 8, 1, 0x000000FF) && is_rect(d + 6, 164, 20, 8, 1, 0x000000FF));
+    CHECK(is_rect(d + 7, 164, 14, 1, 6, 0x000000FF) && is_rect(d + 8, 171, 14, 1, 6, 0x000000FF));
+    store_set(s, buttons_window, HUD_KEY_MAXIMIZED, hud_none());
+
+    /* With the atlas full, it says so. Distinct glyphs of every size fill it. */
+    const text_glyph *glyphs;
+    size_t placed_count;
+    text_clear_atlas(engine);
+    for (int size = 200; size >= 8; size--)
+        text_place(engine, HUD_STR("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"), (float)size, 1,
+                   &glyphs, &placed_count);
+    paint_begin(p, 1);
+    CHECK(!widgets_draw(s, p, engine, buttons_placed, 1));
+    text_clear_atlas(engine);
+    store_delete(s, buttons_window);
+}
+
 int main(void)
 {
     test_types();
@@ -132,6 +331,11 @@ int main(void)
     s = store_new();
     p = paint_new();
     test_draw();
+    engine = text_new();
+    test_window_buttons_parts();
+    test_window_buttons_pointer();
+    test_window_buttons_draw();
+    text_free(engine);
     paint_free(p);
     store_free(s);
     return 0;

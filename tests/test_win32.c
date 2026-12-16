@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <fcntl.h>
 #include <io.h>
+#include <shellapi.h>
 
 #include "test.h"
 #include "win32.h"
@@ -70,7 +71,7 @@ static void on_input(const hal_event *e)
     if (t.inputs == 1) {
         /* Three bytes, though the reader asks for more. */
         CHECK(e->bytes.len == 3 && memcmp(e->bytes.data, "abc", 3) == 0);
-        t.window = p->window_open(node, HUD_STR("hud test_win32 \xC3\xA9"), 300, 200);
+        t.window = p->window_open(node, HUD_STR("hud test_win32 \xC3\xA9"), 300, 200, true);
         CHECK(t.window);
         t.hwnd = FindWindowW(L"hud", L"hud test_win32 é");
         CHECK(t.hwnd && IsWindowVisible(t.hwnd));
@@ -135,8 +136,9 @@ static void handler(void *context, const hal_event *e)
         on_paint();
         break;
     case HAL_POINTER_MOVE:
-        CHECK(!t.moved && same(e->x, 10.5f / t.scale) && same(e->y, 20.5f / t.scale));
-        t.moved = true;
+        /* The real pointer may cross the window too. */
+        if (same(e->x, 10.5f / t.scale) && same(e->y, 20.5f / t.scale))
+            t.moved = true;
         break;
     case HAL_POINTER_LEAVE:
         break; /* the real pointer is elsewhere */
@@ -179,7 +181,7 @@ static void test_window(void)
 {
     FILE *in = pipe_input(&t.write);
     put(t.write, "abc");
-    CHECK(p->run(in, handler, &t));
+    CHECK(p->run(in, handler, NULL, &t));
     CHECK(t.ended && t.close_requested && t.paints >= 1);
 
     /* The window outlives run: closing it is up to the caller. */
@@ -196,7 +198,7 @@ static void stop_on_input(void *context, const hal_event *e)
     if (*window)
         return;
     CHECK(e->type == HAL_INPUT);
-    *window = p->window_open(node, HUD_STR("hud test_win32"), 300, 200);
+    *window = p->window_open(node, HUD_STR("hud test_win32"), 300, 200, true);
     p->stop();
 }
 
@@ -208,7 +210,7 @@ static void test_stop_while_reading(void)
     put(write, "x");
     hal_window *window = NULL;
     ULONGLONG start = GetTickCount64();
-    CHECK(p->run(in, stop_on_input, &window));
+    CHECK(p->run(in, stop_on_input, NULL, &window));
     CHECK(window && GetTickCount64() - start < 2000);
     p->window_close(window);
     CloseHandle(write);
@@ -230,10 +232,176 @@ static void test_read_fails(void)
     FILE *in = _fdopen(_open_osfhandle((intptr_t)write, _O_RDONLY | _O_BINARY), "rb");
     CHECK(in);
     bool failed = false;
-    CHECK(p->run(in, expect_failure, &failed));
+    CHECK(p->run(in, expect_failure, NULL, &failed));
     CHECK(failed);
     fclose(in);
     CloseHandle(read);
+}
+
+/* A window without a title bar: its size, what Windows takes each part of it
+   to be, the pointer over its maximize button, and its buttons' commands. */
+static struct {
+    HANDLE write;
+    hal_window *window;
+    HWND hwnd;
+    float scale;
+    int resizes, hits;
+    RECT normal; /* the window, before it was maximized */
+    bool moved, pressed, released, restored, ended;
+} u;
+
+/* The content, in logical units: a header 30 tall that moves the window, with
+   a maximize button from 200 to 250. */
+static hal_part hit(void *context, hud_handle window, float x, float y)
+{
+    CHECK(context == &u && hud_handle_equal(window, node));
+    u.hits++;
+    if (y >= 30)
+        return HAL_PART_CONTENT;
+    return x >= 200 && x < 250 ? HAL_PART_MAXIMIZE : x < 200 ? HAL_PART_DRAG : HAL_PART_CONTENT;
+}
+
+/* What Windows takes the point to be, given in pixels from the content's top left. */
+static LRESULT hit_at(int x, int y)
+{
+    POINT at = {x, y};
+    ClientToScreen(u.hwnd, &at);
+    return SendMessageW(u.hwnd, WM_NCHITTEST, 0, MAKELPARAM(at.x, at.y));
+}
+
+static LPARAM screen_at(int x, int y)
+{
+    POINT at = {x, y};
+    ClientToScreen(u.hwnd, &at);
+    return MAKELPARAM(at.x, at.y);
+}
+
+static int px(float logical)
+{
+    return (int)(logical * u.scale);
+}
+
+/* Each runs from a timer, outside the handler, as Windows asks at any time. */
+static void CALLBACK check_normal(HWND hwnd, UINT message, UINT_PTR id, DWORD time)
+{
+    (void)hwnd, (void)message, (void)time;
+    KillTimer(NULL, id);
+    RECT r;
+    CHECK(GetClientRect(u.hwnd, &r) && r.right == px(300) && r.bottom == px(200));
+    int band = GetSystemMetricsForDpi(SM_CYFRAME, GetDpiForWindow(u.hwnd)) +
+               GetSystemMetricsForDpi(SM_CXPADDEDBORDER, GetDpiForWindow(u.hwnd));
+    int hits = u.hits;
+    /* The content's answers. */
+    CHECK(hit_at(px(50), px(20)) == HTCAPTION);
+    CHECK(hit_at(px(225), px(20)) == HTMAXBUTTON);
+    CHECK(hit_at(px(270), px(20)) == HTCLIENT);
+    CHECK(hit_at(px(100), px(100)) == HTCLIENT);
+    CHECK(u.hits == hits + 4);
+    /* The band along the top resizes, and so do the frame's sides and bottom,
+       outside the content, without asking. */
+    CHECK(hit_at(px(100), band - 1) == HTTOP && hit_at(1, 1) == HTTOPLEFT && hit_at(r.right - 2, 1) == HTTOPRIGHT);
+    CHECK(hit_at(-2, px(100)) == HTLEFT && hit_at(r.right + 1, px(100)) == HTRIGHT);
+    CHECK(hit_at(px(100), r.bottom + 1) == HTBOTTOM && hit_at(-2, r.bottom + 1) == HTBOTTOMLEFT &&
+          hit_at(r.right + 1, r.bottom + 1) == HTBOTTOMRIGHT);
+    CHECK(u.hits == hits + 4);
+
+    /* Pressing the maximize button, which Windows takes to be outside the
+       content, is pointer input like any other. */
+    GetWindowRect(u.hwnd, &u.normal);
+    PostMessageW(u.hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, screen_at(px(225), px(20)));
+    PostMessageW(u.hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON, screen_at(px(225), px(20)));
+    PostMessageW(u.hwnd, WM_LBUTTONUP, 0, MAKELPARAM(px(226), px(21)));
+}
+
+static void CALLBACK check_maximized(HWND hwnd, UINT message, UINT_PTR id, DWORD time)
+{
+    (void)hwnd, (void)message, (void)time;
+    KillTimer(NULL, id);
+    /* The content fills the work area, and its top moves the window. */
+    MONITORINFO monitor = {.cbSize = sizeof monitor};
+    CHECK(GetMonitorInfoW(MonitorFromWindow(u.hwnd, MONITOR_DEFAULTTONEAREST), &monitor));
+    RECT r;
+    POINT origin = {0, 0};
+    CHECK(GetClientRect(u.hwnd, &r) && ClientToScreen(u.hwnd, &origin));
+    RECT work = monitor.rcWork;
+    APPBARDATA bar = {.cbSize = sizeof bar};
+    if (!(SHAppBarMessage(ABM_GETSTATE, &bar) & ABS_AUTOHIDE))
+        CHECK(origin.x == work.left && origin.y == work.top && r.right == work.right - work.left &&
+              r.bottom == work.bottom - work.top);
+    CHECK(hit_at(px(50), 1) == HTCAPTION);
+    p->window_control(u.window, HAL_TOGGLE_MAXIMIZE);
+}
+
+static void CALLBACK check_minimized(HWND hwnd, UINT message, UINT_PTR id, DWORD time)
+{
+    (void)hwnd, (void)message, (void)time;
+    KillTimer(NULL, id);
+    CHECK(IsIconic(u.hwnd));
+    CloseHandle(u.write); /* the end of the input */
+}
+
+static void bar_handler(void *context, const hal_event *e)
+{
+    CHECK(context == &u);
+    switch (e->type) {
+    case HAL_INPUT:
+        u.window = p->window_open(node, HUD_STR("hud test_win32 bar"), 300, 200, false);
+        CHECK(u.window);
+        u.hwnd = FindWindowW(L"hud", L"hud test_win32 bar");
+        CHECK(u.hwnd && IsWindowVisible(u.hwnd));
+        break;
+    case HAL_RESIZED:
+        u.resizes++;
+        u.scale = e->scale;
+        if (u.resizes == 1) {
+            /* The size asked for, and inside the handler hit is not asked. */
+            CHECK(!e->maximized && e->width == (int)(300 * e->scale + 0.5f) && e->height == (int)(200 * e->scale + 0.5f));
+            CHECK(hit_at(px(50), px(20)) == HTCLIENT && u.hits == 0);
+            SetTimer(NULL, 0, 10, check_normal);
+        } else if (e->maximized) {
+            CHECK(u.released && !u.restored);
+            SetTimer(NULL, 0, 10, check_maximized);
+        } else if (!u.restored) {
+            /* Back to where it was. */
+            RECT r;
+            CHECK(GetWindowRect(u.hwnd, &r) && EqualRect(&r, &u.normal));
+            CHECK(e->width == (int)(300 * e->scale + 0.5f) && e->height == (int)(200 * e->scale + 0.5f));
+            u.restored = true;
+            p->window_control(u.window, HAL_MINIMIZE);
+            SetTimer(NULL, 0, 500, check_minimized);
+        }
+        break;
+    case HAL_POINTER_MOVE:
+        /* The real pointer may cross the window too. */
+        if (same(e->x, ((float)px(225) + 0.5f) / u.scale) && same(e->y, ((float)px(20) + 0.5f) / u.scale))
+            u.moved = true;
+        break;
+    case HAL_POINTER_DOWN:
+        CHECK(u.moved && GetCapture() == u.hwnd);
+        u.pressed = true;
+        break;
+    case HAL_POINTER_UP:
+        CHECK(u.pressed);
+        u.released = true;
+        p->window_control(u.window, HAL_TOGGLE_MAXIMIZE);
+        break;
+    case HAL_INPUT_ENDED:
+        u.ended = true;
+        p->stop();
+        break;
+    default:
+        break;
+    }
+}
+
+static void test_no_title_bar(void)
+{
+    FILE *in = pipe_input(&u.write);
+    put(u.write, "x");
+    CHECK(p->run(in, bar_handler, hit, &u));
+    CHECK(u.ended && u.restored && u.hits >= 4);
+    p->window_close(u.window);
+    fclose(in);
 }
 
 static DWORD WINAPI watchdog(void *unused)
@@ -250,5 +418,6 @@ int main(void)
     test_window();
     test_stop_while_reading();
     test_read_fails();
+    test_no_title_bar();
     return 0;
 }

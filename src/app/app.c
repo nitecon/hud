@@ -15,7 +15,8 @@ static bool paint_nodes(app *a, const hud_placed *placed, size_t count, float sc
     for (size_t i = 0; i < count; i++) {
         paint_node(a->paint, placed, i);
         layout_draw(a->layout, a->store, a->paint, i);
-        widgets_draw(a->store, a->paint, placed[i]);
+        if (!widgets_draw(a->store, a->paint, a->text, placed[i], layout_line(a->layout)))
+            complete = false;
         if (!primitives_draw(a->store, a->paint, a->text, placed[i]))
             complete = false;
     }

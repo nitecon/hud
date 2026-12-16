@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <io.h>
+#include <shellapi.h>
 
 #include "win32.h"
 
@@ -17,14 +18,18 @@ static const wchar_t class_name[] = L"hud";
 struct hal_window {
     HWND hwnd;
     hud_handle node;
+    bool title_bar;
     bool pressed;      /* the window has the capture for a press */
+    bool nonclient;    /* the pointer is over the window, outside what Windows takes as its client area */
     int width, height; /* the size last reported, in pixels */
     float scale;
+    bool maximized;    /* as last reported */
 };
 
 /* The one platform of the process: the main thread's, while run runs. */
 typedef struct {
     hal_handler handler;
+    hal_hit hit;
     void *context;
     int busy; /* inside the handler or a table function */
     HWND input; /* message-only window that the reader posts to */
@@ -57,12 +62,14 @@ static void send(hal_window *w, hal_event_type type, LPARAM lparam)
     if (type == HAL_RESIZED) {
         RECT r;
         float scale = (float)GetDpiForWindow(w->hwnd) / 96;
+        bool maximized = IsZoomed(w->hwnd) != 0;
         if (IsIconic(w->hwnd) || !GetClientRect(w->hwnd, &r) ||
-            (r.right == w->width && r.bottom == w->height && scale == w->scale))
+            (r.right == w->width && r.bottom == w->height && scale == w->scale && maximized == w->maximized))
             return;
         w->width = event.width = r.right;
         w->height = event.height = r.bottom;
         w->scale = event.scale = scale;
+        w->maximized = event.maximized = maximized;
     }
     /* The middle of the pixel. */
     event.x = ((float)GET_X_LPARAM(lparam) + 0.5f) / w->scale;
@@ -84,6 +91,83 @@ static LRESULT input_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
+/* The thickness of the resize frame, in pixels. */
+static int frame(HWND hwnd)
+{
+    UINT dpi = GetDpiForWindow(hwnd);
+    return GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+}
+
+/* Fits the content of a window without a title bar into the rectangle that
+   Windows proposes for the whole window: the sides and bottom keep their
+   resize frame, and the top has none. Maximized, the window reaches beyond
+   the screen by the frame on every side, so the top is inset by as much, and
+   a pixel is left free on an edge with a taskbar that hides itself, so that
+   it can still appear. */
+static void fit_content(HWND hwnd, RECT *r)
+{
+    LONG top = r->top;
+    DefWindowProcW(hwnd, WM_NCCALCSIZE, TRUE, (LPARAM)r);
+    r->top = top;
+    if (!IsZoomed(hwnd))
+        return;
+    r->top += frame(hwnd);
+
+    APPBARDATA bar = {.cbSize = sizeof bar};
+    if (!(SHAppBarMessage(ABM_GETSTATE, &bar) & ABS_AUTOHIDE))
+        return;
+    MONITORINFO monitor = {.cbSize = sizeof monitor};
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor))
+        return;
+    static const UINT edges[] = {ABE_TOP, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT};
+    for (size_t i = 0; i < sizeof edges / sizeof *edges; i++) {
+        bar.uEdge = edges[i];
+        bar.rc = monitor.rcMonitor;
+        if (!SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &bar))
+            continue;
+        if (edges[i] == ABE_TOP)
+            r->top++;
+        else if (edges[i] == ABE_BOTTOM)
+            r->bottom--;
+        else if (edges[i] == ABE_LEFT)
+            r->left++;
+        else
+            r->right--;
+    }
+}
+
+/* What Windows should take a point of a window without a title bar to be:
+   the resize frame at the sides and bottom, a band along the top, and then
+   what the content says. lparam is the point on the screen. */
+static LRESULT hit_test(hal_window *w, LPARAM lparam)
+{
+    LRESULT hit = DefWindowProcW(w->hwnd, WM_NCHITTEST, 0, lparam);
+    if (hit != HTCLIENT)
+        return hit;
+    POINT p = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    RECT r;
+    ScreenToClient(w->hwnd, &p);
+    GetClientRect(w->hwnd, &r);
+    int band = frame(w->hwnd);
+    if (!IsZoomed(w->hwnd) && p.y < band)
+        return p.x < band ? HTTOPLEFT : p.x >= r.right - band ? HTTOPRIGHT : HTTOP;
+    if (platform.busy || !platform.hit)
+        return HTCLIENT;
+    /* The middle of the pixel. */
+    hal_part part = platform.hit(platform.context, w->node, ((float)p.x + 0.5f) / w->scale,
+                                 ((float)p.y + 0.5f) / w->scale);
+    return part == HAL_PART_DRAG ? HTCAPTION : part == HAL_PART_MAXIMIZE ? HTMAXBUTTON : HTCLIENT;
+}
+
+/* The point of a non-client mouse message, on the screen, as a client mouse
+   message has it. */
+static LPARAM client_point(HWND hwnd, LPARAM lparam)
+{
+    POINT p = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    ScreenToClient(hwnd, &p);
+    return MAKELPARAM(p.x, p.y);
+}
+
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 {
     if (hwnd == platform.input)
@@ -95,6 +179,50 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
     switch (message) {
     case WM_HUD_LATER:
         send(w, (hal_event_type)wparam, lparam);
+        return 0;
+    case WM_NCCALCSIZE:
+        if (!wparam || w->title_bar)
+            break;
+        fit_content(hwnd, &((NCCALCSIZE_PARAMS *)lparam)->rgrc[0]);
+        return 0;
+    case WM_NCHITTEST:
+        if (w->title_bar)
+            break;
+        return hit_test(w, lparam);
+    /* Without a title bar, the content covers what Windows takes to be
+       outside the client area, where the content moves the window and over
+       its maximize button. The pointer is handled there as it is inside, and
+       over the button Windows draws and tracks no button of its own. */
+    case WM_NCMOUSEMOVE:
+        if (w->title_bar)
+            break;
+        if (!w->nonclient) {
+            TRACKMOUSEEVENT track = {sizeof track, TME_LEAVE | TME_NONCLIENT, hwnd, 0};
+            TrackMouseEvent(&track);
+            w->nonclient = true;
+        }
+        send(w, HAL_POINTER_MOVE, client_point(hwnd, lparam));
+        if (wparam != HTMAXBUTTON)
+            break;
+        return 0;
+    case WM_NCMOUSELEAVE:
+        if (w->nonclient) {
+            w->nonclient = false;
+            send(w, HAL_POINTER_LEAVE, 0);
+        }
+        break;
+    case WM_NCLBUTTONDOWN:
+    case WM_NCLBUTTONDBLCLK:
+        if (wparam != HTMAXBUTTON)
+            break;
+        SetCapture(hwnd);
+        w->pressed = true;
+        send(w, HAL_POINTER_DOWN, client_point(hwnd, lparam));
+        return 0;
+    case WM_NCLBUTTONUP:
+        if (wparam != HTMAXBUTTON)
+            break;
+        send(w, HAL_POINTER_UP, client_point(hwnd, lparam));
         return 0;
     case WM_SIZE:
         send(w, HAL_RESIZED, 0);
@@ -190,12 +318,13 @@ static bool register_class(void)
     return RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
 }
 
-static bool run(FILE *in, hal_handler handler, void *context)
+static bool run(FILE *in, hal_handler handler, hal_hit hit, void *context)
 {
     /* Fails if already set, which is fine. */
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     platform.handler = handler;
+    platform.hit = hit;
     platform.context = context;
     platform.busy = 0;
     platform.stopping = 0;
@@ -243,7 +372,7 @@ static wchar_t *to_wide(hud_str text)
     return wide;
 }
 
-static hal_window *window_open(hud_handle node, hud_str title, double width, double height)
+static hal_window *window_open(hud_handle node, hud_str title, double width, double height, bool title_bar)
 {
     const DWORD style = WS_OVERLAPPEDWINDOW;
     platform.busy++;
@@ -255,13 +384,19 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
     if (hwnd) {
         UINT dpi = GetDpiForWindow(hwnd);
         w = hud_realloc(NULL, 1, sizeof *w);
-        *w = (hal_window){.hwnd = hwnd, .node = node, .scale = (float)dpi / 96};
+        *w = (hal_window){.hwnd = hwnd, .node = node, .title_bar = title_bar, .scale = (float)dpi / 96};
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)w);
 
-        /* The size asked for is the content, rounded as a snapshot is. */
+        /* The size asked for is the content, rounded as a snapshot is.
+           Without a title bar, the content is the top of the window. The
+           frame is worked out again before the window is shown, so the
+           title bar it was made with is never seen. */
         RECT r = {0, 0, (LONG)(width * w->scale + 0.5), (LONG)(height * w->scale + 0.5)};
         AdjustWindowRectExForDpi(&r, style, FALSE, 0, dpi);
-        SetWindowPos(hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (!title_bar)
+            r.top = 0;
+        SetWindowPos(hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top,
+                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         ShowWindow(hwnd, SW_SHOWNORMAL);
         send(w, HAL_RESIZED, 0); /* later, as this is inside a call */
     }
@@ -297,6 +432,14 @@ static void window_present(hal_window *w, const uint32_t *pixels, int width, int
     ReleaseDC(w->hwnd, dc);
 }
 
+/* As the system's own buttons do, later, through the window's system menu
+   commands. */
+static void window_control(hal_window *w, hal_control control)
+{
+    WPARAM command = control == HAL_MINIMIZE ? SC_MINIMIZE : IsZoomed(w->hwnd) ? SC_RESTORE : SC_MAXIMIZE;
+    PostMessageW(w->hwnd, WM_SYSCOMMAND, command, 0);
+}
+
 const hal_platform win32_platform = {
     .run = run,
     .stop = stop,
@@ -304,4 +447,5 @@ const hal_platform win32_platform = {
     .window_close = window_close,
     .window_repaint = window_repaint,
     .window_present = window_present,
+    .window_control = window_control,
 };

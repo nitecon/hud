@@ -273,8 +273,10 @@ static void read_input(void)
         end_input(len < 0);
 }
 
-static bool run(FILE *in, hal_handler handler, void *context)
+/* hit is not asked yet: every window has a title bar. */
+static bool run(FILE *in, hal_handler handler, hal_hit hit, void *context)
 {
+    (void)hit;
     if (!x.display && !open_display())
         return false;
     platform.handler = handler;
@@ -323,7 +325,8 @@ static int to_pixels(double logical)
     return pixels < 1 ? 1 : pixels > 32767 ? 32767 : (int)pixels;
 }
 
-static hal_window *window_open(hud_handle node, hud_str title, double width, double height)
+/* title_bar is not followed yet. */
+static hal_window *window_open(hud_handle node, hud_str title, double width, double height, bool title_bar)
 {
     static const char class_hint[] = "hud\0hud"; /* instance and class */
     XSetWindowAttributes attributes = {
@@ -332,6 +335,7 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
         .event_mask = ExposureMask | StructureNotifyMask | ButtonPressMask | ButtonReleaseMask |
                       PointerMotionMask | LeaveWindowMask,
     };
+    (void)title_bar;
     hal_window *w = hud_realloc(NULL, 1, sizeof *w);
     *w = (hal_window){.next = x.windows, .node = node, .width = to_pixels(width), .height = to_pixels(height)};
     x.windows = w;
@@ -393,6 +397,13 @@ static void window_present(hal_window *w, const uint32_t *pixels, int width, int
     x.XPutImage(x.display, w->id, x.gc, &image, 0, 0, 0, 0, (unsigned)width, (unsigned)height);
 }
 
+/* Not done yet: it needs requests to the window manager. */
+static void window_control(hal_window *w, hal_control control)
+{
+    (void)w;
+    (void)control;
+}
+
 const hal_platform linux_platform = {
     .run = run,
     .stop = stop,
@@ -400,4 +411,5 @@ const hal_platform linux_platform = {
     .window_close = window_close,
     .window_repaint = window_repaint,
     .window_present = window_present,
+    .window_control = window_control,
 };

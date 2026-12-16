@@ -15,8 +15,10 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("box")));
     CHECK(type->id == 0x300);
     CHECK(type->has_children == false);
-    CHECK(type->property_count == 4);
+    CHECK(type->property_count == 5);
     CHECK(type->event_count == 0);
+    CHECK(hud_str_equal(type->properties[4].name, HUD_STR("drag_window")) &&
+          type->properties[4].key == HUD_KEY_DRAG_WINDOW && type->properties[4].kind == HUD_PROPERTY_BOOL);
     CHECK(hud_str_equal(type->properties[0].name, HUD_STR("background")) && type->properties[0].key == HUD_KEY_BACKGROUND &&
           type->properties[0].kind == HUD_PROPERTY_COLOR);
     CHECK(hud_str_equal(type->properties[1].name, HUD_STR("radius")) && type->properties[1].key == HUD_KEY_RADIUS &&
@@ -46,8 +48,10 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("heading")));
     CHECK(type->id == 0x302);
     CHECK(type->has_children == false);
-    CHECK(type->property_count == 5);
+    CHECK(type->property_count == 6);
     CHECK(type->event_count == 0);
+    CHECK(hud_str_equal(type->properties[5].name, HUD_STR("drag_window")) &&
+          type->properties[5].key == HUD_KEY_DRAG_WINDOW && type->properties[5].kind == HUD_PROPERTY_BOOL);
     CHECK(hud_str_equal(type->properties[0].name, HUD_STR("text")) && type->properties[0].key == HUD_KEY_TEXT &&
           type->properties[0].kind == HUD_PROPERTY_STRING);
     CHECK(hud_str_equal(type->properties[1].name, HUD_STR("size")) && type->properties[1].key == HUD_KEY_SIZE &&

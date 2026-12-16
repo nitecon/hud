@@ -121,7 +121,7 @@ static void on_input(const hal_event *e)
     if (t.inputs == 1) {
         /* Three bytes, though the reader asks for more. */
         CHECK(e->bytes.len == 3 && memcmp(e->bytes.data, "abc", 3) == 0);
-        t.window = p->window_open(node, HUD_STR("hud test_macos \xC3\xA9"), 300, 200);
+        t.window = p->window_open(node, HUD_STR("hud test_macos \xC3\xA9"), 300, 200, true);
         CHECK(t.window);
         for (NSWindow *window in NSApp.windows)
             if ([window.title isEqualToString:@"hud test_macos é"])
@@ -238,7 +238,7 @@ static void test_window(void)
 {
     FILE *in = pipe_input(&t.write);
     put(t.write, "abc");
-    CHECK(p->run(in, handler, &t));
+    CHECK(p->run(in, handler, NULL, &t));
     CHECK(t.ended && t.close_requests == 2 && t.paints >= 1);
 
     /* The window outlives run: closing it is up to the caller. */
@@ -255,7 +255,7 @@ static void stop_on_input(void *context, const hal_event *e)
     if (*window)
         return;
     CHECK(e->type == HAL_INPUT);
-    *window = p->window_open(node, HUD_STR("hud test_macos"), 300, 200);
+    *window = p->window_open(node, HUD_STR("hud test_macos"), 300, 200, true);
     p->stop();
 }
 
@@ -267,7 +267,7 @@ static void test_stop_while_reading(void)
     put(write_end, "x");
     hal_window *window = NULL;
     double start = now();
-    CHECK(p->run(in, stop_on_input, &window));
+    CHECK(p->run(in, stop_on_input, NULL, &window));
     CHECK(window && now() - start < 2);
     p->window_close(window);
     close(write_end);
@@ -287,7 +287,7 @@ static void test_read_fails(void)
     FILE *in = fdopen(open(".", O_RDONLY), "rb");
     CHECK(in);
     bool failed = false;
-    CHECK(p->run(in, expect_failure, &failed));
+    CHECK(p->run(in, expect_failure, NULL, &failed));
     CHECK(failed);
     fclose(in);
 }

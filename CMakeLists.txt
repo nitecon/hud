@@ -150,11 +150,11 @@ set_source_files_properties(src/text/font.c PROPERTIES
 
 hud_module(paint text)
 hud_module(primitives paint store text)
-hud_module(widgets primitives store)
+hud_module(widgets primitives store state)
 hud_module(layout widgets primitives store)
 # These tests read the draw list that their module fills through primitives,
 # and the layout test measures text with an engine of its own.
-target_link_libraries(test_widgets PRIVATE paint)
+target_link_libraries(test_widgets PRIVATE paint text)
 target_link_libraries(test_layout PRIVATE paint text)
 hud_module(session layout widgets primitives protocol store state)
 
@@ -173,8 +173,8 @@ target_link_libraries(hal INTERFACE base)
 
 if(WIN32)
   hud_module(hal/win32 hal)
-  target_link_libraries(win32 PRIVATE user32 gdi32)
-  target_link_libraries(test_win32 PRIVATE user32 gdi32)
+  target_link_libraries(win32 PRIVATE user32 gdi32 shell32)
+  target_link_libraries(test_win32 PRIVATE user32 gdi32 shell32)
 endif()
 
 # libX11 is loaded at run time, so the build needs neither it nor its headers.
