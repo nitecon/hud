@@ -26,10 +26,31 @@ if(HUD_SANITIZE)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
+enable_testing()
+
+# Declares the module in src/<name> and its test, tests/test_<name>.c. Every
+# module may use base. Any other module it uses must be listed, and is linked
+# PRIVATE so that its header does not become visible to others.
+function(hud_module name)
+  file(GLOB sources CONFIGURE_DEPENDS src/${name}/*.c)
+  add_library(${name} STATIC ${sources})
+  target_include_directories(${name} PUBLIC src/${name})
+  if(NOT name STREQUAL "base")
+    target_link_libraries(${name} PUBLIC base)
+  endif()
+  target_link_libraries(${name} PRIVATE ${ARGN})
+
+  add_executable(test_${name} tests/test_${name}.c)
+  target_link_libraries(test_${name} PRIVATE ${name} ${ARGN})
+  add_test(NAME ${name} COMMAND test_${name})
+endfunction()
+
+hud_module(base)
+hud_module(state)
+hud_module(store)
+
 add_executable(hud src/main.c)
 target_compile_definitions(hud PRIVATE HUD_VERSION="${PROJECT_VERSION}")
-
-enable_testing()
 add_test(NAME version COMMAND hud --version)
 set_tests_properties(version PROPERTIES
   PASS_REGULAR_EXPRESSION "^hud ${PROJECT_VERSION}[\r\n]+$")

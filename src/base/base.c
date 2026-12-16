@@ -1,0 +1,62 @@
+#include "base.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void *hud_realloc(void *block, size_t count, size_t item_size)
+{
+    size_t size = count * item_size;
+    bool overflow = item_size != 0 && size / item_size != count;
+    void *result = overflow ? NULL : realloc(block, size ? size : 1);
+
+    if (!result) {
+        fputs("hud: out of memory\n", stderr);
+        exit(1);
+    }
+    return result;
+}
+
+bool hud_str_equal(hud_str a, hud_str b)
+{
+    return a.len == b.len && (a.len == 0 || memcmp(a.data, b.data, a.len) == 0);
+}
+
+bool hud_handle_equal(hud_handle a, hud_handle b)
+{
+    return a.index == b.index && a.generation == b.generation;
+}
+
+hud_value hud_none(void)
+{
+    return (hud_value){.type = HUD_VALUE_NONE};
+}
+
+hud_value hud_bool(bool value)
+{
+    return (hud_value){.type = HUD_VALUE_BOOL, .as.boolean = value};
+}
+
+hud_value hud_number(double value)
+{
+    return (hud_value){.type = HUD_VALUE_NUMBER, .as.number = value};
+}
+
+hud_value hud_string(hud_str value)
+{
+    return (hud_value){.type = HUD_VALUE_STRING, .as.string = value};
+}
+
+bool hud_value_equal(hud_value a, hud_value b)
+{
+    if (a.type != b.type)
+        return false;
+
+    switch (a.type) {
+    case HUD_VALUE_NONE:   return true;
+    case HUD_VALUE_BOOL:   return a.as.boolean == b.as.boolean;
+    case HUD_VALUE_NUMBER: return a.as.number == b.as.number;
+    case HUD_VALUE_STRING: return hud_str_equal(a.as.string, b.as.string);
+    }
+    return false;
+}
