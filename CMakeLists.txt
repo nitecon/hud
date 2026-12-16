@@ -5,7 +5,11 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET 26.0)
 set(CMAKE_OSX_ARCHITECTURES arm64)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-project(hud VERSION 0.1.0 LANGUAGES C)
+# HarfBuzz is C++. It is compiled by the same clang driver as the C code, which
+# links no C++ runtime library, so hud needs none.
+set(CMAKE_CXX_COMPILER "${CMAKE_C_COMPILER}")
+
+project(hud VERSION 0.1.0 LANGUAGES C CXX)
 
 # AppKit is used from Objective-C, in src/hal/macos only.
 if(APPLE)
@@ -85,6 +89,60 @@ target_include_directories(image SYSTEM PRIVATE third_party/stb)
 # yyjson is private to protocol, so it is not passed to hud_module.
 hud_module(protocol)
 target_link_libraries(protocol PRIVATE yyjson)
+
+# FreeType, HarfBuzz and the Inter font are vendored and unmodified, private to
+# text, and keep only the files used here. As system headers, our warnings do
+# not apply to them.
+#   FreeType 2.15.0, from https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz
+#     (sha256 93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5,
+#     signed by key E3067470 7856409F F1948010 BE6C3AAC 63AD8E3F).
+#   HarfBuzz 15.2.0, from https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz
+#     (sha256 e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb).
+#   Inter 4.1, extras/ttf/Inter-Regular.ttf and LICENSE.txt from
+#     https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip
+#     (sha256 9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e).
+# FreeType loads TrueType outlines and draws them in greyscale, and nothing
+# else: src/text/ft_options.h and ft_modules.h turn the rest off.
+add_library(freetype STATIC
+  third_party/freetype/src/base/ftbase.c
+  third_party/freetype/src/base/ftdebug.c
+  third_party/freetype/src/base/ftinit.c
+  third_party/freetype/src/base/ftsystem.c
+  third_party/freetype/src/sfnt/sfnt.c
+  third_party/freetype/src/smooth/smooth.c
+  third_party/freetype/src/truetype/truetype.c)
+target_include_directories(freetype SYSTEM PUBLIC third_party/freetype/include)
+target_include_directories(freetype PRIVATE src/text)
+target_compile_definitions(freetype
+  PUBLIC "FT_CONFIG_OPTIONS_H=<ft_options.h>" "FT_CONFIG_MODULES_H=<ft_modules.h>"
+  PRIVATE FT2_BUILD_LIBRARY)
+target_compile_options(freetype PRIVATE -w)
+
+# HarfBuzz is built from its single combined source, with its own font
+# functions, so it does not use FreeType. It needs no C++ runtime without
+# exceptions, RTTI and thread-safe statics. Like FreeType, it reads no settings
+# from the environment.
+add_library(harfbuzz STATIC third_party/harfbuzz/src/harfbuzz.cc)
+target_include_directories(harfbuzz SYSTEM PUBLIC third_party/harfbuzz/src)
+set_target_properties(harfbuzz PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_compile_options(harfbuzz PRIVATE -w -fno-exceptions -fno-rtti -fno-threadsafe-statics)
+target_compile_definitions(harfbuzz PRIVATE HB_NO_GETENV)
+if(NOT WIN32)
+  target_compile_definitions(harfbuzz PRIVATE HAVE_PTHREAD)
+endif()
+
+hud_module(text)
+target_link_libraries(text PRIVATE freetype harfbuzz)
+# Both use the maths library, which is separate there.
+if(UNIX AND NOT APPLE)
+  target_link_libraries(harfbuzz PRIVATE m)
+  target_link_libraries(text PRIVATE m)
+endif()
+# The font is copied in by the assembler, so the build must be told about it.
+set(inter_font ${CMAKE_SOURCE_DIR}/third_party/inter/Inter-Regular.ttf)
+set_source_files_properties(src/text/font.c PROPERTIES
+  COMPILE_DEFINITIONS TEXT_INTER_PATH="${inter_font}"
+  OBJECT_DEPENDS ${inter_font})
 
 hud_module(paint)
 hud_module(primitives paint store)

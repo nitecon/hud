@@ -54,3 +54,11 @@ printf '%s\n' \
 The last reply is `{"jsonrpc":"2.0","id":4,"result":{"revision":10,"width":640,"height":400,"png":"iVBORw0KGgo..."}}`.
 
 The image tests in `tests/images` work the same way. After a change that is meant to alter them, look at the new images and save them with `python tests/image_test.py --update build/release/hud`.
+
+## Third-party code
+
+hud includes the following, each under its own licence in `third_party/`:
+
+- **FreeType**, under the FreeType License (`third_party/freetype/docs/FTL.TXT`). Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
+- **HarfBuzz**, under the "Old MIT" licence (`third_party/harfbuzz/COPYING`).
+- **Inter**, the default font, under the SIL Open Font License 1.1 (`third_party/inter/LICENSE.txt`). Copyright © 2016 The Inter Project Authors.

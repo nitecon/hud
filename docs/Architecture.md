@@ -625,8 +625,8 @@ src/
     hal.h        the two function tables
     win32/  macos/  linux/
     vulkan/  software/
-assets/          default font, default styles, shaders
-third_party/     pinned library sources
+assets/          default styles, shaders
+third_party/     pinned library sources, and the default font
 tests/           unit, protocol, image and fuzz tests
 examples/        small host programs
 ```
