@@ -127,7 +127,11 @@ target_include_directories(harfbuzz SYSTEM PUBLIC third_party/harfbuzz/src)
 set_target_properties(harfbuzz PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(harfbuzz PRIVATE -w -fno-exceptions -fno-rtti -fno-threadsafe-statics)
 target_compile_definitions(harfbuzz PRIVATE HB_NO_GETENV)
-if(NOT WIN32)
+if(WIN32)
+  # Microsoft's C++ headers refuse any Clang older than the one they ship with.
+  # HarfBuzz needs only their basic parts, which work with older ones.
+  target_compile_definitions(harfbuzz PRIVATE _ALLOW_COMPILER_AND_STL_VERSION_MISMATCH)
+else()
   target_compile_definitions(harfbuzz PRIVATE HAVE_PTHREAD)
 endif()
 
