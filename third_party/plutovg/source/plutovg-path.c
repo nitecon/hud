@@ -144,6 +144,11 @@ void plutovg_path_arc_to(plutovg_path_t* path, float rx, float ry, float angle, 
 
     float rxrx = rx * rx;
     float ryry = ry * ry;
+    /* hud: a radius too small to square, drawn as a line, not a division by zero */
+    if(rxrx == 0.f || ryry == 0.f) {
+        plutovg_path_line_to(path, x, y);
+        return;
+    }
     float dxdx = dx * dx;
     float dydy = dy * dy;
     float radius = dxdx / rxrx + dydy / ryry;
@@ -163,6 +168,11 @@ void plutovg_path_arc_to(plutovg_path_t* path, float rx, float ry, float angle, 
     float dx1 = x2 - x1;
     float dy1 = y2 - y1;
     float d = dx1 * dx1 + dy1 * dy1;
+    /* hud: ends too close to tell apart once scaled, drawn as a line */
+    if(!(d > 0.f)) {
+        plutovg_path_line_to(path, x, y);
+        return;
+    }
     float scale_sq = 1.f / d - 0.25f;
     if(scale_sq < 0.f) scale_sq = 0.f;
     float scale = sqrtf(scale_sq);
@@ -183,7 +193,13 @@ void plutovg_path_arc_to(plutovg_path_t* path, float rx, float ry, float angle, 
         th_arc -= PLUTOVG_TWO_PI;
     plutovg_matrix_init_rotate(&matrix, angle);
     plutovg_matrix_scale(&matrix, rx, ry);
-    int segments = (int)(ceilf(fabsf(th_arc / (PLUTOVG_HALF_PI + 0.001f))));
+    float pieces = ceilf(fabsf(th_arc / (PLUTOVG_HALF_PI + 0.001f)));
+    if(!(pieces <= 4.f)) { /* hud: NaN, from sizes out of range */
+        plutovg_path_line_to(path, x, y);
+        return;
+    }
+
+    int segments = (int)pieces;
     for(int i = 0; i < segments; i++) {
         float th_start = th1 + i * th_arc / segments;
         float th_end = th1 + (i + 1) * th_arc / segments;
@@ -310,7 +326,7 @@ void plutovg_path_add_circle(plutovg_path_t* path, float cx, float cy, float r)
 void plutovg_path_add_arc(plutovg_path_t* path, float cx, float cy, float r, float a0, float a1, bool ccw)
 {
     float da = a1 - a0;
-    if(fabsf(da) > PLUTOVG_TWO_PI) {
+    if(!(fabsf(da) <= PLUTOVG_TWO_PI)) { /* hud: also NaN */
         da = PLUTOVG_TWO_PI;
     } else if(da != 0.f && ccw != (da < 0.f)) {
         da += PLUTOVG_TWO_PI * (ccw ? -1 : 1);
@@ -461,6 +477,8 @@ static inline void split_bezier(const bezier_t* b, bezier_t* first, bezier_t* se
     first->y4 = second->y1 = (first->y3 + second->y2) * 0.5f;
 }
 
+#define MAX_FLAT_LINES 1000000L /* hud */
+
 void plutovg_path_traverse_flatten(const plutovg_path_t* path, plutovg_path_traverse_func_t traverse_func, void* closure)
 {
     if(path->num_curves == 0) {
@@ -474,6 +492,9 @@ void plutovg_path_traverse_flatten(const plutovg_path_t* path, plutovg_path_trav
     plutovg_path_iterator_init(&it, path);
 
     bezier_t beziers[32];
+    /* hud: lines made so far. Past MAX_FLAT_LINES each curve left is cut no
+       further, as a huge curve could otherwise be cut into 2^31 lines. */
+    long lines = 0;
     plutovg_point_t points[3];
     plutovg_point_t current_point = {0, 0};
     while(plutovg_path_iterator_has_next(&it)) {
@@ -507,8 +528,9 @@ void plutovg_path_traverse_flatten(const plutovg_path_t* path, plutovg_path_trav
                     l = 1.f;
                 }
 
-                if(d < threshold*l || b == beziers + 31) {
+                if(d < threshold*l || b == beziers + 31 || lines >= MAX_FLAT_LINES) {
                     plutovg_point_t p = { b->x4, b->y4 };
+                    ++lines;
                     traverse_func(closure, PLUTOVG_PATH_COMMAND_LINE_TO, &p, 1);
                     --b;
                 } else {
@@ -528,6 +550,7 @@ typedef struct {
     float start_phase; float phase;
     int start_index; int index;
     bool start_toggle; bool toggle;
+    int pieces; /* hud: cut so far, up to PLUTOVG_MAX_DASH_PIECES */
     plutovg_point_t current_point;
     plutovg_path_traverse_func_t traverse_func;
     void* closure;
@@ -536,6 +559,11 @@ typedef struct {
 static void dash_traverse_func(void* closure, plutovg_path_command_t command, const plutovg_point_t* points, int npoints)
 {
     dasher_t* dasher = (dasher_t*)(closure);
+    if(dasher->pieces >= PLUTOVG_MAX_DASH_PIECES) { /* hud: the rest is solid */
+        dasher->traverse_func(dasher->closure, command, points, npoints);
+        return;
+    }
+
     if(command == PLUTOVG_PATH_COMMAND_MOVE_TO) {
         if(dasher->start_toggle)
             dasher->traverse_func(dasher->closure, PLUTOVG_PATH_COMMAND_MOVE_TO, points, npoints);
@@ -554,7 +582,16 @@ static void dash_traverse_func(void* closure, plutovg_path_command_t command, co
     float dist0 = sqrtf(dx*dx + dy*dy);
     float dist1 = 0.f;
     while(dist0 - dist1 > dasher->dashes[dasher->index % dasher->ndashes] - dasher->phase) {
-        dist1 += dasher->dashes[dasher->index % dasher->ndashes] - dasher->phase;
+        float step = dasher->dashes[dasher->index % dasher->ndashes] - dasher->phase;
+        /* hud: past the limit, or where a dash is too short to move on from
+           here, the rest of the path is solid. */
+        if(++dasher->pieces >= PLUTOVG_MAX_DASH_PIECES || (step > 0.f && dist1 + step <= dist1)) {
+            dasher->pieces = PLUTOVG_MAX_DASH_PIECES;
+            dasher->toggle = true;
+            break;
+        }
+
+        dist1 += step;
         float a = dist1 / dist0;
         plutovg_point_t p = { p0.x + a * dx, p0.y + a * dy };
         if(dasher->toggle) {
@@ -596,7 +633,10 @@ void plutovg_path_traverse_dashed(const plutovg_path_t* path, float offset, cons
         dasher.start_phase += dash_sum;
     dasher.start_index = 0;
     dasher.start_toggle = true;
-    while(dasher.start_phase > 0.f && dasher.start_phase >= dasher.dashes[dasher.start_index % dasher.ndashes]) {
+    /* hud: at most twice round the dashes, as one too short to change the
+       phase could otherwise repeat for ever. */
+    while(dasher.start_phase > 0.f && dasher.start_phase >= dasher.dashes[dasher.start_index % dasher.ndashes]
+          && dasher.start_index < 2 * ndashes) {
         dasher.start_phase -= dashes[dasher.start_index % dasher.ndashes];
         dasher.start_toggle = !dasher.start_toggle;
         dasher.start_index++;
@@ -605,6 +645,7 @@ void plutovg_path_traverse_dashed(const plutovg_path_t* path, float offset, cons
     dasher.phase = dasher.start_phase;
     dasher.index = dasher.start_index;
     dasher.toggle = dasher.start_toggle;
+    dasher.pieces = 0; /* hud */
     dasher.current_point = PLUTOVG_EMPTY_POINT;
     dasher.traverse_func = traverse_func;
     dasher.closure = closure;

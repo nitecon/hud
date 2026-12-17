@@ -12,14 +12,16 @@
    from 1 to 8192 pixels. */
 uint8_t *image_png(const uint32_t *pixels, int width, int height, bool alpha, size_t *size);
 
-/* Images by name, used by one thread. */
+/* Images by name, used by one thread. Names starting with "hud." are the
+   built-in icons of docs/Icons.md, loaded the first time they are asked for. */
 typedef struct image_library image_library;
 
 image_library *image_library_new(void);
 void image_library_free(image_library *library); /* NULL is allowed */
 
-/* Loads an SVG of at most 64 MB from bytes it does not keep, replacing any
-   image of that name. Returns NULL, or why not, changing nothing.
+/* Loads an SVG of at most 4 MB from bytes it does not keep, replacing any
+   image of that name. Returns NULL, or why not, changing nothing, as for a
+   name starting with "hud.".
 
    Its size is the width and height it states, in pixels at 96 per inch. A
    side it does not state, or cannot be read, is 100%. A side that is 0 or
@@ -30,8 +32,8 @@ void image_library_free(image_library *library); /* NULL is allowed */
    HUD_MAX_SIZE. */
 const char *image_load(image_library *library, hud_str name, const uint8_t *bytes, size_t len);
 
-bool image_unload(image_library *library, hud_str name); /* false if there is none */
-bool image_size(const image_library *library, hud_str name, float *width, float *height);
+bool image_unload(image_library *library, hud_str name); /* false if there is none, or it is built in */
+bool image_size(image_library *library, hud_str name, float *width, float *height);
 
 /* The whole image drawn at exactly width x height pixels, 0xAARRGGBB
    premultiplied, rows from the top without padding. A size with other

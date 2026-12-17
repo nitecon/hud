@@ -292,6 +292,21 @@ static void heap_destroy(heap_t* heap)
     free(heap);
 }
 
+/* hud: the work done by the current load or drawing, in steps, each cheap or
+   paid for: an element drawn, an attribute or a parent or child passed, a
+   byte of a value read, a collision in the table of ids, 256 pixels of a
+   shape, or a piece of a dashed line. Past MAX_WORK, a load fails and a
+   drawing leaves out the rest, so that no file runs without a bound. One
+   counter for each thread, as a load or drawing runs on one. */
+#define MAX_WORK 100000000L
+static _Thread_local long work;
+
+static bool out_of_work(long steps)
+{
+    work += steps;
+    return work > MAX_WORK;
+}
+
 typedef struct hashmap_entry {
     size_t hash;
     string_t name;
@@ -387,6 +402,8 @@ static void hashmap_put(hashmap_t* map, heap_t* heap, const char* data, size_t l
             break;
         }
 
+        if(out_of_work(1 + (long)length)) /* hud: the load then fails */
+            break;
         p = &current->next;
     }
 }
@@ -398,6 +415,8 @@ static void* hashmap_get(const hashmap_t* map, const char* data, size_t length)
 
     hashmap_entry_t* entry = map->buckets[index];
     while(entry) {
+        if(out_of_work(1 + (long)length)) /* hud */
+            return NULL;
         if(entry->hash == hash && hashmap_eq(entry, data, length))
             return entry->value;
         entry = entry->next;
@@ -419,10 +438,14 @@ static inline const string_t* find_attribute(const element_t* element, int id, b
     do {
         const attribute_t* attribute = element->attributes;
         while(attribute != NULL) {
+            if(out_of_work(1)) /* hud */
+                return NULL;
             if(attribute->id == id) {
                 const string_t* value = &attribute->value;
                 if(inherit && value->length == 7 && strncmp(value->data, "inherit", 7) == 0)
                     break;
+                if(out_of_work((long)value->length)) /* hud: it is read next */
+                    return NULL;
                 return value;
             }
 
@@ -438,6 +461,8 @@ static inline bool has_attribute(const element_t* element, int id)
 {
     const attribute_t* attribute = element->attributes;
     while(attribute != NULL) {
+        if(out_of_work(1)) /* hud */
+            return false;
         if(attribute->id == id)
             return true;
         attribute = attribute->next;
@@ -1275,6 +1300,7 @@ plutosvg_document_t* plutosvg_document_load_from_data(const char* data, int leng
     const char* it = data;
     const char* end = it + length;
 
+    work = 0; /* hud */
     plutosvg_document_t* document = plutosvg_document_create(width, height, destroy_func, closure);
     element_t* current = NULL;
     int ignoring = 0;
@@ -1438,7 +1464,7 @@ plutosvg_document_t* plutosvg_document_load_from_data(const char* data, int leng
         goto error;
     }
 
-    if(it == end && ignoring == 0 && current == NULL && document->root_element) {
+    if(it == end && ignoring == 0 && current == NULL && document->root_element && !out_of_work(0) /* hud */) {
         length_t w = {100, length_type_percent};
         length_t h = {100, length_type_percent};
 
@@ -1604,12 +1630,14 @@ static void render_state_end(render_state_t* state)
 static bool has_cycle_reference(const render_state_t* state, const element_t* element)
 {
     do {
-        if(element == state->element)
+        if(element == state->element || out_of_work(1) /* hud */)
             return true;
         state = state->parent;
     } while(state);
     return false;
 }
+
+#define MAX_RENDER_DEPTH 256
 
 typedef struct {
     const plutosvg_document_t* document;
@@ -1661,19 +1689,20 @@ static plutovg_color_t convert_color(const color_t* color)
     return value;
 }
 
+/* hud: walks up the parents once, in a loop, where it recursed and walked up
+   again at each step, which deep nesting made quadratic. */
 static plutovg_color_t resolve_current_color(render_context_t* context, const element_t* element)
 {
-    color_t color = {color_type_current};
-    parse_color(element, ATTR_COLOR, &color, true);
-    if(color.type == color_type_fixed)
-        return convert_color(&color);
-    if(element->parent == NULL) {
-        if(context->current_color)
-            return *context->current_color;
-        return PLUTOVG_BLACK_COLOR;
+    for(; element && !out_of_work(1); element = element->parent) {
+        color_t color = {color_type_current};
+        parse_color(element, ATTR_COLOR, &color, false);
+        if(color.type == color_type_fixed)
+            return convert_color(&color);
     }
 
-    return resolve_current_color(context, element->parent);
+    if(context->current_color)
+        return *context->current_color;
+    return PLUTOVG_BLACK_COLOR;
 }
 
 static plutovg_color_t resolve_color(render_context_t* context, const element_t* element, const color_t* color)
@@ -1693,7 +1722,7 @@ typedef struct {
 static void resolve_gradient_stops(render_context_t* context, const element_t* element, gradient_stop_array_t* stops)
 {
     const element_t* child = element->first_child;
-    while(child && stops->size < MAX_STOPS) {
+    while(child && stops->size < MAX_STOPS && !out_of_work(1) /* hud */) {
         if(child->id == TAG_STOP) {
             float offset = 0.f;
             float stop_opacity = 1.f;
@@ -1736,7 +1765,7 @@ static void collect_gradient_attributes(const element_t* element, gradient_attri
     if(attributes->transform == NULL && has_attribute(element, ATTR_GRADIENT_TRANSFORM))
         attributes->transform = element;
     if(attributes->stops == NULL) {
-        for(const element_t* child = element->first_child; child; child = child->next_sibling) {
+        for(const element_t* child = element->first_child; child && !out_of_work(1) /* hud */; child = child->next_sibling) {
             if(child->id == TAG_STOP) {
                 attributes->stops = element;
                 break;
@@ -1950,6 +1979,44 @@ static bool apply_paint(render_state_t* state, render_context_t* context, const 
     return false;
 }
 
+/* hud: the work of filling or stroking the path: the pixels of its bounds on
+   the canvas, 256 to a step. A stroke reaches out by its width. */
+static long shape_work(render_context_t* context, const render_state_t* state, float reach)
+{
+    plutovg_rect_t rect;
+    plutovg_path_extents(context->document->path, &rect, false);
+    rect.x -= reach;
+    rect.y -= reach;
+    rect.w += 2.f * reach;
+    rect.h += 2.f * reach;
+    plutovg_matrix_map_rect(&state->matrix, &rect, &rect);
+
+    const plutovg_surface_t* surface = plutovg_canvas_get_surface(context->canvas);
+    float w = MIN(rect.x + rect.w, (float)plutovg_surface_get_width(surface)) - MAX(rect.x, 0.f);
+    float h = MIN(rect.y + rect.h, (float)plutovg_surface_get_height(surface)) - MAX(rect.y, 0.f);
+    if(!(w > 0.f && h > 0.f))
+        return 1;
+    return 1 + (long)(w * h / 256.f);
+}
+
+/* hud: the pieces a dashed stroke is drawn in, as many as plutovg-path.c
+   allows, from the length of the path and its dashes. */
+static long dash_work(const plutovg_path_t* path, const float* dashes, size_t count)
+{
+    float sum = 0.f;
+    for(size_t i = 0; i < count; i++)
+        sum += dashes[i];
+    if(count % 2 == 1)
+        sum *= 2.f;
+    if(!(sum > 0.f))
+        return 1;
+    plutovg_rect_t rect;
+    float pieces = plutovg_path_extents(path, &rect, false) / sum * (float)count;
+    if(!(pieces < (float)PLUTOVG_MAX_DASH_PIECES))
+        return PLUTOVG_MAX_DASH_PIECES;
+    return pieces > 1.f ? (long)pieces : 1;
+}
+
 static void draw_shape(const element_t* element, render_context_t* context, render_state_t* state)
 {
     paint_t stroke = {paint_type_none};
@@ -2000,7 +2067,8 @@ static void draw_shape(const element_t* element, render_context_t* context, rend
         plutovg_canvas_set_fill_rule(context->canvas, fill_rule);
         plutovg_canvas_set_opacity(context->canvas, fill_opacity * state->opacity);
         plutovg_canvas_set_matrix(context->canvas, &state->matrix);
-        plutovg_canvas_fill_path(context->canvas, context->document->path);
+        if(!out_of_work(shape_work(context, state, 0.f))) /* hud */
+            plutovg_canvas_fill_path(context->canvas, context->document->path);
     }
 
     if(apply_paint(state, context, &stroke)) {
@@ -2027,7 +2095,10 @@ static void draw_shape(const element_t* element, render_context_t* context, rend
         plutovg_canvas_set_miter_limit(context->canvas, miter_limit);
         plutovg_canvas_set_opacity(context->canvas, stroke_opacity * state->opacity);
         plutovg_canvas_set_matrix(context->canvas, &state->matrix);
-        plutovg_canvas_stroke_path(context->canvas, context->document->path);
+        float reach = resolve_length(state, &stroke_width, 'o') * MAX(miter_limit, 1.f); /* hud */
+        if(!out_of_work(shape_work(context, state, reach))
+            && (dash_array.size == 0 || !out_of_work(dash_work(context->document->path, dashes, dash_array.size))))
+            plutovg_canvas_stroke_path(context->canvas, context->document->path);
     }
 }
 
@@ -2152,6 +2223,17 @@ static void render_use(const element_t* element, render_context_t* context, rend
     element_t* ref = resolve_href(context->document, element);
     if(ref == NULL)
         return;
+    /* hud: below, the element used takes this one as its parent while it is
+       drawn. If it is this one or above it, through parents as they are now,
+       that would make the parents a loop. A <use> also counts as a level of
+       nesting, so a chain of them ends. */
+    for(const element_t* parent = element; parent; parent = parent->parent) {
+        if(parent == ref || out_of_work(1))
+            return;
+    }
+
+    if(context->depth >= MAX_RENDER_DEPTH)
+        return;
     length_t x = {0, length_type_fixed};
     length_t y = {0, length_type_fixed};
 
@@ -2167,12 +2249,14 @@ static void render_use(const element_t* element, render_context_t* context, rend
 
     const element_t* parent = ref->parent;
     ref->parent = (element_t*)(element);
+    context->depth++; /* hud */
     if(ref->id == TAG_SVG || ref->id == TAG_SYMBOL) {
         render_svg(ref, context, &new_state);
     } else {
         render_element(ref, context, &new_state);
     }
 
+    context->depth--; /* hud */
     ref->parent = (element_t*)(parent);
     render_state_end(&new_state);
 }
@@ -2533,6 +2617,8 @@ static void render_image(const element_t* element, render_context_t* context, re
 
 static void render_element(const element_t* element, render_context_t* context, render_state_t* state)
 {
+    if(out_of_work(1)) /* hud */
+        return;
     switch(element->id) {
     case TAG_SVG:
         render_svg(element, context, state);
@@ -2568,13 +2654,11 @@ static void render_element(const element_t* element, render_context_t* context, 
     }
 }
 
-#define MAX_RENDER_DEPTH 256
-
 static void render_children(const element_t* element, render_context_t* context, render_state_t* state)
 {
     if(context->depth < MAX_RENDER_DEPTH) {
         const element_t* child = element->first_child;
-        while(child) {
+        while(child && !out_of_work(0) /* hud */) {
             context->depth++;
             render_element(child, context, state);
             context->depth--;
@@ -2585,6 +2669,7 @@ static void render_children(const element_t* element, render_context_t* context,
 
 bool plutosvg_document_render(const plutosvg_document_t* document, const char* id, plutovg_canvas_t* canvas, const plutovg_color_t* current_color, plutosvg_palette_func_t palette_func, void* closure)
 {
+    work = 0; /* hud */
     render_state_t state;
     state.parent = NULL;
     state.mode = render_mode_painting;
@@ -2652,6 +2737,7 @@ float plutosvg_document_get_height(const plutosvg_document_t* document)
 
 bool plutosvg_document_extents(const plutosvg_document_t* document, const char* id, plutovg_rect_t* extents)
 {
+    work = 0; /* hud */
     render_state_t state;
     state.parent = NULL;
     state.mode = render_mode_bounding;

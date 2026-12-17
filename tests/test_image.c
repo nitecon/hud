@@ -2,6 +2,10 @@
 #include "test.h"
 
 #include <string.h>
+#include <time.h>
+
+/* The names of the built-in icons, from the table image is built with. */
+#include "icons_data.h"
 
 /* Reads a big-endian number, as PNG stores them. */
 static uint32_t number_at(const uint8_t *at)
@@ -420,14 +424,14 @@ static void test_limits(void)
     CHECK(all(draw(library, "a", 8192, 1), 8192, 1, 0xFFFF0000));
     CHECK(all(draw(library, "a", 1, 8192), 1, 8192, 0xFFFF0000));
 
-    /* Nothing, and more than 64 MB, are refused without being read. */
+    /* Nothing, and more than 4 MB, are refused without being read. */
     CHECK(image_load(library, HUD_STR("a"), NULL, 0) != NULL);
-    size_t huge = ((size_t)64 << 20) + 1;
+    size_t huge = ((size_t)4 << 20) + 1;
     uint8_t *bytes = calloc(huge, 1);
     CHECK(bytes);
     CHECK(image_load(library, HUD_STR("a"), bytes, huge) != NULL);
 
-    /* Exactly 64 MB is read: here, an SVG padded with spaces. */
+    /* Exactly 4 MB is read: here, an SVG padded with spaces. */
     const char *svg = SVG("<rect width='24' height='24' fill='blue'/>");
     memset(bytes, ' ', huge - 1);
     memcpy(bytes, svg, strlen(svg));
@@ -520,6 +524,172 @@ static void test_hostile(void)
     image_library_free(library);
 }
 
+/* Loads an SVG made by the caller, draws it at 64 by 64, and frees it, in a
+   bounded time even with the sanitizers: about 3 seconds at most in a debug
+   build. Returns the pixels, or NULL if it
+   did not load. */
+static const uint32_t *bounded(image_library *library, char *svg)
+{
+    clock_t start = clock();
+    const char *error = load(library, "a", svg);
+    const uint32_t *pixels = error ? NULL : draw(library, "a", 64, 64);
+    CHECK((double)(clock() - start) / CLOCKS_PER_SEC < 20);
+    free(svg);
+    return pixels;
+}
+
+/* Text repeated, in a new string. */
+static char *repeat(const char *before, const char *text, int count, const char *after)
+{
+    char *out = hud_realloc(NULL, strlen(before) + strlen(text) * (size_t)count + strlen(after) + 1, 1);
+    char *at = append(out, before);
+    for (int i = 0; i < count; i++)
+        at = append(at, text);
+    append(at, after);
+    return out;
+}
+
+static char *copy(const char *text)
+{
+    return repeat(text, "", 0, "");
+}
+
+#define SVG64 "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>"
+
+/* Files that once ran for ever, or out of memory, or out of bounds: each now
+   ends in a bounded time and draws what it can. */
+static void test_bounded(void)
+{
+    image_library *library = image_library_new();
+
+    /* A <use> inside what it uses made the parents a loop. The rect is drawn
+       once, then the <use> of its own group is left out. */
+    const uint32_t *pixels = bounded(library, copy(SVG64 "<g id='a'><rect width='32' height='64' fill='red'/>"
+                                                         "<use href='#a' x='32'/></g></svg>"));
+    CHECK(pixels && pixels[0] == 0xFFFF0000 && pixels[63] == 0);
+    CHECK(bounded(library, copy(SVG64 "<g id='a'><g><g><use href='#a'/></g></g><rect width='9' height='9'/></g>"
+                                      "<use href='#a'/><use href='#a'/></svg>")));
+
+    /* Uses that double at each of 40 levels stop at the bound on work. */
+    char *svg = hud_realloc(NULL, 4096, 1), *at = append(svg, SVG64 "<defs><rect id='l0' width='64' height='64' fill-opacity='0.01'/>");
+    for (int i = 1; i < 40; i++)
+        at += snprintf(at, 100, "<g id='l%d'><use href='#l%d'/><use href='#l%d'/></g>", i, i - 1, i - 1);
+    append(at, "</defs><use href='#l39'/></svg>");
+    pixels = bounded(library, svg);
+    CHECK(pixels && pixels[0] >> 24 > 0x80);
+
+    /* A chain of uses, each of the next, is nesting too. */
+    svg = hud_realloc(NULL, 100000, 1);
+    at = append(svg, SVG64);
+    for (int i = 0; i < 3000; i++)
+        at += snprintf(at, 100, "<use id='u%d' href='#u%d'/>", i, i + 1);
+    append(at, "<rect id='u3000' width='64' height='64'/></svg>");
+    pixels = bounded(library, svg);
+    CHECK(pixels && pixels[0] == 0);
+
+    /* Dashes: too many pieces, or too short to move on, give a solid rest. */
+    CHECK(bounded(library, copy(SVG64 "<path d='M0 0 L1e7 0' stroke='red' stroke-dasharray='0.001'/></svg>")));
+    pixels = bounded(library, copy(SVG64 "<path d='M0 0.5 L3e38 0.5' stroke='red' stroke-dasharray='1'/></svg>"));
+    CHECK(pixels && pixels[0] == 0xFFFF0000);
+    CHECK(bounded(library, repeat(SVG64 "<path d='M0 0 L64 64' stroke='red' stroke-dasharray='", "1e-30 ", 128, "'/></svg>")));
+    CHECK(bounded(library, copy(SVG64 "<path d='M0 0 L64 64' stroke='red' stroke-dasharray='1e-30 1' stroke-dashoffset='3e38'/></svg>")));
+    CHECK(bounded(library, copy(SVG64 "<path d='M0 0 L64 64' stroke='red' stroke-dasharray='0 0 0' stroke-linecap='round'/></svg>")));
+    /* A dashed curve too large to flatten at the usual detail. */
+    CHECK(bounded(library, copy(SVG64 "<path d='M14.7276 1.6455 A1.555e33 8.8215,4.5263 10.6575,3.739e-01' stroke='red' "
+                                "stroke-dasharray='2.7971 2.948'/></svg>")));
+    /* Ordinary dashes are still dashes. */
+    pixels = bounded(library, copy(SVG64 "<path d='M0 0.5 L64 0.5' stroke='red' stroke-dasharray='4'/></svg>"));
+    CHECK(pixels && pixels[1] == 0xFFFF0000 && pixels[5] == 0);
+
+    /* The colour of a gradient stop, 100000 levels down, walked up the
+       parents once at each level. */
+    svg = repeat(SVG64 "<defs>", "<g color='lime'>", 100000, "<linearGradient id='g'><stop stop-color='currentColor'/></linearGradient>");
+    char *end = repeat("", "</g>", 100000, "</defs><rect width='64' height='64' fill='url(#g)'/></svg>");
+    svg = hud_realloc(svg, strlen(svg) + strlen(end) + 1, 1);
+    append(svg + strlen(svg), end);
+    free(end);
+    pixels = bounded(library, svg);
+    CHECK(pixels && pixels[0] == 0xFF00FF00);
+
+    /* Ids that all fall in one bucket of the table: "Aa" and "BB" hash alike. */
+    svg = hud_realloc(NULL, 4 << 20, 1);
+    at = append(svg, SVG64);
+    for (int i = 0; i < 65536; i++) {
+        at = append(at, "<g id='");
+        for (int bit = 0; bit < 16; bit++)
+            at = append(at, i >> bit & 1 ? "BB" : "Aa");
+        at = append(at, "'/>");
+    }
+    append(at, "<rect width='64' height='64'/></svg>");
+    bounded(library, svg);
+
+    /* Coordinates, sizes and transforms far out of range, and NaN. */
+    static const char *const huge[] = {
+        "<path d='M0 0 L3e38 3e38 L0 3e38Z'/><path d='M-3e38 -3e38 L3e38 -3e38 L3e38 3e38Z'/>",
+        "<path d='M1.5e21 1.5e21 C1.7 10.8 17 10.9 5.9 10.3 L1e9 1e9 L2e9 1e9Z'/>",
+        "<rect width='3e38' height='3e38'/><circle r='3e38'/><ellipse rx='3e38' ry='1'/>",
+        "<rect x='-1e30' y='-1e30' width='1e30' height='1e30' rx='1e30'/>",
+        "<path d='M0 0 L64 64' stroke='red' stroke-width='3e38'/>",
+        "<circle cx='32' cy='32' r='10' stroke='red' stroke-width='1e9' stroke-linejoin='round'/>",
+        "<path d='M0 0 L64 0 L0 1' fill='none' stroke='red' stroke-width='10' stroke-miterlimit='3e38'/>",
+        "<path d='M0 0 L64 0 L0 1' fill='none' stroke='red' stroke-width='10' stroke-miterlimit='0.5'/>",
+        "<path d='M0 0 A1e38 1e-38 1e38 1 1 3e38 1 A0 0 0 0 0 5 5 A1 1 0 1 1 1 1'/>",
+        "<g transform='scale(1e30)'><rect width='1' height='1'/></g><g transform='rotate(1e30) skewX(90)'><rect width='9' height='9'/></g>",
+        "<g transform='matrix(0 0 0 0 0 0)'><rect width='10' height='10' stroke='red'/></g>",
+        "<defs><radialGradient id='g' r='3e38' fx='1e30'><stop offset='0' stop-color='red'/><stop offset='1' stop-color='blue'/>"
+        "</radialGradient></defs><rect width='64' height='64' fill='url(#g)'/>",
+        "<defs><linearGradient id='g' x2='1e-30' gradientTransform='scale(1e30)' spreadMethod='repeat'><stop offset='0' stop-color='red'/>"
+        "<stop offset='1' stop-color='blue'/></linearGradient></defs><rect width='64' height='64' fill='url(#g)'/>",
+        "<svg width='1e38' height='1e38' viewBox='0 0 1e-38 1e-38'><rect width='1' height='1'/></svg>",
+        "<path d='M0 0 A1e-30 1e-30 0 0 1 1 1 A1e-20 1 0 0 1 2e-20 1' stroke='red'/>",
+        "<defs><linearGradient id='g'><stop offset='0.5' stop-color='red'/><stop offset='0.50000001' stop-color='blue'/>"
+        "</linearGradient></defs><rect width='64' height='64' fill='url(#g)'/>",
+    };
+    for (size_t i = 0; i < sizeof huge / sizeof *huge; i++) {
+        svg = repeat(SVG64, huge[i], 1, "</svg>");
+        CHECK(bounded(library, svg));
+    }
+    CHECK(bounded(library, copy("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1e-30 1e-30'><rect width='1' height='1'/></svg>")));
+    image_library_free(library);
+}
+
+/* Every built-in icon, by its name, without loading it first. */
+static void test_icons(void)
+{
+    image_library *library = image_library_new();
+    size_t count = sizeof icon_table / sizeof *icon_table;
+    CHECK(count == 213);
+    for (size_t i = 0; i < count; i++) {
+        hud_str name = {icon_table[i].name, strlen(icon_table[i].name)};
+        float w = 0, h = 0;
+        CHECK(image_size(library, name, &w, &h) && w == 24 && h == 24);
+        const uint32_t *pixels = image_pixels(library, name, 24, 24);
+        CHECK(pixels && !all(pixels, 24, 24, 0));
+        /* Drawn in black, the colour a host changes later. */
+        bool black = false;
+        for (int p = 0; p < 24 * 24; p++)
+            black |= pixels[p] == 0xFF000000;
+        CHECK(black);
+    }
+
+    /* Names starting with "hud." cannot be loaded or unloaded by a host. */
+    CHECK(image_load(library, HUD_STR("hud.folder"), (const uint8_t *)SVG(""), strlen(SVG(""))) != NULL);
+    CHECK(image_load(library, HUD_STR("hud.mine"), (const uint8_t *)SVG(""), strlen(SVG(""))) != NULL);
+    CHECK(!image_unload(library, HUD_STR("hud.folder")));
+    float w, h;
+    CHECK(image_size(library, HUD_STR("hud.folder"), &w, &h));
+    CHECK(!image_size(library, HUD_STR("hud.mine"), &w, &h));
+    CHECK(!image_pixels(library, HUD_STR("hud."), 24, 24));
+    CHECK(!image_pixels(library, HUD_STR("hud.nonsense"), 24, 24));
+
+    /* Other names may hold icons as they like. */
+    CHECK(load(library, "folder", SVG("<rect width='24' height='24' fill='red'/>")) == NULL);
+    CHECK(load(library, "hud", SVG("")) == NULL);
+    CHECK(load(library, "HUD.folder", SVG("")) == NULL);
+    CHECK(all(image_pixels(library, HUD_STR("folder"), 2, 2), 2, 2, 0xFFFF0000));
+    image_library_free(library);
+}
+
 int main(void)
 {
     test_encode();
@@ -534,5 +704,7 @@ int main(void)
     test_trim();
     test_limits();
     test_hostile();
+    test_bounded();
+    test_icons();
     return 0;
 }

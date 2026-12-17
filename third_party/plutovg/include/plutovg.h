@@ -92,6 +92,10 @@ typedef void (*plutovg_write_func_t)(void* closure, void* data, int size);
 #define PLUTOVG_SQRT2   1.41421356237309504880f
 #define PLUTOVG_KAPPA   0.55228474983079339840f
 
+/* hud: the most pieces a dashed path is cut into. Past it, the rest of the
+   path is drawn solid. */
+#define PLUTOVG_MAX_DASH_PIECES 100000
+
 #define PLUTOVG_DEG2RAD(x) ((x) * (PLUTOVG_PI / 180.0f))
 #define PLUTOVG_RAD2DEG(x) ((x) * (180.0f / PLUTOVG_PI))
 

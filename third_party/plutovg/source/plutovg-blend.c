@@ -190,9 +190,20 @@ static inline uint32_t gradient_pixel_fixed(const gradient_data_t* gradient, int
     return gradient->colortable[gradient_clamp(gradient, ipos)];
 }
 
+/* hud: a float as an int, from 0 for NaN and clamped to a range that later
+   sums cannot overflow, where a plain conversion would be undefined. */
+static inline int hud_to_int(float value)
+{
+    if(!(value > -1e9f))
+        return value == value ? -1000000000 : 0;
+    if(value > 1e9f)
+        return 1000000000;
+    return (int)value;
+}
+
 static inline uint32_t gradient_pixel(const gradient_data_t* gradient, float pos)
 {
-    int ipos = (int)(pos * (COLOR_TABLE_SIZE - 1) + 0.5f);
+    int ipos = hud_to_int(pos * (COLOR_TABLE_SIZE - 1) + 0.5f); /* hud */
     return gradient->colortable[gradient_clamp(gradient, ipos)];
 }
 
@@ -214,9 +225,11 @@ static void fetch_linear_gradient(uint32_t* buffer, const linear_gradient_values
 
     const uint32_t* end = buffer + length;
     if(inc > -1e-5f && inc < 1e-5f) {
-        plutovg_memfill32(buffer, length, gradient_pixel_fixed(gradient, (int)(t * FIXPT_SIZE)));
+        plutovg_memfill32(buffer, length, gradient_pixel_fixed(gradient, hud_to_int(t * FIXPT_SIZE))); /* hud */
     } else {
-        if(t + inc * length < (float)(INT_MAX >> (FIXPT_BITS + 1)) && t + inc * length > (float)(INT_MIN >> (FIXPT_BITS + 1))) {
+        /* hud: the start is checked too, as the sum alone may be in range when its parts are not. */
+        if(t + inc * length < (float)(INT_MAX >> (FIXPT_BITS + 1)) && t + inc * length > (float)(INT_MIN >> (FIXPT_BITS + 1))
+           && t < (float)(INT_MAX >> (FIXPT_BITS + 1)) && t > (float)(INT_MIN >> (FIXPT_BITS + 1))) {
             int t_fixed = (int)(t * FIXPT_SIZE);
             int inc_fixed = (int)(inc * FIXPT_SIZE);
             while(buffer < end) {
@@ -1054,6 +1067,9 @@ static void plutovg_blend_gradient(plutovg_canvas_t* canvas, const plutovg_gradi
         next_color = premultiply_color_with_opacity(&next->color, opacity);
         while(fpos < next->offset && pos < COLOR_TABLE_SIZE) {
             t = (fpos - curr->offset) * delta;
+            /* hud: t is NaN or outside 0 to 1 when the stops are too close */
+            if(!(t > 0.f)) t = 0.f;
+            if(t > 1.f) t = 1.f;
             dist = (uint32_t)(255 * t);
             idist = 255 - dist;
             data.colortable[pos] = INTERPOLATE_PIXEL_255(curr_color, idist, next_color, dist);

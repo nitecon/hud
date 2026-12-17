@@ -664,7 +664,7 @@ The host loads an image once, under a name, and any number of nodes in any windo
 - **Size:** without `width` and `height` the node has the image's own size, one unit per pixel, or the size the SVG states. With one of them, the other keeps the proportions. The image is shown as large as fits its node, in the middle, never stretched out of shape.
 - **`color`** draws the whole image in that color, keeping only its transparency. One file then serves as an icon in any color. Without it, the image keeps its own colors.
 - **Sharpness:** an icon is sharpest at the size it was designed for, or a multiple of it, where its edges fall on whole pixels. PNG and JPEG are scaled to the device size with smoothing. Prepared pixels are kept and reused within a size limit.
-- **Limits:** a side is at most 8192 pixels, and a file at most 64 MB. SVG is a static picture: text, scripts, animation and anything outside the file are left out.
+- **Limits:** a side is at most 8192 pixels, an SVG file at most 4 MB, and a PNG or JPEG at most 64 MB. SVG is a static picture: text, scripts, animation and anything outside the file are left out.
 
 A button shows an icon by having an `image` node in it, as it does any other content.
 
@@ -804,7 +804,7 @@ We do not rebuild what already works well and is well supported. The following a
 | SheenBidi and libunibreak | Right-to-left text and line breaking | Apache 2.0, zlib | C |
 | Wuffs | PNG and JPEG decoding | Apache 2.0 | C |
 | stb_image_write | PNG encoding | MIT or public domain | C |
-| PlutoSVG, with PlutoVG | Drawing SVGs to pixels | MIT | C |
+| PlutoSVG, with PlutoVG | Drawing SVGs to pixels; both patched to bound hostile files | MIT | C |
 | Tabler Icons, a selection | Built-in icons | MIT | SVG files |
 | yyjson | JSON | MIT | C |
 | volk | Finding and loading the Vulkan driver | MIT | C |

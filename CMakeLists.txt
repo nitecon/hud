@@ -84,8 +84,8 @@ hud_module(store)
 # (v1.19). It is a single header, compiled into image.c and private to image. As
 # a system header, our warnings do not apply to it.
 #
-# PlutoSVG and PlutoVG are vendored and unmodified, private to image, and keep
-# only the files used here. As system headers, our warnings do not apply to them.
+# PlutoSVG and PlutoVG are vendored, private to image, and keep only the files
+# used here. As system headers, our warnings do not apply to them.
 #   PlutoSVG 0.0.8, from https://github.com/sammycage/plutosvg/archive/refs/tags/v0.0.8.tar.gz
 #     (commit fd8a080b3d0bccc41f1ae708d3785e7f08398a58,
 #     sha256 49d5cfe772d3aa10cd4879f2f6e189f5083c08e4c8ea01bf3d5b87c97dfca7d2).
@@ -96,6 +96,30 @@ hud_module(store)
 # inside PlutoVG, is built here with every format turned off, so it decodes
 # none and such images are left out. PlutoVG's text is not used by PlutoSVG,
 # and is built without its search of font folders.
+#
+# Both are patched so that a hostile file ends in a bounded time and memory,
+# and converts no float out of range. Each change is marked "hud:":
+#   plutosvg.c: one count of the work of a load or a drawing, of up to
+#     100,000,000 steps: an element drawn, an attribute, parent or child
+#     passed, a byte of a value read, a collision in the table of ids, 256
+#     pixels of a shape's bounds, or a piece of a dashed line. Past it a load
+#     fails and a drawing leaves out the rest. A <use> of itself or of an
+#     element above it is left out, as the parent it gives that element would
+#     make the parents a loop, and a <use> counts as a level of the 256 of
+#     nesting drawn. The current colour is found in one walk up the parents.
+#   plutovg-path.c and plutovg.h: a dashed path is cut into at most 100,000
+#     pieces, and is solid from there, or from a dash too short to move on.
+#     A path is flattened into about 1,000,000 lines at most; past that each
+#     curve left is one line. An arc whose size gives NaN or a division by
+#     zero is a line.
+#   plutovg-rasterize.c: points are kept within 2^20 pixels either way, NaN is
+#     0, a stroke is at most 16,384 pixels wide, and its miter limit from 1 to
+#     64, so the stroker and rasterizer stay within their integer ranges.
+#   plutovg-ft-raster.c: its coordinates and areas are 64-bit on every
+#     platform, where long has 32 bits on Windows.
+#   plutovg-blend.c: gradient positions are converted to int within range,
+#     and so are colours between stops too close to tell apart.
+#   plutovg-ft-stroker.c: no memcpy from NULL when there are no points.
 add_library(plutovg STATIC
   third_party/plutovg/source/plutovg-blend.c
   third_party/plutovg/source/plutovg-canvas.c
@@ -144,6 +168,9 @@ add_custom_command(OUTPUT ${icons_data}
 add_custom_target(icons_data DEPENDS ${icons_data})
 add_dependencies(image icons_data)
 target_include_directories(image PRIVATE ${CMAKE_BINARY_DIR}/icons)
+# The image test draws every icon in the table, by name.
+add_dependencies(test_image icons_data)
+target_include_directories(test_image PRIVATE ${CMAKE_BINARY_DIR}/icons)
 # The test includes icons.c, to reach its table, and so links only base.
 add_executable(test_icons tests/test_icons.c)
 target_include_directories(test_icons PRIVATE src/image ${CMAKE_BINARY_DIR}/icons)

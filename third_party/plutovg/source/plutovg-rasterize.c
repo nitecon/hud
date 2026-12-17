@@ -189,7 +189,21 @@ static void ft_outline_destroy(PVG_FT_Outline* outline)
     free(outline);
 }
 
-#define FT_COORD(x) (PVG_FT_Pos)(roundf(x * 64))
+/* hud: a coordinate in 26.6 fixed point, 0 for NaN and otherwise kept within
+   HUD_MAX_COORD pixels either way. With strokes kept within the limits below,
+   no point is then further out than 2^26, and the stroker and rasterizer do
+   not overflow, also where long has 32 bits. */
+#define HUD_MAX_COORD 1048576.f
+static PVG_FT_Pos hud_ft_coord(float x)
+{
+    if(!(x >= -HUD_MAX_COORD))
+        return x == x ? (PVG_FT_Pos)(-HUD_MAX_COORD * 64) : 0;
+    if(x > HUD_MAX_COORD)
+        return (PVG_FT_Pos)(HUD_MAX_COORD * 64);
+    return (PVG_FT_Pos)(roundf(x * 64));
+}
+
+#define FT_COORD(x) hud_ft_coord(x)
 static void ft_outline_move_to(PVG_FT_Outline* ft, float x, float y)
 {
     ft->points[ft->n_points].x = FT_COORD(x);
@@ -305,8 +319,21 @@ static PVG_FT_Outline* ft_outline_convert_stroke(const plutovg_path_t* path, con
     double scale = hypot(scale_x, scale_y) / PLUTOVG_SQRT2;
     double width = stroke_data->style.width * scale;
 
+    /* hud: a stroke at most 16384 pixels wide, and a miter limit from 1 to 64,
+       so that it reaches at most 2^25 out from its path. NaN is a width of 0
+       and a limit of 1. */
+    double miter_limit = stroke_data->style.miter_limit;
+    if(!(width >= 0.0))
+        width = 0.0;
+    if(width > 16384.0)
+        width = 16384.0;
+    if(!(miter_limit >= 1.0))
+        miter_limit = 1.0;
+    if(miter_limit > 64.0)
+        miter_limit = 64.0;
+
     PVG_FT_Fixed ftWidth = (PVG_FT_Fixed)(width * 0.5 * (1 << 6));
-    PVG_FT_Fixed ftMiterLimit = (PVG_FT_Fixed)(stroke_data->style.miter_limit * (1 << 16));
+    PVG_FT_Fixed ftMiterLimit = (PVG_FT_Fixed)(miter_limit * (1 << 16));
 
     PVG_FT_Stroker_LineCap ftCap;
     switch(stroke_data->style.cap) {

@@ -1,4 +1,5 @@
 #include "image.h"
+#include "icons.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -53,8 +54,8 @@ uint8_t *image_png(const uint32_t *pixels, int width, int height, bool alpha, si
     return png;
 }
 
-/* The largest SVG read, as the architecture allows for a file. */
-#define MAX_SVG ((size_t)64 << 20)
+/* The largest SVG read. */
+#define MAX_SVG ((size_t)4 << 20)
 
 /* Pixels kept after image_trim. */
 #define MAX_KEPT ((size_t)64 << 20)
@@ -118,7 +119,7 @@ void image_library_free(image_library *library)
     free(library);
 }
 
-static image *find(const image_library *library, hud_str name)
+static image *find_loaded(const image_library *library, hud_str name)
 {
     for (size_t i = 0; i < library->count; i++) {
         image *img = &library->images[i];
@@ -126,6 +127,25 @@ static image *find(const image_library *library, hud_str name)
             return img;
     }
     return NULL;
+}
+
+/* Names starting with "hud." are the built-in icons. */
+static bool built_in(hud_str name)
+{
+    return name.len >= 4 && memcmp(name.data, "hud.", 4) == 0;
+}
+
+static const char *load(image_library *library, hud_str name, const uint8_t *bytes, size_t len);
+
+/* An image by name, loading a built-in icon the first time it is asked for. */
+static image *find(image_library *library, hud_str name)
+{
+    image *img = find_loaded(library, name);
+    size_t len;
+    const uint8_t *icon = img || !built_in(name) ? NULL : image_icon(name, &len);
+    if (icon && load(library, name, icon, len) == NULL)
+        img = find_loaded(library, name);
+    return img;
 }
 
 /* PlutoSVG keeps the text it reads, so it is given a copy to free. */
@@ -136,10 +156,17 @@ static void free_copy(void *copy)
 
 const char *image_load(image_library *library, hud_str name, const uint8_t *bytes, size_t len)
 {
+    if (built_in(name))
+        return "names starting with hud. are built in";
+    return load(library, name, bytes, len);
+}
+
+static const char *load(image_library *library, hud_str name, const uint8_t *bytes, size_t len)
+{
     if (len == 0)
         return "the SVG is empty";
     if (len > MAX_SVG)
-        return "the SVG is larger than 64 MB";
+        return "the SVG is larger than 4 MB";
 
     char *copy = hud_realloc(NULL, len, 1);
     memcpy(copy, bytes, len);
@@ -155,7 +182,7 @@ const char *image_load(image_library *library, hud_str name, const uint8_t *byte
         return "the SVG's size is out of range";
     }
 
-    image *img = find(library, name);
+    image *img = find_loaded(library, name);
     if (img) {
         drop_drawings(library, img);
         plutosvg_document_destroy(img->document);
@@ -176,7 +203,7 @@ const char *image_load(image_library *library, hud_str name, const uint8_t *byte
 
 bool image_unload(image_library *library, hud_str name)
 {
-    image *img = find(library, name);
+    image *img = built_in(name) ? NULL : find_loaded(library, name);
     if (!img)
         return false;
     drop_image(library, img);
@@ -184,7 +211,7 @@ bool image_unload(image_library *library, hud_str name)
     return true;
 }
 
-bool image_size(const image_library *library, hud_str name, float *width, float *height)
+bool image_size(image_library *library, hud_str name, float *width, float *height)
 {
     const image *img = find(library, name);
     if (!img)

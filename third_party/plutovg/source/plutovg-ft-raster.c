@@ -119,11 +119,12 @@ PVG_FT_END_STMNT
 
   /* These macros speed up repetitive divisions by replacing them */
   /* with multiplications and right shifts.                       */
+  /* hud: 64 bits on every platform, as with the types below. */
 #define PVG_FT_UDIVPREP( b )                                       \
-  long  b ## _r = (long)( ULONG_MAX >> PIXEL_BITS ) / ( b )
+  long long  b ## _r = (long long)( ULLONG_MAX >> PIXEL_BITS ) / ( b )
 #define PVG_FT_UDIV( a, b )                                        \
-  ( ( (unsigned long)( a ) * (unsigned long)( b ## _r ) ) >>   \
-    ( sizeof( long ) * CHAR_BIT - PIXEL_BITS ) )
+  ( ( (unsigned long long)( a ) * (unsigned long long)( b ## _r ) ) >>   \
+    ( sizeof( long long ) * CHAR_BIT - PIXEL_BITS ) )
 
 
   /*************************************************************************/
@@ -135,9 +136,11 @@ PVG_FT_END_STMNT
   /* need to define them to "float" or "double" when experimenting with   */
   /* new algorithms                                                       */
 
-  typedef long   TCoord;   /* integer scanline/pixel coordinate */
-  typedef long   TPos;     /* sub-pixel coordinate              */
-  typedef long   TArea ;   /* cell areas, coordinate products   */
+  /* hud: long long, where long was 32 bits on Windows and 64 elsewhere: the
+     products of coordinates need 64, and every platform then draws alike. */
+  typedef long long  TCoord;   /* integer scanline/pixel coordinate */
+  typedef long long  TPos;     /* sub-pixel coordinate              */
+  typedef long long  TArea ;   /* cell areas, coordinate products   */
 
   /* maximal number of gray spans in a call to the span callback */
 #define PVG_FT_MAX_GRAY_SPANS  256
