@@ -668,7 +668,18 @@ The host loads an image once, under a name, and any number of nodes in any windo
 
 A button shows an icon by having an `image` node in it, as it does any other content.
 
-`image` decodes, draws, scales and keeps the pixels. `session` checks the message, and `app` reads the file. Decoding runs on the main thread until measurement shows that it needs the worker ([§5.3](#53-threads)).
+**Built-in icons.** hud includes about 200 common icons, which need no loading:
+
+```json
+{"type":"image","image":"hud.folder","color":"#374151"}
+```
+
+- Names starting with `hud.` are reserved for them, so `asset.load` and `asset.unload` refuse those. A name that hud does not have shows nothing, as any other.
+- They come from Tabler Icons (MIT), a chosen part of it, drawn on a 24 by 24 grid. The names are hud's own and part of the protocol: once released, a name keeps its meaning even if its picture is redrawn.
+- One list, `src/image/icons.txt`, gives each name its file and group. The build embeds the files from it, and `docs/Icons.md`, the reference for hosts with every picture and name, is generated from it. A test fails if that page is out of date.
+- Only common icons belong in the set. A host loads anything else itself.
+
+`image` decodes, draws, scales and keeps the pixels, and holds the built-in icons. `session` checks the message, and `app` reads the file. Decoding runs on the main thread until measurement shows that it needs the worker ([§5.3](#53-threads)).
 
 ## 9. Rendering
 
@@ -794,6 +805,7 @@ We do not rebuild what already works well and is well supported. The following a
 | Wuffs | PNG and JPEG decoding | Apache 2.0 | C |
 | stb_image_write | PNG encoding | MIT or public domain | C |
 | PlutoSVG, with PlutoVG | Drawing SVGs to pixels | MIT | C |
+| Tabler Icons, a selection | Built-in icons | MIT | SVG files |
 | yyjson | JSON | MIT | C |
 | volk | Finding and loading the Vulkan driver | MIT | C |
 | KosmicKrisp, from Mesa (macOS only) | Running Vulkan on Metal | MIT | Mainly C |
