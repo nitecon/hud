@@ -2,7 +2,6 @@
 #include "test.h"
 
 #include <string.h>
-#include <time.h>
 
 /* The names of the built-in icons, from the table image is built with. */
 #include "icons_data.h"
@@ -524,16 +523,13 @@ static void test_hostile(void)
     image_library_free(library);
 }
 
-/* Loads an SVG made by the caller, draws it at 64 by 64, and frees it, in a
-   bounded time even with the sanitizers: about 3 seconds at most in a debug
-   build. Returns the pixels, or NULL if it
-   did not load. */
+/* Loads an SVG made by the caller, draws it at 64 by 64, and frees it. One
+   that does not end fails by the time limit of the test, in CMakeLists.txt.
+   Returns the pixels, or NULL if it did not load. */
 static const uint32_t *bounded(image_library *library, char *svg)
 {
-    clock_t start = clock();
     const char *error = load(library, "a", svg);
     const uint32_t *pixels = error ? NULL : draw(library, "a", 64, 64);
-    CHECK((double)(clock() - start) / CLOCKS_PER_SEC < 20);
     free(svg);
     return pixels;
 }

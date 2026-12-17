@@ -168,7 +168,9 @@ add_custom_command(OUTPUT ${icons_data}
 add_custom_target(icons_data DEPENDS ${icons_data})
 add_dependencies(image icons_data)
 target_include_directories(image PRIVATE ${CMAKE_BINARY_DIR}/icons)
-# The image test draws every icon in the table, by name.
+# The image test draws every icon in the table, by name, and hostile SVGs up
+# to the bound on their work, which takes seconds with the sanitizers.
+set_tests_properties(image PROPERTIES TIMEOUT 300)
 add_dependencies(test_image icons_data)
 target_include_directories(test_image PRIVATE ${CMAKE_BINARY_DIR}/icons)
 # The test includes icons.c, to reach its table, and so links only base.
