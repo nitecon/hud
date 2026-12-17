@@ -3,20 +3,26 @@
 #include <math.h>
 #include <stdlib.h>
 
-/* Blends a color 0x00RRGGBB with an alpha from 0 to 255 over an opaque pixel,
-   rounding each channel to the nearest value. (x + 128 + ((x + 128) >> 8)) >> 8
-   is x / 255 rounded for any x up to 255 * 255. Red and blue are 16 bits apart,
-   so they are worked out together. */
-static uint32_t blend(uint32_t pixel, uint32_t rgb, uint32_t alpha)
+/* Mixes two pixels, 0xAARRGGBB with premultiplied alpha, taking alpha from
+   0 to 255 of the second and the rest of the first, rounding each channel to
+   the nearest value. (x + 128 + ((x + 128) >> 8)) >> 8 is x / 255 rounded for
+   any x up to 255 * 255. Channels two apart are 16 bits apart, so they are
+   worked out together.
+
+   Mixing an opaque color over a pixel is drawing it over that pixel; and a
+   group drawn over what was there, mixed back with what was there, is the
+   group faded over it. */
+static uint32_t mix(uint32_t pixel, uint32_t over, uint32_t alpha)
 {
     uint32_t rest = 255 - alpha;
-    uint32_t rb = (rgb & 0xFF00FF) * alpha + (pixel & 0xFF00FF) * rest + 0x800080;
-    uint32_t g = (rgb & 0xFF00) * alpha + (pixel & 0xFF00) * rest + 0x8000;
+    uint32_t rb = (over & 0xFF00FF) * alpha + (pixel & 0xFF00FF) * rest + 0x800080;
+    uint32_t ag = (over >> 8 & 0xFF00FF) * alpha + (pixel >> 8 & 0xFF00FF) * rest + 0x800080;
     rb = ((rb + ((rb >> 8) & 0xFF00FF)) >> 8) & 0xFF00FF;
-    g = ((g + ((g >> 8) & 0xFF00)) >> 8) & 0xFF00;
-    return 0xFF000000 | rb | g;
+    ag = ((ag + ((ag >> 8) & 0xFF00FF)) >> 8) & 0xFF00FF;
+    return ag << 8 | rb;
 }
 
+/* Draws a color 0x00RRGGBB with an alpha from 0 to 255 over the pixels. */
 static void fill(uint32_t *row, int from, int to, uint32_t rgb, uint32_t alpha)
 {
     if (alpha == 255) {
@@ -24,7 +30,7 @@ static void fill(uint32_t *row, int from, int to, uint32_t rgb, uint32_t alpha)
             row[x] = 0xFF000000 | rgb;
     } else {
         for (int x = from; x < to; x++)
-            row[x] = blend(row[x], rgb, alpha);
+            row[x] = mix(row[x], 0xFF000000 | rgb, alpha);
     }
 }
 
@@ -238,7 +244,7 @@ static void end_group(canvas *c)
         for (int py = w.y0; py < w.y1; py++) {
             for (int px = w.x0; px < w.x1; px++) {
                 uint32_t *pixel = &c->pixels[(size_t)py * (size_t)c->width + (size_t)px];
-                *pixel = blend(c->saved[saved++], *pixel & 0xFFFFFF, alpha);
+                *pixel = mix(c->saved[saved++], *pixel, alpha);
             }
         }
         c->saved_count = g->saved;
@@ -263,7 +269,7 @@ static void end_group(canvas *c)
                     if (alpha == 0)
                         *pixel = before;
                     else if (alpha < 255)
-                        *pixel = blend(before, *pixel & 0xFFFFFF, alpha);
+                        *pixel = mix(before, *pixel, alpha);
                 }
             }
         }

@@ -48,7 +48,12 @@
     X(unsigned char, XKeysymToKeycode, (Display *, XID))                                                  \
     X(int, XConvertSelection, (Display *, Atom, Atom, Atom, Window, Time))                                \
     X(Bool, XTranslateCoordinates, (Display *, Window, Window, int, int, int *, int *, Window *))         \
-    X(int, XDeleteProperty, (Display *, Window, Atom))
+    X(int, XDeleteProperty, (Display *, Window, Atom))                                                    \
+    X(Status, XMatchVisualInfo, (Display *, int, int, int, XVisualInfo *))                                \
+    X(Colormap, XCreateColormap, (Display *, Window, Visual *, int))                                      \
+    X(int, XFreeColormap, (Display *, Colormap))                                                          \
+    X(GC, XCreateGC, (Display *, Drawable, unsigned long, void *))                                        \
+    X(int, XFreeGC, (Display *, GC))
 
 #define DECLARE(result, name, params) result(*name) params;
 #define LOAD(result, name, params) &&(x.name = (result(*) params)dlsym(library, #name))
@@ -97,6 +102,13 @@ struct hal_window {
     Window id;
     hud_handle node;
     bool title_bar;
+    bool transparent;
+    /* A transparent window has a visual of 32 bits, where the display has
+       one, with a colormap and GC of its own. Otherwise these are the
+       display's, and colormap is 0. */
+    int depth;
+    GC gc;
+    Colormap colormap;
     int width, height;                   /* the size now, in pixels */
     int reported_width, reported_height; /* the size last reported */
     bool maximized, reported_maximized;
@@ -309,11 +321,11 @@ static bool maximized(Window id)
 
 /* The resize direction at px, py, or NOWHERE. A window without a title bar
    has no frame, so the outer 6 units of its content resize it, and at the
-   corners 12 along each edge. */
+   corners 12 along each edge. A transparent window has no edge to see. */
 static int edge(const hal_window *w, int px, int py)
 {
     int band = (int)(6 * x.scale + 0.5f), corner = 2 * band;
-    if (w->title_bar || w->maximized ||
+    if (w->title_bar || w->transparent || w->maximized ||
         (px >= band && py >= band && px < w->width - band && py < w->height - band))
         return NOWHERE;
     bool left = px < corner, right = px >= w->width - corner;
@@ -827,7 +839,20 @@ static int to_pixels(double logical)
     return pixels < 1 ? 1 : pixels > 32767 ? 32767 : (int)pixels;
 }
 
-static hal_window *window_open(hud_handle node, hud_str title, double width, double height, bool title_bar)
+/* Finds a visual of 32 bits whose pixels are 0xAARRGGBB, as a compositor
+   gives. */
+static bool argb_visual(XVisualInfo *info)
+{
+    return x.XMatchVisualInfo(x.display, x.screen, 32, TrueColor, info) && info->red_mask == 0xFF0000 &&
+           info->green_mask == 0xFF00 && info->blue_mask == 0xFF;
+}
+
+/* A transparent window shows its pixels' alpha where the display has a
+   visual for it and a compositor. Without a compositor it shows them over
+   black, as they are premultiplied, and so it does without such a visual,
+   on the display's own. It takes clicks in its whole rectangle. */
+static hal_window *window_open(hud_handle node, hud_str title, double width, double height, bool title_bar,
+                               bool transparent)
 {
     static const char class_hint[] = "hud\0hud"; /* instance and class */
     static const long no_decorations[5] = {2}; /* MWM_HINTS_DECORATIONS, and none */
@@ -841,14 +866,29 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
     *w = (hal_window){.next = x.windows,
                       .node = node,
                       .title_bar = title_bar,
+                      .transparent = transparent,
+                      .depth = x.depth,
+                      .gc = x.gc,
                       .width = to_pixels(width),
                       .height = to_pixels(height),
                       .edge = NOWHERE};
     x.windows = w;
 
     Display *d = x.display;
-    w->id = x.XCreateWindow(d, x.root, 0, 0, (unsigned)w->width, (unsigned)w->height, 0, 0, InputOutput, NULL,
-                            CWBackPixmap | CWBitGravity | CWEventMask, &attributes);
+    XVisualInfo argb;
+    unsigned long mask = CWBackPixmap | CWBitGravity | CWEventMask;
+    Visual *visual = NULL; /* CopyFromParent */
+    if (transparent && argb_visual(&argb)) {
+        /* Another depth than the root's needs its own colormap and border. */
+        w->colormap = attributes.colormap = x.XCreateColormap(d, x.root, argb.visual, AllocNone);
+        w->depth = 32;
+        visual = argb.visual;
+        mask |= CWColormap | CWBorderPixel;
+    }
+    w->id = x.XCreateWindow(d, x.root, 0, 0, (unsigned)w->width, (unsigned)w->height, 0,
+                            w->colormap ? w->depth : 0, InputOutput, visual, mask, &attributes);
+    if (w->colormap)
+        w->gc = x.XCreateGC(d, w->id, 0, NULL);
     long pid = getpid();
     x.XChangeProperty(d, w->id, x.atoms[NET_WM_NAME], x.atoms[UTF8_STRING], 8, PropModeReplace,
                       (const unsigned char *)title.data, (int)title.len);
@@ -877,6 +917,10 @@ static void window_close(hal_window *w)
         link = &(*link)->next;
     *link = w->next;
     x.XDestroyWindow(x.display, w->id);
+    if (w->colormap) {
+        x.XFreeGC(x.display, w->gc);
+        x.XFreeColormap(x.display, w->colormap);
+    }
     x.XFlush(x.display); /* run may not be running to send it */
     free(w);
 }
@@ -915,7 +959,7 @@ static void window_present(hal_window *w, const uint32_t *pixels, int width, int
         .bitmap_unit = 32,
         .bitmap_bit_order = LSBFirst,
         .bitmap_pad = 32,
-        .depth = x.depth,
+        .depth = w->depth,
         .bytes_per_line = width * 4,
         .bits_per_pixel = 32,
         .red_mask = 0xFF0000,
@@ -923,7 +967,7 @@ static void window_present(hal_window *w, const uint32_t *pixels, int width, int
         .blue_mask = 0xFF,
     };
     x.XInitImage(&image);
-    x.XPutImage(x.display, w->id, x.gc, &image, 0, 0, 0, 0, (unsigned)width, (unsigned)height);
+    x.XPutImage(x.display, w->id, w->gc, &image, 0, 0, 0, 0, (unsigned)width, (unsigned)height);
 }
 
 static void window_control(hal_window *w, hal_control control)

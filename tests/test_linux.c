@@ -45,7 +45,10 @@ static const char title[] = "hud test_linux \xC3\xA9";
       (Display *, Window, int, int, unsigned, unsigned, unsigned, unsigned long, unsigned long))                \
     X(int, XDestroyWindow, (Display *, Window))                                                                 \
     X(int, XSetSelectionOwner, (Display *, Atom, Window, Time))                                                 \
-    X(Bool, XTranslateCoordinates, (Display *, Window, Window, int, int, int *, int *, Window *))
+    X(Bool, XTranslateCoordinates, (Display *, Window, Window, int, int, int *, int *, Window *))              \
+    X(int, XMoveWindow, (Display *, Window, int, int))                                                          \
+    X(Status, XMatchVisualInfo, (Display *, int, int, int, XVisualInfo *))                                      \
+    X(int, XDefaultScreen, (Display *))
 
 #define DECLARE(result, name, params) result(*name) params;
 #define LOAD(result, name, params) &&(x.name = (result(*) params)dlsym(library, #name))
@@ -224,7 +227,7 @@ static void on_input(const hal_event *e)
     if (t.inputs == 1) {
         /* Three bytes, though the reader asks for more. */
         CHECK(e->bytes.len == 3 && memcmp(e->bytes.data, "abc", 3) == 0);
-        t.window = p->window_open(node, (hud_str){title, sizeof title - 1}, 300, 200, true);
+        t.window = p->window_open(node, (hud_str){title, sizeof title - 1}, 300, 200, true, false);
         CHECK(t.window);
         CHECK(t.resizes == 0); /* not inside the call */
         return;
@@ -640,7 +643,7 @@ static void no_title_bar_handler(void *context, const hal_event *e)
     CHECK(context == &n);
     switch (e->type) {
     case HAL_INPUT:
-        n.window = p->window_open(node, (hud_str){title, sizeof title - 1}, 300, 200, false);
+        n.window = p->window_open(node, (hud_str){title, sizeof title - 1}, 300, 200, false, false);
         CHECK(n.window);
         break;
     case HAL_RESIZED:
@@ -715,7 +718,7 @@ static void stop_on_input(void *context, const hal_event *e)
     if (*window)
         return;
     CHECK(e->type == HAL_INPUT);
-    *window = p->window_open(node, HUD_STR("hud test_linux"), 300, 200, true);
+    *window = p->window_open(node, HUD_STR("hud test_linux"), 300, 200, true, false);
     p->stop();
 }
 
@@ -786,7 +789,7 @@ static void wake_handler(void *context, const hal_event *e)
 {
     (void)context;
     if (e->type == HAL_INPUT && !wake.window)
-        wake.window = p->window_open(node, HUD_STR("hud test_linux"), 300, 200, true);
+        wake.window = p->window_open(node, HUD_STR("hud test_linux"), 300, 200, true, false);
     if (e->type != HAL_PAINT)
         return;
     double time = now();
@@ -1065,7 +1068,7 @@ static void files_handler(void *context, const hal_event *e)
     CHECK(context == &d);
     switch (e->type) {
     case HAL_INPUT:
-        d.window = p->window_open(node, (hud_str){title, sizeof title - 1}, 300, 200, true);
+        d.window = p->window_open(node, (hud_str){title, sizeof title - 1}, 300, 200, true, false);
         CHECK(d.window);
         break;
     case HAL_RESIZED:
@@ -1130,6 +1133,153 @@ static void test_files(void)
     fclose(in);
 }
 
+/* A transparent window: undecorated, of 32 bits where the display has such
+   a visual, keeping its pixels' alpha, without edges to resize it by, and
+   moved without a resize. */
+static const char clear_title[] = "hud test_linux clear";
+
+static struct {
+    int write;
+    hal_window *window;
+    Window id;
+    int width, height, resizes, paints, downs;
+    float scale;
+    bool argb, moved, ended;
+} c;
+
+/* The deepest window with the clear title, as find does for the other. */
+static Window find_clear(Window parent)
+{
+    Window root, up, *children = NULL, found = 0;
+    unsigned count = 0;
+    if (!x.XQueryTree(x.display, parent, &root, &up, &children, &count))
+        return 0;
+    for (unsigned i = 0; i < count && !found; i++) {
+        found = find_clear(children[i]);
+        unsigned long len;
+        unsigned char *name = found ? NULL : property(children[i], "_NET_WM_NAME", atom("UTF8_STRING"), &len);
+        if (name && len == sizeof clear_title - 1 && memcmp(name, clear_title, len) == 0)
+            found = children[i];
+        if (name)
+            x.XFree(name);
+    }
+    if (children)
+        x.XFree(children);
+    return found;
+}
+
+/* Whether the window soon holds the whole pixel at x, y, alpha too where it
+   has 32 bits. */
+static bool holds(int px, int py, uint32_t pixel)
+{
+    uint32_t mask = c.argb ? 0xFFFFFFFF : 0xFFFFFF;
+    for (int tries = 0; tries < 100; tries++, nap()) {
+        XImage *image = x.XGetImage(x.display, c.id, px, py, 1, 1, ~0UL, ZPixmap);
+        CHECK(image);
+        uint32_t held = (uint32_t)image->f.get_pixel(image, 0, 0) & mask;
+        image->f.destroy_image(image);
+        if (held == (pixel & mask))
+            return true;
+    }
+    return false;
+}
+
+/* The left half red at half, and the right half clear. */
+static void present_halves(void)
+{
+    size_t count = (size_t)c.width * (size_t)c.height;
+    uint32_t *pixels = hud_realloc(NULL, count, sizeof *pixels);
+    for (size_t i = 0; i < count; i++)
+        pixels[i] = (int)(i % (size_t)c.width) < c.width / 2 ? 0x80800000 : 0;
+    p->window_present(c.window, pixels, c.width, c.height);
+    free(pixels);
+}
+
+static hal_part clear_hit(void *context, hud_handle window, float hx, float hy)
+{
+    (void)context, (void)window, (void)hx, (void)hy;
+    return HAL_PART_CONTENT;
+}
+
+static void clear_handler(void *context, const hal_event *e)
+{
+    CHECK(context == &c);
+    switch (e->type) {
+    case HAL_INPUT:
+        c.window = p->window_open(node, (hud_str){clear_title, sizeof clear_title - 1}, 300, 200, false, true);
+        CHECK(c.window);
+        break;
+    case HAL_RESIZED:
+        /* Only the first: moving does not resize it. */
+        CHECK(++c.resizes == 1 && !e->maximized);
+        c.width = e->width;
+        c.height = e->height;
+        c.scale = e->scale;
+        break;
+    case HAL_PAINT:
+        present_halves();
+        if (++c.paints > 1)
+            break;
+        c.id = find_clear(x.root);
+        CHECK(c.id);
+        Window root;
+        int gx, gy;
+        unsigned width, height, border, depth;
+        CHECK(x.XGetGeometry(x.display, c.id, &root, &gx, &gy, &width, &height, &border, &depth));
+        CHECK((int)width == c.width && (int)height == c.height && border == 0 && (!c.argb || depth == 32));
+        unsigned long len;
+        long *hints = (long *)property(c.id, "_MOTIF_WM_HINTS", atom("_MOTIF_WM_HINTS"), &len);
+        CHECK(hints && len == 5 && hints[0] == 2 && hints[2] == 0); /* decorations, and none */
+        x.XFree(hints);
+        CHECK(holds(5, 5, 0x80800000) && holds(c.width - 5, 5, 0));
+        /* The corner is content, not an edge, so the press is the content's. */
+        send_to(c.id, (XEvent){.xbutton = {.type = ButtonPress, .x = 1, .y = 1, .button = Button1, .same_screen = 1}});
+        send_to(c.id, (XEvent){.xbutton = {.type = ButtonRelease, .x = 1, .y = 1, .button = Button1, .same_screen = 1}});
+        x.XMoveWindow(x.display, c.id, 40, 30);
+        x.XSync(x.display, 0);
+        break;
+    case HAL_POINTER_DOWN:
+        CHECK(same(e->x, 1.5f / c.scale) && same(e->y, 1.5f / c.scale));
+        c.downs++;
+        break;
+    case HAL_POINTER_UP:
+        /* By now the move has been handled too. */
+        CHECK(c.downs == 1);
+        for (int tries = 0; tries < 100 && !c.moved; tries++, nap()) {
+            Window child;
+            int sx, sy;
+            CHECK(x.XTranslateCoordinates(x.display, c.id, x.root, 0, 0, &sx, &sy, &child));
+            c.moved = sx == 40 && sy == 30;
+        }
+        CHECK(c.moved && holds(5, 5, 0x80800000));
+        close(c.write); /* the end of the input */
+        break;
+    case HAL_INPUT_ENDED:
+        c.ended = true;
+        p->stop();
+        break;
+    default:
+        break;
+    }
+}
+
+static void test_transparent(void)
+{
+    XVisualInfo info;
+    c.argb = x.XMatchVisualInfo(x.display, x.XDefaultScreen(x.display), 32, TrueColor, &info);
+    if (!c.argb)
+        fputs("test_linux: no visual of 32 bits, so the transparent window is opaque\n", stderr);
+    FILE *in = pipe_input(&c.write);
+    put(c.write, "x");
+    CHECK(p->run(in, clear_handler, clear_hit, &c));
+    CHECK(c.ended && c.moved && c.resizes == 1);
+    p->window_close(c.window);
+    for (int tries = 0; tries < 100 && find_clear(x.root); tries++)
+        nap();
+    CHECK(!find_clear(x.root));
+    fclose(in);
+}
+
 static void timed_out(int number)
 {
     (void)number;
@@ -1156,5 +1306,6 @@ int main(void)
     test_read_fails();
     test_wake();
     test_files();
+    test_transparent();
     return 0;
 }

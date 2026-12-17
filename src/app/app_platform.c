@@ -53,11 +53,14 @@ static const char *update_windows(app *a)
         hal_window *hal = a->platform->window_open(node, store_get(a->store, node, HUD_KEY_TITLE)->as.string,
                                                    store_get(a->store, node, HUD_KEY_WIDTH)->as.number,
                                                    store_get(a->store, node, HUD_KEY_HEIGHT)->as.number,
-                                                   !store_get(a->store, node, HUD_KEY_TITLE_BAR));
+                                                   !store_get(a->store, node, HUD_KEY_TITLE_BAR),
+                                                   store_get(a->store, node, HUD_KEY_TRANSPARENT) != NULL);
         if (!hal)
             return "cannot open a window";
-        /* The view keeps space for the system's buttons. */
-        if (a->platform->buttons_width > 0 && store_get(a->store, node, HUD_KEY_TITLE_BAR))
+        /* The view keeps space for the system's buttons, which a transparent
+           window does not have. */
+        if (a->platform->buttons_width > 0 && store_get(a->store, node, HUD_KEY_TITLE_BAR) &&
+            !store_get(a->store, node, HUD_KEY_TRANSPARENT))
             store_set(a->store, node, HUD_KEY_SYSTEM_BUTTONS, hud_number(a->platform->buttons_width));
         if (a->window_count == a->window_capacity) {
             a->window_capacity = a->window_capacity ? a->window_capacity * 2 : 4;

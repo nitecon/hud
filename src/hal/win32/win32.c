@@ -10,12 +10,15 @@
 #include "win32.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 /* Messages of our own. WM_HUD_LATER carries an event that arrived while the
    handler or a table function was running: the event type, with LATER_COPY
    if the copy key was held, and the pointer position in pixels as for
-   WM_MOUSEMOVE. WM_HUD_FRAME comes once the display has shown a frame. */
-enum { WM_HUD_INPUT = WM_APP, WM_HUD_INPUT_ENDED, WM_HUD_LATER, WM_HUD_FRAME };
+   WM_MOUSEMOVE. WM_HUD_FRAME comes once the display has shown a frame.
+   WM_HUD_PAINT asks a transparent window for a paint, as it gets no useful
+   WM_PAINT. */
+enum { WM_HUD_INPUT = WM_APP, WM_HUD_INPUT_ENDED, WM_HUD_LATER, WM_HUD_FRAME, WM_HUD_PAINT };
 enum { LATER_COPY = 0x100 };
 
 /* The timer of a wake after some time. */
@@ -29,6 +32,8 @@ struct hal_window {
     HWND hwnd;
     hud_handle node;
     bool title_bar;
+    bool transparent;  /* layered, with its pixels' alpha */
+    bool paint;        /* WM_HUD_PAINT is on its way */
     bool pressed;      /* the window has the capture for a press */
     bool nonclient;    /* the pointer is over the window, outside what Windows takes as its client area */
     int width, height; /* the size last reported, in pixels */
@@ -390,7 +395,8 @@ static LRESULT hit_test(hal_window *w, LPARAM lparam)
     ScreenToClient(w->hwnd, &p);
     GetClientRect(w->hwnd, &r);
     int band = frame(w->hwnd);
-    if (!IsZoomed(w->hwnd) && p.y < band)
+    /* A transparent window has no edge to resize it by. */
+    if (!w->transparent && !IsZoomed(w->hwnd) && p.y < band)
         return p.x < band ? HTTOPLEFT : p.x >= r.right - band ? HTTOPRIGHT : HTTOP;
     if (platform.busy || !platform.hit)
         return HTCLIENT;
@@ -421,8 +427,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
     case WM_HUD_LATER:
         send(w, (hal_event_type)(wparam & ~(WPARAM)LATER_COPY), lparam, (wparam & LATER_COPY) != 0);
         return 0;
+    case WM_HUD_PAINT:
+        w->paint = false;
+        send(w, HAL_PAINT, 0, false);
+        return 0;
     case WM_NCCALCSIZE:
-        if (!wparam || w->title_bar)
+        if (!wparam || w->title_bar || w->transparent)
             break;
         fit_content(hwnd, &((NCCALCSIZE_PARAMS *)lparam)->rgrc[0]);
         return 0;
@@ -465,6 +475,18 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
             break;
         send(w, HAL_POINTER_UP, client_point(hwnd, lparam), GetKeyState(VK_CONTROL) < 0);
         return 0;
+    case WM_GETMINMAXINFO: {
+        /* Maximized, a window without a frame would cover the taskbar too. */
+        MONITORINFO monitor = {.cbSize = sizeof monitor};
+        if (!w->transparent || !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor))
+            break;
+        MINMAXINFO *info = (MINMAXINFO *)lparam;
+        info->ptMaxPosition.x = monitor.rcWork.left - monitor.rcMonitor.left;
+        info->ptMaxPosition.y = monitor.rcWork.top - monitor.rcMonitor.top;
+        info->ptMaxSize.x = monitor.rcWork.right - monitor.rcWork.left;
+        info->ptMaxSize.y = monitor.rcWork.bottom - monitor.rcWork.top;
+        return 0;
+    }
     case WM_SIZE:
         send(w, HAL_RESIZED, 0, false);
         return 0;
@@ -658,13 +680,22 @@ static wchar_t *to_wide(hud_str text)
     return wide;
 }
 
-static hal_window *window_open(hud_handle node, hud_str title, double width, double height, bool title_bar)
+static hal_window *window_open(hud_handle node, hud_str title, double width, double height, bool title_bar,
+                               bool transparent)
 {
-    const DWORD style = WS_OVERLAPPEDWINDOW;
+    /* A transparent window is layered, without a frame, but keeps the
+       buttons' commands. Windows places only overlapped windows itself, so
+       it goes in the middle of the main screen's work area. */
+    const DWORD style =
+        transparent ? WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX : WS_OVERLAPPEDWINDOW;
+    RECT work = {0, 0, 0, 0};
+    if (transparent)
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     platform.busy++;
     wchar_t *wide = to_wide(title);
-    HWND hwnd = CreateWindowExW(0, class_name, wide, style, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
-                                CW_USEDEFAULT, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    HWND hwnd = CreateWindowExW(transparent ? WS_EX_LAYERED : 0, class_name, wide, style,
+                                transparent ? work.left : CW_USEDEFAULT, transparent ? work.top : CW_USEDEFAULT,
+                                CW_USEDEFAULT, CW_USEDEFAULT, NULL, NULL, GetModuleHandleW(NULL), NULL);
     free(wide);
     hal_window *w = NULL;
     if (hwnd) {
@@ -673,6 +704,7 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
         *w = (hal_window){.hwnd = hwnd,
                           .node = node,
                           .title_bar = title_bar,
+                          .transparent = transparent,
                           .scale = (float)dpi / 96,
                           .cursor = LoadCursorW(NULL, (const wchar_t *)IDC_ARROW)};
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)w);
@@ -686,8 +718,9 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
         AdjustWindowRectExForDpi(&r, style, FALSE, 0, dpi);
         if (!title_bar)
             r.top = 0;
-        SetWindowPos(hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top,
-                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        int x = (work.left + work.right - (r.right - r.left)) / 2, y = (work.top + work.bottom - (r.bottom - r.top)) / 2;
+        SetWindowPos(hwnd, NULL, x, y, r.right - r.left, r.bottom - r.top,
+                     (transparent ? 0 : SWP_NOMOVE) | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         ShowWindow(hwnd, SW_SHOWNORMAL);
         send(w, HAL_RESIZED, 0, false); /* later, as this is inside a call */
     }
@@ -704,7 +737,12 @@ static void window_close(hal_window *w)
 
 static void window_repaint(hal_window *w)
 {
-    InvalidateRect(w->hwnd, NULL, FALSE);
+    if (!w->transparent) {
+        InvalidateRect(w->hwnd, NULL, FALSE);
+    } else if (!w->paint) {
+        w->paint = true;
+        PostMessageW(w->hwnd, WM_HUD_PAINT, 0, 0);
+    }
 }
 
 static void window_wake(hal_window *w, double seconds)
@@ -724,6 +762,34 @@ static bool reduce_motion(void)
     return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) && !animate;
 }
 
+/* Shows the pixels of a transparent window, which Windows keeps and blends
+   with what is beneath it, premultiplied as they are. Pixels of another size
+   are left out, as they would resize the window, and a resize, with a paint
+   after it, is on its way. */
+static void present_layered(hal_window *w, const BITMAPINFO *info, const uint32_t *pixels, int width, int height)
+{
+    RECT r;
+    if (!GetClientRect(w->hwnd, &r) || r.right != width || r.bottom != height)
+        return;
+    HDC screen = GetDC(NULL);
+    HDC dc = CreateCompatibleDC(screen);
+    void *bits = NULL;
+    HBITMAP bitmap = dc ? CreateDIBSection(dc, info, DIB_RGB_COLORS, &bits, NULL, 0) : NULL;
+    if (bitmap) {
+        memcpy(bits, pixels, (size_t)width * (size_t)height * sizeof *pixels);
+        HGDIOBJ old = SelectObject(dc, bitmap);
+        SIZE size = {width, height};
+        POINT origin = {0, 0};
+        BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        UpdateLayeredWindow(w->hwnd, screen, NULL, &size, dc, &origin, 0, &blend, ULW_ALPHA);
+        SelectObject(dc, old);
+        DeleteObject(bitmap);
+    }
+    if (dc)
+        DeleteDC(dc);
+    ReleaseDC(NULL, screen);
+}
+
 static void window_present(hal_window *w, const uint32_t *pixels, int width, int height)
 {
     BITMAPINFO info = {.bmiHeader = {
@@ -734,6 +800,10 @@ static void window_present(hal_window *w, const uint32_t *pixels, int width, int
                            .biBitCount = 32,
                            .biCompression = BI_RGB,
                        }};
+    if (w->transparent) {
+        present_layered(w, &info, pixels, width, height);
+        return;
+    }
     HDC dc = GetDC(w->hwnd);
     SetDIBitsToDevice(dc, 0, 0, (DWORD)width, (DWORD)height, 0, 0, 0, (UINT)height, pixels, &info,
                       DIB_RGB_COLORS);

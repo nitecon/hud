@@ -65,6 +65,7 @@ typedef enum {
     HUD_KEY_ON_CLICK,
     HUD_KEY_TITLE,
     HUD_KEY_TITLE_BAR, /* a window's: false when it has none, otherwise not set */
+    HUD_KEY_TRANSPARENT, /* a window's: true when it is transparent, otherwise not set */
     HUD_KEY_DRAG_WINDOW,
     HUD_KEY_TEXT, HUD_KEY_SIZE, HUD_KEY_COLOR,
     HUD_KEY_RESIZABLE, HUD_KEY_MIN, HUD_KEY_MAX, /* for a child of a dock */

@@ -129,11 +129,12 @@ const char *app_receive(app *a, hud_str bytes);
 /* Writes a line to the host. An empty line writes nothing. */
 const char *app_send(app *a, hud_str line);
 
-/* Draws the window at this scale onto a white image of width x height pixels,
-   0xAARRGGBB, to be released with free(), with its drag if one is under
-   way, and its sections that open or close as they end if final. Sets
-   *placed and *count to the window's nodes as layout_arrange placed them,
-   valid until it is next called. */
+/* Draws the window at this scale onto an image of width x height pixels,
+   0xAARRGGBB with premultiplied alpha, to be released with free(): white,
+   or clear for a transparent window. With its drag if one is under way, and
+   its sections that open or close as they end if final. Sets *placed and
+   *count to the window's nodes as layout_arrange placed them, valid until
+   it is next called. */
 uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height, bool final,
                    const hud_placed **placed, size_t *count);
 

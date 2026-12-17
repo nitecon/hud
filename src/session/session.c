@@ -74,9 +74,11 @@ static bool initialize(hud_session *s, const protocol_json *params)
 
 static bool window_open(hud_session *s, const protocol_json *params)
 {
-    static const char *const members[] = {"window", "title", "width", "height", "padding", "title_bar", NULL};
+    static const char *const members[] = {"window", "title", "width", "height", "padding", "title_bar", "transparent",
+                                          NULL};
     static const char *const size = "must be a number above 0, up to 1000000";
-    hud_value name, title, width, height, padding = hud_none(), title_bar = hud_bool(true);
+    static const char *const boolean = "must be true or false";
+    hud_value name, title, width, height, padding = hud_none(), title_bar = hud_none(), transparent = hud_bool(false);
 
     if (!session_only_members(s, params, members) ||
         !session_scalar_member(s, params, "window", true, session_is_name, SESSION_NAME, &name) ||
@@ -84,8 +86,17 @@ static bool window_open(hud_session *s, const protocol_json *params)
         !session_scalar_member(s, params, "width", true, is_positive_size, size, &width) ||
         !session_scalar_member(s, params, "height", true, is_positive_size, size, &height) ||
         !session_scalar_member(s, params, "padding", false, session_is_size, SESSION_SIZE, &padding) ||
-        !session_scalar_member(s, params, "title_bar", false, is_bool, "must be true or false", &title_bar))
+        !session_scalar_member(s, params, "title_bar", false, is_bool, boolean, &title_bar) ||
+        !session_scalar_member(s, params, "transparent", false, is_bool, boolean, &transparent))
         return false;
+    /* A transparent window has nothing of the system's around it, so it has
+       no title bar unless the host asks for one, which it cannot have. */
+    if (title_bar.type == HUD_VALUE_NONE)
+        title_bar = hud_bool(!transparent.as.boolean);
+    if (title_bar.as.boolean && transparent.as.boolean) {
+        session_path_key(s, HUD_STR("title_bar"));
+        return session_fail(s, "must be false for a transparent window");
+    }
 
     if (store_exists(s->store, store_find(s->store, HUD_NO_HANDLE, name.as.string))) {
         session_path_key(s, HUD_STR("window"));
@@ -102,6 +113,8 @@ static bool window_open(hud_session *s, const protocol_json *params)
         store_set(s->store, window, HUD_KEY_PADDING, padding);
     if (!title_bar.as.boolean)
         store_set(s->store, window, HUD_KEY_TITLE_BAR, title_bar);
+    if (transparent.as.boolean)
+        store_set(s->store, window, HUD_KEY_TRANSPARENT, transparent);
     write_revision(s, window);
     return true;
 }

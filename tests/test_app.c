@@ -183,11 +183,11 @@ static int digit_value(char c)
 }
 
 /* Checks that the text, up to the closing quote, is the PNG of these pixels in
-   base64. Returns what follows the quote. */
-static const char *check_png(const char *text, const uint32_t *pixels, int width, int height)
+   base64, with alpha or without. Returns what follows the quote. */
+static const char *check_png(const char *text, const uint32_t *pixels, int width, int height, bool alpha)
 {
     size_t size;
-    uint8_t *png = image_png(pixels, width, height, &size);
+    uint8_t *png = image_png(pixels, width, height, alpha, &size);
     CHECK(png);
     size_t len = 0;
     while (text[len] && text[len] != '"')
@@ -213,14 +213,14 @@ static const char *check_png(const char *text, const uint32_t *pixels, int width
 /* Checks a snapshot reply line at the start of the text, written with '.
    Returns the next line. */
 static const char *check_snapshot(const char *text, const char *start, const uint32_t *pixels, int width,
-                                  int height)
+                                  int height, bool alpha)
 {
     char want[256];
     snprintf(want, sizeof want, "%s", start);
     unquote(want);
     size_t len = strlen(want);
     CHECK(strncmp(text, want, len) == 0);
-    text = check_png(text + len, pixels, width, height);
+    text = check_png(text + len, pixels, width, height, alpha);
     CHECK(strncmp(text, "}}\n", 3) == 0);
     return text + 3;
 }
@@ -248,7 +248,8 @@ static void test_snapshot(void)
                SNAPSHOT(4, "{'window':'main'}"));
     const char *next = output + strlen(INIT_REPLY) + strlen("{'jsonrpc':'2.0','id':2,'result':{'revision':5}}\n") +
                        strlen("{'jsonrpc':'2.0','id':3,'result':{'revision':10}}\n");
-    next = check_snapshot(next, "{'jsonrpc':'2.0','id':4,'result':{'revision':10,'width':5,'height':3,'png':'", pixels, 5, 3);
+    next = check_snapshot(next, "{'jsonrpc':'2.0','id':4,'result':{'revision':10,'width':5,'height':3,'png':'", pixels,
+                          5, 3, false);
     CHECK(*next == 0);
 
     /* Scaled sizes are rounded: 7.5 and 4.5 pixels. With nothing in the
@@ -260,7 +261,8 @@ static void test_snapshot(void)
                "{'jsonrpc':'2.0','method':'window.snapshot','params':{'window':'main'}}\n"
                "{'jsonrpc':'2.0','id':4,'method':'state.get','params':{'window':'main'}}\n");
     next = output + strlen(INIT_REPLY) + strlen("{'jsonrpc':'2.0','id':2,'result':{'revision':4}}\n");
-    next = check_snapshot(next, "{'jsonrpc':'2.0','id':3,'result':{'revision':4,'width':8,'height':5,'png':'", pixels, 8, 5);
+    next = check_snapshot(next, "{'jsonrpc':'2.0','id':3,'result':{'revision':4,'width':8,'height':5,'png':'", pixels,
+                          8, 5, false);
     char want[MAX_TEXT] = "{'jsonrpc':'2.0','id':4,'result':{'revision':4,'window':{'width':5,'height':3}}}\n";
     unquote(want);
     CHECK(strcmp(next, want) == 0);
@@ -268,8 +270,10 @@ static void test_snapshot(void)
     /* Two windows, each drawn at its own size. */
     run_quoted(INIT WINDOW("a", 2, 1) WINDOW("b", 1, 2) SNAPSHOT(3, "{'window':'b'}") SNAPSHOT(4, "{'window':'a'}"));
     next = output + strlen(INIT_REPLY) + 2 * strlen("{'jsonrpc':'2.0','id':2,'result':{'revision':4}}\n");
-    next = check_snapshot(next, "{'jsonrpc':'2.0','id':3,'result':{'revision':4,'width':1,'height':2,'png':'", pixels, 1, 2);
-    next = check_snapshot(next, "{'jsonrpc':'2.0','id':4,'result':{'revision':4,'width':2,'height':1,'png':'", pixels, 2, 1);
+    next = check_snapshot(next, "{'jsonrpc':'2.0','id':3,'result':{'revision':4,'width':1,'height':2,'png':'", pixels,
+                          1, 2, false);
+    next = check_snapshot(next, "{'jsonrpc':'2.0','id':4,'result':{'revision':4,'width':2,'height':1,'png':'", pixels,
+                          2, 1, false);
     CHECK(*next == 0);
 }
 
@@ -291,6 +295,26 @@ static char *last_png(void)
 
 #define BIG_TEXT(id, text) "{'jsonrpc':'2.0','id':" #id ",'method':'view.set','params':{'window':'main','root':" \
     "{'type':'column','children':[{'type':'text','size':190,'text':'" text "'}]}}}\n"
+
+/* Architecture 7.5: a transparent window's snapshot keeps its alpha. A
+   half-transparent red panel in its padding, where nothing is drawn. */
+#define CLEAR_OPEN "{'jsonrpc':'2.0','id':2,'method':'window.open','params':{'window':'main','title':'M'," \
+                   "'width':5,'height':3,'padding':1,'transparent':true}}\n"
+#define CLEAR_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':" \
+                   "{'type':'panel','background':'#FF000080'}}}\n"
+
+static void test_snapshot_transparent(void)
+{
+    uint32_t pixels[5 * 3];
+    for (int i = 0; i < 15; i++)
+        pixels[i] = i / 5 == 1 && i % 5 >= 1 && i % 5 <= 3 ? 0x80800000 : 0;
+    run_quoted(INIT CLEAR_OPEN CLEAR_VIEW SNAPSHOT(4, "{'window':'main'}"));
+    const char *next = output + strlen(INIT_REPLY) + strlen("{'jsonrpc':'2.0','id':2,'result':{'revision':7}}\n") +
+                       strlen("{'jsonrpc':'2.0','id':3,'result':{'revision':9}}\n");
+    next = check_snapshot(next, "{'jsonrpc':'2.0','id':4,'result':{'revision':9,'width':5,'height':3,'png':'",
+                          pixels, 5, 3, true);
+    CHECK(*next == 0);
+}
 
 static void test_snapshot_atlas_full(void)
 {
@@ -346,7 +370,7 @@ struct hal_window {
     hud_handle node;
     char title[16];
     double width, height;
-    bool open, title_bar;
+    bool open, title_bar, transparent;
     int closed_at; /* the step it was closed in */
     int minimized, maximize_toggles; /* window_control calls */
     int repaints, presents;
@@ -410,13 +434,15 @@ static void fake_stop(void)
     stopped = true;
 }
 
-static hal_window *fake_open(hud_handle node, hud_str title, double width, double height, bool title_bar)
+static hal_window *fake_open(hud_handle node, hud_str title, double width, double height, bool title_bar,
+                             bool transparent)
 {
     if (hud_str_equal(title, HUD_STR("fail")))
         return NULL;
     CHECK(fake_window_count < 4 && title.len < 16);
     hal_window *w = &fake_windows[fake_window_count++];
-    *w = (hal_window){.node = node, .width = width, .height = height, .open = true, .title_bar = title_bar};
+    *w = (hal_window){.node = node, .width = width, .height = height, .open = true, .title_bar = title_bar,
+                       .transparent = transparent};
     memcpy(w->title, title.data, title.len);
     return w;
 }
@@ -555,7 +581,7 @@ static void test_platform_window(void)
     /* The snapshot at the same scale is the same picture. */
     const char *next = check_snapshot(output + strlen(expected),
                                       "{'jsonrpc':'2.0','id':6,'result':{'revision':13,'width':1000,'height':500,'png':'",
-                                      w->image, 1000, 500);
+                                      w->image, 1000, 500, false);
     CHECK(*next == 0);
 }
 
@@ -732,6 +758,28 @@ static void test_platform_title_bar(void)
     CHECK(w->title_bar && w->image[11 * 480 + 406] == 0xFF000000);
 }
 
+/* A transparent window has no title bar, and is presented clear where
+   nothing is drawn, as its snapshot is. */
+static void test_platform_transparent(void)
+{
+    static const step steps[] = {
+        INPUT(INIT CLEAR_OPEN CLEAR_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 5, .height = 3, .scale = 1},
+        ON(HAL_PAINT, 0),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(steps, INIT_REPLY "{'jsonrpc':'2.0','id':2,'result':{'revision':7}}\n"
+                                       "{'jsonrpc':'2.0','id':3,'result':{'revision':9}}\n") == 0);
+    hal_window *w = &fake_windows[0];
+    CHECK(w->transparent && !w->title_bar && w->presents == 1);
+    CHECK(w->image[0] == 0 && w->image[5 + 2] == 0x80800000 && w->image[14] == 0);
+
+    /* Others are not. */
+    static const step plain[] = {INPUT(INIT OPEN), ENDED};
+    CHECK(RUN_SCRIPT(plain, INIT_REPLY OPEN_REPLY) == 0);
+    CHECK(!fake_windows[0].transparent && fake_windows[0].title_bar);
+}
+
 /* Where the system draws the buttons, as on macOS, window_buttons only keeps
    their space, first in its row: 0 to 78, and the heading follows. */
 static void test_platform_system_buttons(void)
@@ -775,6 +823,18 @@ static void test_platform_system_buttons(void)
     CHECK(run_fake_on(&system, plain, sizeof plain / sizeof *plain) == 0);
     w = &fake_windows[0];
     CHECK(w->title_bar && w->image[11 * 480 + 406] == 0xFF000000);
+
+    /* So it does in a transparent window, which has no buttons of the system. */
+    static const step clear[] = {
+        INPUT(INIT "{'jsonrpc':'2.0','id':2,'method':'window.open','params':{'window':'main','title':'M','width':480,"
+                   "'height':320,'transparent':true}}\n" BAR_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        ON(HAL_PAINT, 0),
+        ENDED,
+    };
+    CHECK(run_fake_on(&system, clear, sizeof clear / sizeof *clear) == 0);
+    w = &fake_windows[0];
+    CHECK(w->transparent && !w->title_bar && w->image[11 * 480 + 406] == 0xFF000000);
 }
 
 /* A side section "side", 100 wide and at most 200, whose handle is at x
@@ -1695,6 +1755,7 @@ int main(void)
     test_nul_bytes();
     test_too_long();
     test_snapshot();
+    test_snapshot_transparent();
     test_snapshot_atlas_full();
     test_snapshot_errors();
     test_platform_window();
@@ -1702,6 +1763,7 @@ int main(void)
     test_platform_label();
     test_platform_depth();
     test_platform_title_bar();
+    test_platform_transparent();
     test_platform_system_buttons();
     test_platform_handle();
     test_platform_handle_header();

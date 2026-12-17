@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define COBJMACROS
 #include <windows.h>
+#include <dwmapi.h>
 #include <fcntl.h>
 #include <io.h>
 #include <ole2.h>
@@ -83,7 +84,7 @@ static void on_input(const hal_event *e)
     if (t.inputs == 1) {
         /* Three bytes, though the reader asks for more. */
         CHECK(e->bytes.len == 3 && memcmp(e->bytes.data, "abc", 3) == 0);
-        t.window = p->window_open(node, HUD_STR("hud test_win32 \xC3\xA9"), 300, 200, true);
+        t.window = p->window_open(node, HUD_STR("hud test_win32 \xC3\xA9"), 300, 200, true, false);
         CHECK(t.window);
         t.hwnd = FindWindowW(L"hud", L"hud test_win32 é");
         CHECK(t.hwnd && IsWindowVisible(t.hwnd));
@@ -246,7 +247,7 @@ static void stop_on_input(void *context, const hal_event *e)
     if (*window)
         return;
     CHECK(e->type == HAL_INPUT);
-    *window = p->window_open(node, HUD_STR("hud test_win32"), 300, 200, true);
+    *window = p->window_open(node, HUD_STR("hud test_win32"), 300, 200, true, false);
     p->stop();
 }
 
@@ -393,7 +394,7 @@ static void bar_handler(void *context, const hal_event *e)
     CHECK(context == &u);
     switch (e->type) {
     case HAL_INPUT:
-        u.window = p->window_open(node, HUD_STR("hud test_win32 bar"), 300, 200, false);
+        u.window = p->window_open(node, HUD_STR("hud test_win32 bar"), 300, 200, false, false);
         CHECK(u.window);
         u.hwnd = FindWindowW(L"hud", L"hud test_win32 bar");
         CHECK(u.hwnd && IsWindowVisible(u.hwnd));
@@ -462,7 +463,8 @@ static struct {
 
 static void CALLBACK end_wake(HWND hwnd, UINT message, UINT_PTR id, DWORD time)
 {
-    (void)hwnd, (void)message, (void)id, (void)time;
+    (void)hwnd, (void)message, (void)time;
+    KillTimer(NULL, id); /* or it would stop the tests after this one */
     p->stop();
 }
 
@@ -470,7 +472,7 @@ static void wake_handler(void *context, const hal_event *e)
 {
     (void)context;
     if (e->type == HAL_INPUT && !wake.window)
-        wake.window = p->window_open(node, HUD_STR("hud test_win32"), 300, 200, true);
+        wake.window = p->window_open(node, HUD_STR("hud test_win32"), 300, 200, true, false);
     if (e->type != HAL_PAINT)
         return;
     double now = seconds();
@@ -773,7 +775,7 @@ static void files_handler(void *context, const hal_event *e)
     CHECK(context == &f);
     switch (e->type) {
     case HAL_INPUT:
-        f.window = p->window_open(node, HUD_STR("hud test_win32 files"), 300, 200, true);
+        f.window = p->window_open(node, HUD_STR("hud test_win32 files"), 300, 200, true, false);
         CHECK(f.window);
         f.hwnd = FindWindowW(L"hud", L"hud test_win32 files");
         CHECK(f.hwnd);
@@ -828,6 +830,199 @@ static void test_files(void)
     fclose(in);
 }
 
+/* A transparent window, over a black window of the test's own just beneath
+   it, both above other windows, so that what the screen shows there is only
+   theirs: it is layered without a frame, shows its pixels' alpha over what
+   is beneath, takes clicks only where it is not clear, cannot be resized at
+   its edges, and is moved, maximized and minimized as others are. */
+static struct {
+    HANDLE write;
+    hal_window *window;
+    HWND hwnd, below;
+    int width, height, resizes, paints;
+    RECT normal; /* the window before it was maximized */
+    bool maximized, ended;
+} c;
+
+/* What the screen shows at a point of the window's content, after the
+   system has composed it. */
+static COLORREF on_screen(int x, int y)
+{
+    DwmFlush();
+    POINT at = {x, y};
+    ClientToScreen(c.hwnd, &at);
+    HDC dc = GetDC(NULL);
+    COLORREF color = GetPixel(dc, at.x, at.y);
+    ReleaseDC(NULL, dc);
+    return color;
+}
+
+static bool close_to(COLORREF color, int red, int green, int blue)
+{
+    return abs(GetRValue(color) - red) <= 2 && abs(GetGValue(color) - green) <= 2 && abs(GetBValue(color) - blue) <= 2;
+}
+
+static HWND window_at(int x, int y)
+{
+    POINT at = {x, y};
+    ClientToScreen(c.hwnd, &at);
+    return WindowFromPoint(at);
+}
+
+/* The left half red at half, and the right half clear. */
+static void present_halves(int width, int height)
+{
+    size_t count = (size_t)width * (size_t)height;
+    uint32_t *pixels = hud_realloc(NULL, count, sizeof *pixels);
+    for (size_t i = 0; i < count; i++)
+        pixels[i] = (int)(i % (size_t)width) < width / 2 ? 0x80800000 : 0;
+    p->window_present(c.window, pixels, width, height);
+    free(pixels);
+}
+
+/* Covers the window with the black one, and more, just beneath it. */
+static void cover_below(void)
+{
+    RECT r;
+    GetWindowRect(c.hwnd, &r);
+    SetWindowPos(c.below, c.hwnd, r.left - 20, r.top - 20, r.right - r.left + 40, r.bottom - r.top + 40,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    UpdateWindow(c.below);
+}
+
+/* The top 30 logical units move the window. */
+static hal_part clear_hit(void *context, hud_handle window, float x, float y)
+{
+    (void)context, (void)window, (void)x;
+    return y < 30 ? HAL_PART_DRAG : HAL_PART_CONTENT;
+}
+
+static void CALLBACK check_minimized_clear(HWND hwnd, UINT message, UINT_PTR id, DWORD time)
+{
+    (void)hwnd, (void)message, (void)time;
+    KillTimer(NULL, id);
+    CHECK(IsIconic(c.hwnd));
+    CloseHandle(c.write); /* the end of the input */
+}
+
+static void CALLBACK check_clear(HWND hwnd, UINT message, UINT_PTR id, DWORD time)
+{
+    (void)hwnd, (void)message, (void)time;
+    KillTimer(NULL, id);
+    /* Two repaints asked for gave one paint, without WM_PAINT. */
+    CHECK(c.paints == 1);
+    /* Red at half over black, and black where it is clear, which also
+       takes the clicks. */
+    int y = c.height / 2;
+    CHECK(close_to(on_screen(c.width / 4, y), 128, 0, 0));
+    CHECK(close_to(on_screen(c.width * 3 / 4, y), 0, 0, 0));
+    CHECK(window_at(c.width / 4, y) == c.hwnd && window_at(c.width * 3 / 4, y) == c.below);
+    /* There is no edge to resize it by: the top is the content's. */
+    POINT top = {c.width / 4, 1};
+    ClientToScreen(c.hwnd, &top);
+    CHECK(SendMessageW(c.hwnd, WM_NCHITTEST, 0, MAKELPARAM(top.x, top.y)) == HTCAPTION);
+
+    /* Moved, it keeps its size and what it shows, without a resize. */
+    RECT r;
+    GetWindowRect(c.hwnd, &r);
+    SetWindowPos(c.hwnd, NULL, r.left + 30, r.top + 20, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    cover_below();
+    RECT moved;
+    GetWindowRect(c.hwnd, &moved);
+    CHECK(moved.left == r.left + 30 && moved.top == r.top + 20 && moved.right - moved.left == r.right - r.left);
+    CHECK(c.resizes == 1);
+    CHECK(close_to(on_screen(c.width / 4, y), 128, 0, 0) && close_to(on_screen(c.width * 3 / 4, y), 0, 0, 0));
+
+    /* Pixels of another size are not shown, and do not resize it. */
+    present_halves(c.width / 2, c.height / 2);
+    RECT client;
+    CHECK(GetClientRect(c.hwnd, &client) && client.right == c.width && client.bottom == c.height);
+
+    GetWindowRect(c.hwnd, &c.normal);
+    p->window_control(c.window, HAL_TOGGLE_MAXIMIZE);
+}
+
+static void clear_handler(void *context, const hal_event *e)
+{
+    CHECK(context == &c);
+    switch (e->type) {
+    case HAL_INPUT: {
+        c.window = p->window_open(node, HUD_STR("hud test_win32 clear"), 300, 200, false, true);
+        CHECK(c.window);
+        c.hwnd = FindWindowW(L"hud", L"hud test_win32 clear");
+        CHECK(c.hwnd && IsWindowVisible(c.hwnd));
+        LONG_PTR style = GetWindowLongPtrW(c.hwnd, GWL_STYLE), ex = GetWindowLongPtrW(c.hwnd, GWL_EXSTYLE);
+        CHECK((ex & WS_EX_LAYERED) && !(style & (WS_CAPTION | WS_THICKFRAME | WS_BORDER)));
+        CHECK(style & WS_MINIMIZEBOX && style & WS_MAXIMIZEBOX && style & WS_SYSMENU);
+        WNDCLASSW below = {.lpfnWndProc = DefWindowProcW,
+                           .hInstance = GetModuleHandleW(NULL),
+                           .hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH),
+                           .lpszClassName = L"hud test below"};
+        CHECK(RegisterClassW(&below));
+        c.below = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"hud test below", L"", WS_POPUP, 0, 0, 1, 1,
+                                  NULL, NULL, GetModuleHandleW(NULL), NULL);
+        CHECK(c.below);
+        /* Windows puts a window above the others when it goes just beneath
+           one that is. */
+        SetWindowPos(c.below, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(c.hwnd, c.below, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        cover_below();
+        break;
+    }
+    case HAL_RESIZED:
+        c.resizes++;
+        c.width = e->width;
+        c.height = e->height;
+        if (c.resizes == 1) {
+            /* The size asked for, with no frame around it. */
+            CHECK(!e->maximized && e->width == (int)(300 * e->scale + 0.5f) && e->height == (int)(200 * e->scale + 0.5f));
+            RECT r, client;
+            CHECK(GetWindowRect(c.hwnd, &r) && GetClientRect(c.hwnd, &client));
+            CHECK(r.right - r.left == client.right && r.bottom - r.top == client.bottom);
+            p->window_repaint(c.window);
+            p->window_repaint(c.window);
+        } else if (e->maximized) {
+            /* The work area, not the whole screen. */
+            MONITORINFO monitor = {.cbSize = sizeof monitor};
+            CHECK(GetMonitorInfoW(MonitorFromWindow(c.hwnd, MONITOR_DEFAULTTONEAREST), &monitor));
+            RECT r;
+            CHECK(GetWindowRect(c.hwnd, &r) && EqualRect(&r, &monitor.rcWork));
+            c.maximized = true;
+            p->window_control(c.window, HAL_TOGGLE_MAXIMIZE);
+        } else {
+            RECT r;
+            CHECK(c.maximized && GetWindowRect(c.hwnd, &r) && EqualRect(&r, &c.normal));
+            p->window_control(c.window, HAL_MINIMIZE);
+            SetTimer(NULL, 0, 500, check_minimized_clear);
+        }
+        break;
+    case HAL_PAINT:
+        c.paints++;
+        present_halves(c.width, c.height);
+        if (c.paints == 1)
+            SetTimer(NULL, 0, 200, check_clear);
+        break;
+    case HAL_INPUT_ENDED:
+        c.ended = true;
+        p->stop();
+        break;
+    default:
+        break;
+    }
+}
+
+static void test_transparent(void)
+{
+    FILE *in = pipe_input(&c.write);
+    put(c.write, "x");
+    CHECK(p->run(in, clear_handler, clear_hit, &c));
+    CHECK(c.ended && c.maximized);
+    p->window_close(c.window);
+    CHECK(!IsWindow(c.hwnd));
+    DestroyWindow(c.below);
+    fclose(in);
+}
+
 static DWORD WINAPI watchdog(void *unused)
 {
     (void)unused;
@@ -845,5 +1040,6 @@ int main(void)
     test_no_title_bar();
     test_wake();
     test_files();
+    test_transparent();
     return 0;
 }

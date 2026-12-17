@@ -624,6 +624,31 @@ static void test_title_bar(void)
     end();
 }
 
+/* Architecture 7.5: a transparent window, which has no title bar. */
+static void test_transparent(void)
+{
+    begin_main();
+    /* Kept only when true. */
+    CHECK(!store_get(store, window("main"), HUD_KEY_TRANSPARENT));
+    OK("window.open", "{'window':'a','title':'','width':1,'height':1,'transparent':false}", "{'revision':4}");
+    CHECK(!store_get(store, window("a"), HUD_KEY_TRANSPARENT) && !store_get(store, window("a"), HUD_KEY_TITLE_BAR));
+    /* Without a title bar unless asked, and it cannot have one. */
+    OK("window.open", "{'window':'b','title':'','width':1,'height':1,'transparent':true}", "{'revision':6}");
+    CHECK(hud_value_equal(*store_get(store, window("b"), HUD_KEY_TRANSPARENT), hud_bool(true)));
+    CHECK(hud_value_equal(*store_get(store, window("b"), HUD_KEY_TITLE_BAR), hud_bool(false)));
+    OK("window.open", "{'window':'c','title':'','width':1,'height':1,'transparent':true,'title_bar':false}",
+       "{'revision':6}");
+    CHECK(store_get(store, window("c"), HUD_KEY_TRANSPARENT) && store_get(store, window("c"), HUD_KEY_TITLE_BAR));
+    FAIL("window.open", "{'window':'d','title':'','width':1,'height':1,'transparent':true,'title_bar':true}",
+         "title_bar: must be false for a transparent window");
+    FAIL("window.open", "{'window':'d','title':'','width':1,'height':1,'transparent':1}",
+         "transparent: must be true or false");
+    FAIL("window.open", "{'window':'d','title':'','width':1,'height':1,'transparent':null}",
+         "transparent: must be true or false");
+    CHECK(!store_exists(store, window("d")));
+    end();
+}
+
 static void test_view_set(void)
 {
     char before[SNAPSHOT_SIZE], after[SNAPSHOT_SIZE];
@@ -1494,6 +1519,7 @@ int main(void)
     test_initialize_errors();
     test_window();
     test_title_bar();
+    test_transparent();
     test_view_set();
     test_patch();
     test_patch_errors();

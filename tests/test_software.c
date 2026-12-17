@@ -56,7 +56,7 @@ static void test_plain(void)
     draw(1, 1, 2, 1, 0, 0x112233FF);
     CHECK(only_in(1, 1, 3, 2, 0xFF112233, WHITE));
 
-    /* Over a pixel whose alpha is not FF, the result is still opaque. */
+    /* An opaque color is opaque over anything, even nothing. */
     start(2, 2, 0x00000000);
     draw(0, 0, 2, 2, 0, 0xABCDEFFF);
     CHECK(only_in(0, 0, 2, 2, 0xFFABCDEF, 0));
@@ -105,7 +105,7 @@ static void test_translucent(void)
         for (uint32_t alpha = 1; alpha < 256; alpha++) {
             for (uint32_t c = 0; c < 256; c++) {
                 uint32_t red = c, green = 255 - c, blue = (c * 7) & 0xFF;
-                image[0] = back << 16 | (255 - back) << 8 | back;
+                image[0] = 0xFF000000 | back << 16 | (255 - back) << 8 | back;
                 draw(0, 0, 1, 1, 0, red << 24 | green << 16 | blue << 8 | alpha);
                 uint32_t want = 0xFF000000 | over(red, back, alpha) << 16 | over(green, 255 - back, alpha) << 8 |
                                 over(blue, back, alpha);
@@ -113,6 +113,52 @@ static void test_translucent(void)
             }
         }
     }
+}
+
+/* Architecture 7.5: drawing on a transparent image, as in a transparent
+   window, keeps premultiplied alpha, so the result shows through as the
+   colors would over whatever is beneath. */
+static void test_transparent(void)
+{
+    /* Every alpha and color value over nothing gives the color premultiplied. */
+    start(1, 1, 0);
+    for (uint32_t alpha = 1; alpha < 256; alpha++) {
+        for (uint32_t c = 0; c < 256; c++) {
+            uint32_t red = c, green = 255 - c, blue = (c * 7) & 0xFF;
+            image[0] = 0;
+            draw(0, 0, 1, 1, 0, red << 24 | green << 16 | blue << 8 | alpha);
+            CHECK(image[0] == (alpha << 24 | over(red, 0, alpha) << 16 | over(green, 0, alpha) << 8 |
+                               over(blue, 0, alpha)));
+        }
+    }
+
+    /* Black at half over white at half: three quarters covered, a third of
+       it white. Then over white, that is what the two would have given. */
+    start(1, 1, 0);
+    draw(0, 0, 1, 1, 0, 0xFFFFFF80);
+    CHECK(at(0, 0) == 0x80808080);
+    draw(0, 0, 1, 1, 0, 0x00000080);
+    CHECK(at(0, 0) == 0xC0404040);
+    uint32_t back = 255 - (at(0, 0) >> 24);
+    start(1, 1, WHITE);
+    draw(0, 0, 1, 1, 0, 0xFFFFFF80);
+    draw(0, 0, 1, 1, 0, 0x00000080);
+    CHECK((at(0, 0) & 0xFF) + 1 - (0x40 + back) <= 2);
+
+    /* A fade over nothing fades the alpha too, and a rounded clip cuts it to
+       nothing outside its corners. */
+    hud_clip half[] = {{{0, 0, 2, 1}, 0, 0, 0.5f}};
+    hud_draw red = {{0, 0, 2, 1}, 0, 0xFF0000FF, HUD_DRAW_BOX, 0, 0, 1, 0, 0, 0};
+    start(3, 1, 0);
+    software_draw(image, width, height, &red, 1, half, NULL, 0);
+    CHECK(at(0, 0) == 0x80800000 && at(1, 0) == 0x80800000 && at(2, 0) == 0);
+    hud_clip round[] = {{{0, 0, 8, 8}, 4, 0, 1}};
+    hud_draw fill = {{0, 0, 8, 8}, 0, 0x0000FFFF, HUD_DRAW_BOX, 0, 0, 1, 0, 0, 0};
+    start(8, 8, 0);
+    software_draw(image, width, height, &fill, 1, round, NULL, 0);
+    CHECK(at(0, 0) == 0 && at(4, 4) == 0xFF0000FF);
+    uint32_t edge = at(1, 1);
+    CHECK(edge >> 24 > 0 && edge >> 24 < 255 && (edge & 0xFF) == edge >> 24 && (edge & 0xFFFF00) == 0);
 }
 
 static void test_corners(void)
@@ -253,14 +299,14 @@ static void test_glyphs(void)
 {
     /* The 3 x 2 at (1, 1) in the atlas, drawn at (2, 1). Coverage 0 leaves the
        pixel alone; 255 with an opaque color gives the color itself. */
-    start(6, 4, 0x00ABCDEF);
+    start(6, 4, 0xFFABCDEF);
     glyph(2, 1, 3, 2, 1, 1, 0x000000FF);
     for (int y = 0; y < 4; y++) {
         for (int x = 0; x < 6; x++) {
             bool in = x >= 2 && x < 5 && y >= 1 && y < 3;
             uint32_t c = in ? cover(x - 1, y) : 0;
             if (!c)
-                CHECK(at(x, y) == 0x00ABCDEF);
+                CHECK(at(x, y) == 0xFFABCDEF);
             else
                 CHECK(at(x, y) == (0xFF000000 | over(0, 0xAB, c) << 16 | over(0, 0xCD, c) << 8 | over(0, 0xEF, c)));
         }
@@ -729,6 +775,7 @@ int main(void)
     test_plain();
     test_overlapping();
     test_translucent();
+    test_transparent();
     test_corners();
     test_clipping();
     test_edge_cases();

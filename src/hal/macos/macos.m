@@ -16,6 +16,7 @@
 @public
     hud_handle node;
     bool title_bar;
+    bool transparent;
     bool open;         /* until window_close */
     bool pressed;      /* the primary button went down here and not yet up */
     int width, height; /* the size last reported, in pixels */
@@ -25,6 +26,14 @@
     bool files;        /* files from another program are over it */
     NSTimer *timer;    /* a wake after some time */
     CADisplayLink *link; /* a wake at the display's next frame, paused when none is asked for */
+}
+@end
+
+/* A transparent window, which has no title bar or frame of its own, yet
+   takes keys and zooms as any other. AppKit does not zoom a window that
+   cannot be resized, so it zooms itself, to the screen's visible frame. */
+@interface HudWindow : NSWindow {
+    NSRect unzoomed; /* the frame before it last zoomed */
 }
 @end
 
@@ -375,6 +384,40 @@ static void double_click(NSWindow *window)
 
 @end
 
+@implementation HudWindow
+
+- (BOOL)canBecomeKeyWindow
+{
+    return YES;
+}
+
+- (BOOL)canBecomeMainWindow
+{
+    return YES;
+}
+
+- (NSRect)zoomedFrame
+{
+    return (self.screen ? self.screen : NSScreen.mainScreen).visibleFrame;
+}
+
+- (BOOL)isZoomed
+{
+    return NSEqualRects(self.frame, self.zoomedFrame);
+}
+
+- (void)zoom:(id)sender
+{
+    (void)sender;
+    if (self.zoomed && NSIsEmptyRect(unzoomed))
+        return; /* opened as large as the screen allows */
+    NSRect frame = self.zoomed ? unzoomed : self.zoomedFrame;
+    unzoomed = self.frame;
+    [self setFrame:frame display:YES animate:YES];
+}
+
+@end
+
 @implementation HudQuit
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)application
@@ -499,20 +542,30 @@ static void stop(void)
 
 /* Without a title bar, the window keeps the system's, transparent and
    without its title, and the content reaches the top beneath it. So the
-   system's buttons, corners, shadow, resizing, tiling and full screen stay. */
-static hal_window *window_open(hud_handle node, hud_str title, double width, double height, bool title_bar)
+   system's buttons, corners, shadow, resizing, tiling and full screen stay.
+   A transparent window has none of these: it is borderless, clear and
+   without a shadow, and it can still be minimized and zoomed. */
+static hal_window *window_open(hud_handle node, hud_str title, double width, double height, bool title_bar,
+                               bool transparent)
 {
     platform.busy++;
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
                               NSWindowStyleMaskResizable;
     if (!title_bar)
         style |= NSWindowStyleMaskFullSizeContentView;
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
-                                                   styleMask:style
-                                                     backing:NSBackingStoreBuffered
-                                                       defer:NO];
+    if (transparent)
+        style = NSWindowStyleMaskBorderless | NSWindowStyleMaskMiniaturizable;
+    NSWindow *window = [[(transparent ? [HudWindow class] : [NSWindow class]) alloc]
+        initWithContentRect:NSMakeRect(0, 0, width, height)
+                  styleMask:style
+                    backing:NSBackingStoreBuffered
+                      defer:NO];
     window.releasedWhenClosed = NO;
-    if (!title_bar) {
+    if (transparent) {
+        window.opaque = NO;
+        window.backgroundColor = NSColor.clearColor;
+        window.hasShadow = NO;
+    } else if (!title_bar) {
         window.titlebarAppearsTransparent = YES;
         window.titleVisibility = NSWindowTitleHidden;
     }
@@ -524,6 +577,7 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
     HudView *view = [[HudView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
     view->node = node;
     view->title_bar = title_bar;
+    view->transparent = transparent;
     view->open = true;
     view.wantsLayer = YES;
     /* Only a paint changes what is shown, and a smaller picture is never
@@ -572,10 +626,11 @@ static void window_present(hal_window *window, const uint32_t *pixels, int width
     size_t size = (size_t)width * (size_t)height * sizeof *pixels;
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGDataProviderRef data = CGDataProviderCreateWithCFData((__bridge CFDataRef)[NSData dataWithBytes:pixels length:size]);
-    /* 0xAARRGGBB in memory order, and the window is opaque. */
+    /* 0xAARRGGBB in memory order, opaque unless the window is transparent. */
+    CGImageAlphaInfo alpha = view->transparent ? kCGImageAlphaPremultipliedFirst : kCGImageAlphaNoneSkipFirst;
     CGImageRef image = CGImageCreate((size_t)width, (size_t)height, 8, 32, (size_t)width * sizeof *pixels, space,
-                                     kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst, data,
-                                     NULL, false, kCGRenderingIntentDefault);
+                                     kCGBitmapByteOrder32Little | (CGBitmapInfo)alpha, data, NULL, false,
+                                     kCGRenderingIntentDefault);
     /* One pixel of the picture to each pixel of the display. */
     view.layer.contentsScale = view->scale;
     view.layer.contents = (__bridge id)image;

@@ -270,7 +270,7 @@ The host reaches all of this through the protocol methods in [§6.2](#62-message
 |---|---|
 | `hud.initialize` | Must be first. Sends the protocol version and application identity. Returns hud's version, platform, displays and active renderer. |
 | `asset.load` / `asset.unload` | Add or remove a font, image (including SVG), style sheet or view. |
-| `window.open` / `window.update` / `window.close` | Manage windows. |
+| `window.open` / `window.update` / `window.close` | Manage windows. `window.open` takes `title_bar` ([§7.6](#76-title-bars)) and `transparent` ([§7.5](#75-surfaces-sections-and-depth)), both optional. |
 | `view.set` | Replace a window's whole view, with one given in the message or a loaded one by name. |
 | `view.patch` | Apply a list of changes to a view. |
 | `state.get` | Return interaction state for a window or chosen nodes, optionally only what changed since a revision. |
@@ -478,7 +478,12 @@ A **surface** is a node with an outline of its own: `panel`, `dock`, `popup`, `b
 
 - **Colors** may have an alpha, which applies to that color only.
 - **`opacity`** fades a node and everything in it as one picture, including its shadow. Overlapping parts do not show through each other.
-- **Transparent windows** show the desktop behind them. `window.open` takes `transparent`, and nothing is then drawn behind the content. Such a window has no title bar or border from the OS. Snapshots of it keep their alpha.
+- **Transparent windows** show the desktop behind them. `window.open` with `"transparent": true` draws nothing behind the content: where the view draws nothing, or something partly transparent, the desktop shows through, and a raised surface's shadow falls on it. The window's padding is unchanged, so a floating rounded panel with its own shadow needs only enough padding for the shadow.
+  - It has no title bar, border, shadow or rounded corners from the OS. `title_bar` is then false unless given, and `true` is an error.
+  - It is moved, minimised, maximised and closed through `drag_window` and `window_buttons` as in any window without a title bar ([§7.6](#76-title-bars)). hud draws the buttons on every OS, as the OS has none to show. The user cannot resize it at its edges, since it has none to see.
+  - A click where it is fully transparent goes to what is behind it on Windows and macOS. On X11 it takes clicks in its whole rectangle.
+  - On X11 it needs a compositor and a 32-bit visual. Without them it is opaque, drawn over black, and still works.
+  - `window.snapshot` of it is an RGBA PNG with straight alpha. Other windows give an RGB PNG as before.
 
 All drawing uses premultiplied alpha from the start, in both renderers and up to the OS, so a window's pixels have the same form whether it is transparent or not.
 
@@ -493,7 +498,7 @@ By default a window has the title bar of its OS. `window.open` with `"title_bar"
 
 On macOS `window_buttons` belongs on the left and elsewhere on the right. It places itself at the proper end of the row it is in, so one view suits every OS.
 
-Transparent windows ([§7.5](#75-surfaces-sections-and-depth)) use the same parts to be moved, resized and closed.
+Transparent windows ([§7.5](#75-surfaces-sections-and-depth)) use the same parts to be moved and closed. They have no edges to resize them by.
 
 ### 7.7 Resizing sections
 

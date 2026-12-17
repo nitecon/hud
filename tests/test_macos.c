@@ -66,7 +66,9 @@ static uint32_t shown(NSWindow *window, float scale, int x, int y)
     x += (int)lround(content.origin.x * scale);
     y += (int)lround((frame.bounds.size.height - NSMaxY(content)) * scale);
 
+    /* Clear, as a transparent window shows what is beneath it. */
     uint32_t *pixels = hud_realloc(NULL, width * height, sizeof *pixels);
+    memset(pixels, 0, width * height * sizeof *pixels);
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef context = CGBitmapContextCreate(pixels, width, height, 8, width * sizeof *pixels, space,
                                                  kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaPremultipliedFirst);
@@ -147,7 +149,7 @@ static void on_input(const hal_event *e)
     if (t.inputs == 1) {
         /* Three bytes, though the reader asks for more. */
         CHECK(e->bytes.len == 3 && memcmp(e->bytes.data, "abc", 3) == 0);
-        t.window = p->window_open(node, HUD_STR("hud test_macos \xC3\xA9"), 300, 200, true);
+        t.window = p->window_open(node, HUD_STR("hud test_macos \xC3\xA9"), 300, 200, true, false);
         CHECK(t.window);
         for (NSWindow *window in NSApp.windows)
             if ([window.title isEqualToString:@"hud test_macos é"])
@@ -306,7 +308,7 @@ static void stop_on_input(void *context, const hal_event *e)
     if (*window)
         return;
     CHECK(e->type == HAL_INPUT);
-    *window = p->window_open(node, HUD_STR("hud test_macos"), 300, 200, true);
+    *window = p->window_open(node, HUD_STR("hud test_macos"), 300, 200, true, false);
     p->stop();
 }
 
@@ -465,7 +467,7 @@ static void bar_handler(void *context, const hal_event *e)
     CHECK(context == &u);
     switch (e->type) {
     case HAL_INPUT:
-        u.window = p->window_open(node, HUD_STR("hud test_macos bar"), 300, 200, false);
+        u.window = p->window_open(node, HUD_STR("hud test_macos bar"), 300, 200, false, false);
         CHECK(u.window);
         for (NSWindow *window in NSApp.windows)
             if ([window.title isEqualToString:@"hud test_macos bar"])
@@ -570,7 +572,7 @@ static void wake_handler(void *context, const hal_event *e)
 {
     (void)context;
     if (e->type == HAL_INPUT && !wake.window)
-        wake.window = p->window_open(node, HUD_STR("hud test_macos"), 300, 200, true);
+        wake.window = p->window_open(node, HUD_STR("hud test_macos"), 300, 200, true, false);
     if (e->type != HAL_PAINT)
         return;
     double time = now();
@@ -732,7 +734,7 @@ static void files_handler(void *context, const hal_event *e)
     CHECK(context == &f);
     switch (e->type) {
     case HAL_INPUT:
-        f.window = p->window_open(node, HUD_STR("hud test_macos files"), 300, 200, true);
+        f.window = p->window_open(node, HUD_STR("hud test_macos files"), 300, 200, true, false);
         CHECK(f.window);
         for (NSWindow *window in NSApp.windows)
             if ([window.title isEqualToString:@"hud test_macos files"])
@@ -791,6 +793,108 @@ static void test_files(void)
     fclose(in);
 }
 
+/* A transparent window: borderless, clear and without a shadow, yet able to
+   become key, showing its pixels' alpha, moved without a resize, and zoomed
+   and restored as others are. */
+static struct {
+    int write;
+    hal_window *window;
+    NSWindow *ns;
+    float scale;
+    int resizes, paints;
+    enum { CLEAR_OPENED, CLEAR_ZOOMING, CLEAR_RESTORING, CLEAR_DONE } stage;
+    bool ended;
+} c;
+
+/* The left half red at half, and the right half clear. */
+static void present_halves(int width, int height)
+{
+    size_t count = (size_t)width * (size_t)height;
+    uint32_t *pixels = hud_realloc(NULL, count, sizeof *pixels);
+    for (size_t i = 0; i < count; i++)
+        pixels[i] = (int)(i % (size_t)width) < width / 2 ? 0x80800000 : 0;
+    p->window_present(c.window, pixels, width, height);
+    free(pixels);
+}
+
+static void check_clear(void)
+{
+    /* Its layers keep the alpha, premultiplied. */
+    CGImageRef image = (__bridge CGImageRef)c.ns.contentView.layer.contents;
+    CHECK(image && CGImageGetAlphaInfo(image) == kCGImageAlphaPremultipliedFirst);
+    CHECK(shown(c.ns, c.scale, 5, 5) == 0x80800000 && shown(c.ns, c.scale, 295, 5) == 0);
+
+    /* Moved, it keeps its size, so nothing is reported. */
+    NSPoint origin = c.ns.frame.origin;
+    [c.ns setFrameOrigin:NSMakePoint(origin.x + 30, origin.y - 20)];
+    CHECK(c.ns.frame.origin.x == origin.x + 30 && c.resizes == 1);
+
+    c.stage = CLEAR_ZOOMING;
+    p->window_control(c.window, HAL_TOGGLE_MAXIMIZE);
+}
+
+static void clear_handler(void *context, const hal_event *e)
+{
+    CHECK(context == &c);
+    switch (e->type) {
+    case HAL_INPUT:
+        c.window = p->window_open(node, HUD_STR("hud test_macos clear"), 300, 200, false, true);
+        CHECK(c.window);
+        for (NSWindow *window in NSApp.windows)
+            if ([window.title isEqualToString:@"hud test_macos clear"])
+                c.ns = window;
+        CHECK(c.ns && c.ns.visible && !c.ns.opaque && !c.ns.hasShadow && c.ns.backgroundColor.alphaComponent == 0);
+        CHECK(!(c.ns.styleMask & (NSWindowStyleMaskTitled | NSWindowStyleMaskResizable)));
+        CHECK(c.ns.canBecomeKeyWindow && c.ns.canBecomeMainWindow);
+        CHECK(![c.ns standardWindowButton:NSWindowCloseButton]);
+        break;
+    case HAL_RESIZED:
+        c.resizes++;
+        c.scale = e->scale;
+        if (c.stage == CLEAR_OPENED) {
+            /* The size asked for is the whole window. */
+            CHECK(!e->maximized && e->width == (int)(300 * e->scale + 0.5f) && e->height == (int)(200 * e->scale + 0.5f));
+            CHECK(NSEqualSizes(c.ns.frame.size, NSMakeSize(300, 200)));
+        } else if (c.stage == CLEAR_ZOOMING && e->maximized) {
+            CHECK(c.ns.zoomed && e->width > (int)(300 * e->scale + 0.5f));
+            c.stage = CLEAR_RESTORING;
+            soon(^{
+                p->window_control(c.window, HAL_TOGGLE_MAXIMIZE);
+            });
+        } else if (c.stage == CLEAR_RESTORING && !e->maximized && e->width == (int)(300 * e->scale + 0.5f)) {
+            c.stage = CLEAR_DONE;
+            soon(^{
+                close(c.write); /* the end of the input */
+            });
+        }
+        break;
+    case HAL_PAINT:
+        present_halves((int)lround(c.ns.frame.size.width * c.scale), (int)lround(c.ns.frame.size.height * c.scale));
+        if (++c.paints == 1)
+            soon(^{
+                check_clear();
+            });
+        break;
+    case HAL_INPUT_ENDED:
+        CHECK(c.stage == CLEAR_DONE);
+        c.ended = true;
+        p->stop();
+        break;
+    default:
+        break;
+    }
+}
+
+static void test_transparent(void)
+{
+    FILE *in = pipe_input(&c.write);
+    put(c.write, "x");
+    CHECK(p->run(in, clear_handler, NULL, &c));
+    CHECK(c.ended);
+    p->window_close(c.window);
+    fclose(in);
+}
+
 static void *watchdog(void *unused)
 {
     (void)unused;
@@ -827,6 +931,7 @@ int main(void)
         test_no_title_bar();
         test_wake();
         test_files();
+        test_transparent();
     }
     return 0;
 }

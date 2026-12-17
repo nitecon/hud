@@ -93,13 +93,19 @@ typedef struct hal_platform {
     /* Opens a window with content of width x height logical units, and
        reports its size in pixels with HAL_RESIZED before asking for paint.
        Without a title bar, the content reaches the top edge, and hit says
-       which parts of it move the window. Returns NULL on failure. */
-    hal_window *(*window_open)(hud_handle window, hud_str title, double width, double height, bool title_bar);
+       which parts of it move the window. A transparent window, which never
+       has a title bar, has no border, shadow or rounded corners from the
+       system either, and the user cannot resize it at its edges: the desktop
+       shows through its pixels as their alpha says, where the system can.
+       Returns NULL on failure. */
+    hal_window *(*window_open)(hud_handle window, hud_str title, double width, double height, bool title_bar,
+                               bool transparent);
     void (*window_close)(hal_window *window);
     /* Asks for HAL_PAINT. Many requests before it give one paint. */
     void (*window_repaint)(hal_window *window);
-    /* Shows pixels, 0xAARRGGBB in rows from the top without padding, at the
-       content's top left. */
+    /* Shows pixels, 0xAARRGGBB with premultiplied alpha in rows from the
+       top without padding, at the content's top left. They are opaque
+       unless the window is transparent. */
     void (*window_present)(hal_window *window, const uint32_t *pixels, int width, int height);
     /* Does what a window button does. A change of size is reported later
        with HAL_RESIZED. */
@@ -120,8 +126,8 @@ typedef struct hal_platform {
     bool (*reduce_motion)(void);
 
     /* 0 if hud draws a window's buttons. Otherwise the system draws them on a
-       window without a title bar, at the content's top left, within this
-       width in logical units. */
+       window without a title bar that is not transparent, at the content's
+       top left, within this width in logical units. */
     float buttons_width;
 } hal_platform;
 

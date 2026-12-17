@@ -19,6 +19,14 @@ typedef struct {
 } Visual;
 
 typedef struct {
+    Visual *visual;
+    VisualID visualid;
+    int screen, depth, visual_class;
+    unsigned long red_mask, green_mask, blue_mask;
+    int colormap_size, bits_per_rgb;
+} XVisualInfo;
+
+typedef struct {
     Pixmap background_pixmap;
     unsigned long background_pixel;
     Pixmap border_pixmap;
@@ -192,6 +200,7 @@ enum {
     TrueColor = 4,
     ZPixmap = 2,
     LSBFirst = 0,
+    AllocNone = 0,
 };
 
 enum {
@@ -206,8 +215,10 @@ enum {
     SubstructureRedirectMask = 1L << 20,
     PropertyChangeMask = 1L << 22,
     CWBackPixmap = 1L << 0,
+    CWBorderPixel = 1L << 3,
     CWBitGravity = 1L << 4,
     CWEventMask = 1L << 11,
+    CWColormap = 1L << 13,
 };
 
 #endif

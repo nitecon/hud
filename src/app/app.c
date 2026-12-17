@@ -126,10 +126,12 @@ uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height
     const hud_clip *clips = paint_clips(a->paint, &clip_count);
     text_atlas atlas = text_get_atlas(a->text);
 
+    /* A transparent window has nothing behind its content. */
+    uint32_t background = store_get(a->store, window, HUD_KEY_TRANSPARENT) ? 0 : 0xFFFFFFFF;
     size_t pixel_count = (size_t)width * (size_t)height;
     uint32_t *pixels = hud_realloc(NULL, pixel_count, sizeof *pixels);
     for (size_t i = 0; i < pixel_count; i++)
-        pixels[i] = 0xFFFFFFFF;
+        pixels[i] = background;
     software_draw(pixels, width, height, list, count, clips, atlas.pixels, atlas.width);
     return pixels;
 }
@@ -144,7 +146,8 @@ static hud_str snapshot_reply(app *a, session_snapshot snapshot)
     uint32_t *pixels =
         app_draw(a, snapshot.window, snapshot.scale, snapshot.width, snapshot.height, true, &placed, &count);
     size_t size;
-    uint8_t *png = image_png(pixels, snapshot.width, snapshot.height, &size);
+    bool alpha = store_get(a->store, snapshot.window, HUD_KEY_TRANSPARENT) != NULL;
+    uint8_t *png = image_png(pixels, snapshot.width, snapshot.height, alpha, &size);
     hud_str reply = png ? session_snapshot_reply(a->session, png, size) : (hud_str){"", 0};
     free(png);
     free(pixels);
