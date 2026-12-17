@@ -11,13 +11,13 @@
   },
   "themes": {
     "dark": {
-      "background": "#111827",
-      "surface": "#1F2937",
-      "text": "#F9FAFB",
-      "muted": "#9CA3AF",
-      "border": "#FFFFFF26",
-      "accent": "#60A5FA",
-      "accent-text": "#111827",
+      "background": "#1F2023",
+      "surface": "#2B2D31",
+      "text": "#D7D9DD",
+      "muted": "#9DA1A8",
+      "border": "#FFFFFF1F",
+      "accent": "#4DAAFC",
+      "accent-text": "#18191B",
       "danger": "#F87171"
     }
   },
