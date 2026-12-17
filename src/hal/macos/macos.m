@@ -1,6 +1,7 @@
 /* AppKit, with automatic reference counting. A hal_window is the window's
    content view, retained until window_close. */
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 
 #include "macos.h"
 
@@ -21,6 +22,8 @@
     float scale;
     bool maximized;    /* as last reported */
     hal_cursor cursor; /* over the content */
+    NSTimer *timer;    /* a wake after some time */
+    CADisplayLink *link; /* a wake at the display's next frame, paused when none is asked for */
 }
 @end
 
@@ -68,7 +71,8 @@ static void later(void (^block)(void))
 
 /* Delivers a window event now, or later if that would be inside a call.
    time and copy: a pointer event's, from its NSEvent, in seconds, and
-   whether the copy key, Option, was held. */
+   whether the copy key, Option, was held. Other events have 0 for the time,
+   and are given the time they are delivered, from the same clock. */
 static void notify(HudView *view, hal_event_type type, NSPoint point, double time, bool copy)
 {
     if (!view->open)
@@ -79,6 +83,8 @@ static void notify(HudView *view, hal_event_type type, NSPoint point, double tim
         });
         return;
     }
+    if (time == 0)
+        time = NSProcessInfo.processInfo.systemUptime;
     hal_event event = {
         .type = type, .window = view->node, .x = (float)point.x, .y = (float)point.y, .time = time, .copy = copy};
     if (type == HAL_RESIZED) {
@@ -163,6 +169,12 @@ static void double_click(NSWindow *window)
 - (void)updateLayer
 {
     notify(self, HAL_RESIZED, NSZeroPoint, 0, false); /* in case it has not been reported yet */
+    notify(self, HAL_PAINT, NSZeroPoint, 0, false);
+}
+
+- (void)frame:(CADisplayLink *)sender
+{
+    sender.paused = YES; /* until the next wake */
     notify(self, HAL_PAINT, NSZeroPoint, 0, false);
 }
 
@@ -465,6 +477,8 @@ static void window_close(hal_window *window)
     platform.busy++;
     HudView *view = (__bridge_transfer HudView *)window;
     view->open = false;
+    [view->timer invalidate];
+    [view->link invalidate];
     [view.window close];
     platform.busy--;
 }
@@ -490,6 +504,37 @@ static void window_present(hal_window *window, const uint32_t *pixels, int width
     CGImageRelease(image);
     CGDataProviderRelease(data);
     CGColorSpaceRelease(space);
+}
+
+/* In any run loop mode, so also while a window is being resized. */
+static void window_wake(hal_window *window, double seconds)
+{
+    HudView *view = (__bridge HudView *)window;
+    [view->timer invalidate];
+    view->timer = nil;
+    view->link.paused = YES;
+    if (seconds > 0) {
+        view->timer = [NSTimer timerWithTimeInterval:seconds
+                                             repeats:NO
+                                               block:^(NSTimer *timer) {
+                                                 (void)timer;
+                                                 view->timer = nil;
+                                                 notify(view, HAL_PAINT, NSZeroPoint, 0, false);
+                                               }];
+        [NSRunLoop.mainRunLoop addTimer:view->timer forMode:NSRunLoopCommonModes];
+        return;
+    }
+    if (!view->link) {
+        view->link = [view displayLinkWithTarget:view selector:@selector(frame:)];
+        [view->link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+    view->link.paused = NO;
+}
+
+/* The setting "Reduce motion" in Accessibility. */
+static bool reduce_motion(void)
+{
+    return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
 }
 
 /* Later, as the buttons would, and not inside the caller: zooming animates. */
@@ -523,6 +568,8 @@ const hal_platform macos_platform = {
     .window_present = window_present,
     .window_control = window_control,
     .window_cursor = window_cursor,
+    .window_wake = window_wake,
+    .reduce_motion = reduce_motion,
     /* The system's buttons lie 9 to 69 from the content's left, so as much
        space again follows them. */
     .buttons_width = 78,

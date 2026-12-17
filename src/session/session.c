@@ -172,18 +172,27 @@ static hud_value size_value(float size)
     return hud_number((double)(int64_t)((double)size * 1000 + 0.5) / 1000);
 }
 
+/* The value under the key if it changed after since, or NULL. */
+static const hud_value *newer(const hud_session *s, hud_handle node, hud_key key, uint64_t since)
+{
+    const hud_value *value = store_get(s->store, node, (uint16_t)key);
+    return value && store_value_revision(s->store, node, (uint16_t)key) > since ? value : NULL;
+}
+
 /* Writes "nodes" with the state of each node in the window that has an ID
-   and state newer than since: the user's size of an edge section, as
-   "size". Nothing if there is none. */
+   and state newer than since: for an edge section, the user's size as
+   "size", which for one that opens is its open size, and whether one that
+   opens is open, as "open". Nothing if there is none. */
 static void write_nodes(hud_session *s, hud_handle window, uint64_t since)
 {
     bool any = false;
     hud_handle node = store_first_child(s->store, window);
     while (store_exists(s->store, node)) {
-        const hud_value *size = store_get(s->store, node, HUD_KEY_USER_SIZE);
         const hud_value *area = store_get(s->store, node, HUD_KEY_AREA);
-        if (size && area && area->as.number != (double)HUD_AREA_CENTER && store_id(s->store, node).len &&
-            store_value_revision(s->store, node, HUD_KEY_USER_SIZE) > since) {
+        bool opens = store_get(s->store, node, HUD_KEY_OPEN_SIZE) != NULL;
+        const hud_value *size = newer(s, node, opens ? HUD_KEY_OPEN_USER_SIZE : HUD_KEY_USER_SIZE, since);
+        const hud_value *open = opens ? newer(s, node, HUD_KEY_OPEN, since) : NULL;
+        if ((size || open) && area && area->as.number != (double)HUD_AREA_CENTER && store_id(s->store, node).len) {
             if (!any) {
                 protocol_key(s->writer, HUD_STR("nodes"));
                 protocol_begin_object(s->writer);
@@ -191,8 +200,14 @@ static void write_nodes(hud_session *s, hud_handle window, uint64_t since)
             }
             protocol_key(s->writer, store_id(s->store, node));
             protocol_begin_object(s->writer);
-            protocol_key(s->writer, HUD_STR("size"));
-            protocol_value(s->writer, size_value((float)size->as.number));
+            if (size) {
+                protocol_key(s->writer, HUD_STR("size"));
+                protocol_value(s->writer, size_value((float)size->as.number));
+            }
+            if (open) {
+                protocol_key(s->writer, HUD_STR("open"));
+                protocol_value(s->writer, *open);
+            }
             protocol_end_object(s->writer);
         }
         /* The next node in the tree, depth first. */
@@ -466,6 +481,21 @@ hud_str session_resized(hud_session *s, hud_handle node, float width, float heig
     protocol_value(s->writer, size_value(height));
     protocol_key(s->writer, HUD_STR("dragging"));
     protocol_value(s->writer, hud_bool(dragging));
+    protocol_end_object(s->writer);
+    return protocol_finish(s->writer);
+}
+
+hud_str session_open_changed(hud_session *s, hud_handle node, bool open)
+{
+    const hud_value *on = store_get(s->store, node, HUD_KEY_ON_OPEN_CHANGED);
+    if (!on || !on->as.boolean)
+        return (hud_str){"", 0};
+    begin_event(s, store_root(s->store, node));
+    protocol_key(s->writer, HUD_STR("node"));
+    protocol_value(s->writer, hud_string(store_id(s->store, node)));
+    write_type(s, HUD_STR("open_changed"));
+    protocol_key(s->writer, HUD_STR("open"));
+    protocol_value(s->writer, hud_bool(open));
     protocol_end_object(s->writer);
     return protocol_finish(s->writer);
 }

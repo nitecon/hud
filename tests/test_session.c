@@ -1200,7 +1200,7 @@ static void test_resizable(void)
     FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'top','parent':'col'}]}",
          "ops[0].parent: must be a dock, as the node has an area");
     FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'body','parent':'col'}]}",
-         "ops[0].parent: must be a dock, as the node has resizable, min or max");
+         "ops[0].parent: must be a dock, as the node has resizable, min, max, open_size, open, open_as or open_on");
     FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'side','props':{'resizable':1}}]}",
          "ops[0].props.resizable: must be true or false");
     FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'side','props':{'min':-1}}]}",
@@ -1260,6 +1260,102 @@ static void test_resizable(void)
     FAIL("view.set", "{'window':'main','root':{'type':'row','id':'r','on':['resized'],'x':1}}",
          "root.x: needs the parent to be a canvas");
     CHECK(!store_get(store, window("main"), HUD_KEY_RESIZED_ASKED));
+    end();
+}
+
+/* Sections that open: their properties, the host opening and closing them,
+   their state and the open_changed event. */
+static void test_open(void)
+{
+    begin_main();
+    OK("view.set",
+       "{'window':'main','root':{'type':'dock','children':["
+       "{'type':'panel','id':'rail','area':'left','width':40,'open_size':200,'open_as':'overlay','open_on':'hover',"
+       "'on':['open_changed']},"
+       "{'type':'panel','id':'plain','area':'right','open':true,'open_size':100,'open_as':'displace','open_on':'host'},"
+       "{'type':'box','id':'mid','open':true},"
+       "{'type':'column','id':'col','children':[{'type':'box','id':'inner'}]}]}}",
+       "{'revision':22}");
+    CHECK(hud_value_equal(*value("rail", HUD_KEY_OPEN_SIZE), hud_number(200)));
+    CHECK(hud_value_equal(*value("rail", HUD_KEY_OPEN_AS), hud_number(HUD_OPEN_AS_OVERLAY)));
+    CHECK(hud_value_equal(*value("rail", HUD_KEY_OPEN_ON), hud_number(HUD_OPEN_ON_HOVER)));
+    CHECK(hud_value_equal(*value("rail", HUD_KEY_ON_OPEN_CHANGED), hud_bool(true)));
+    CHECK(hud_value_equal(*value("plain", HUD_KEY_OPEN), hud_bool(true)));
+    CHECK(hud_value_equal(*value("plain", HUD_KEY_OPEN_AS), hud_number(HUD_OPEN_AS_DISPLACE)));
+    CHECK(hud_value_equal(*value("plain", HUD_KEY_OPEN_ON), hud_number(HUD_OPEN_ON_HOST)));
+    CHECK(!value("plain", HUD_KEY_OPENING)); /* made open, it does not move */
+
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'rail','props':{'open_as':'aside'}}]}",
+         "ops[0].props.open_as: must be 'displace' or 'overlay'");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'rail','props':{'open_on':'click'}}]}",
+         "ops[0].props.open_on: must be 'host' or 'hover'");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'rail','props':{'open_on':1}}]}",
+         "ops[0].props.open_on: must be 'host' or 'hover'");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'rail','props':{'open':1}}]}",
+         "ops[0].props.open: must be true or false");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'rail','props':{'open_size':-1}}]}",
+         "ops[0].props.open_size: must be a number from 0 to 1000000");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'col','node':{'type':'box','open_size':9}}]}",
+         "ops[0].node.open_size: needs the parent to be a dock");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'inner','props':{'open':true}}]}",
+         "ops[0].props.open: needs the parent to be a dock");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'mid','parent':'col'}]}",
+         "ops[0].parent: must be a dock, as the node has resizable, min, max, open_size, open, open_as or open_on");
+    FAIL("view.patch",
+         "{'window':'main','ops':[{'op':'insert','parent':'col','node':{'type':'box','on':['open_changed']}}]}",
+         "ops[0].node.on: needs the node to have an id");
+    /* A failed patch moves nothing. */
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'rail','props':{'open':true}},"
+                       "{'op':'set','node':'rail','props':{'open':2}}]}",
+         "ops[1].props.open: must be true or false");
+    CHECK(!value("rail", HUD_KEY_OPENING) && !value("rail", HUD_KEY_OPEN));
+
+    /* Opened by the host, it moves from where it was. Closed again while it
+       moves, it goes back from where it is. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'rail','props':{'open':true}}]}", "{'revision':24}");
+    CHECK(hud_value_equal(*value("rail", HUD_KEY_OPENING), hud_number(0)));
+    store_set(store, node("main", "rail"), HUD_KEY_OPENING, hud_number(0.4));
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'rail','props':{'open':false}}]}", "{'revision':26}");
+    CHECK(hud_value_equal(*value("rail", HUD_KEY_OPENING), hud_number(0.4)));
+    /* Other properties, or the same value, do not move it. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'plain','props':{'open':true,'margin':1}}]}",
+       "{'revision':27}");
+    CHECK(!value("plain", HUD_KEY_OPENING));
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'plain','props':{'open':null}}]}", "{'revision':29}");
+    CHECK(hud_value_equal(*value("plain", HUD_KEY_OPENING), hud_number(1)));
+    /* Without an open size it does not move, and does not open. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'plain','props':{'open_size':null}}]}",
+       "{'revision':31}");
+    CHECK(!value("plain", HUD_KEY_OPENING));
+
+    /* Setting the open size replaces the user's. */
+    store_set(store, node("main", "rail"), HUD_KEY_OPEN_USER_SIZE, hud_number(150));
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'rail','props':{'width':30}}]}", "{'revision':33}");
+    CHECK(value("rail", HUD_KEY_OPEN_USER_SIZE));
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'rail','props':{'open_size':220}}]}",
+       "{'revision':35}");
+    CHECK(!value("rail", HUD_KEY_OPEN_USER_SIZE));
+
+    /* state.get gives whether it is open, and its open size as its size.
+       The user's size of the closed section is not its size. */
+    store_set(store, node("main", "rail"), HUD_KEY_USER_SIZE, hud_number(35));
+    OK("state.get", "{'window':'main','since':33}", "{'revision':36,'window':{}}");
+    store_set(store, node("main", "rail"), HUD_KEY_OPEN_USER_SIZE, hud_number(150.25));
+    store_set(store, node("main", "rail"), HUD_KEY_OPEN, hud_bool(true));
+    OK("state.get", "{'window':'main','since':33}",
+       "{'revision':38,'window':{},'nodes':{'rail':{'size':150.25,'open':true}}}");
+    OK("state.get", "{'window':'main','since':37}", "{'revision':38,'window':{},'nodes':{'rail':{'open':true}}}");
+    OK("state.get", "{'window':'main','since':38}", "{'revision':38,'window':{}}");
+
+    /* The event names the node and its new value. */
+    EVENT(session_open_changed(session, node("main", "rail"), true),
+          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':38,'node':'rail',"
+          "'type':'open_changed','open':true}}");
+    EVENT(session_open_changed(session, node("main", "rail"), false),
+          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':38,'node':'rail',"
+          "'type':'open_changed','open':false}}");
+    EVENT(session_open_changed(session, node("main", "plain"), true), "");
+    EVENT(session_open_changed(session, HUD_NO_HANDLE, true), "");
     end();
 }
 
@@ -1387,6 +1483,7 @@ int main(void)
     test_hostile_text();
     test_events();
     test_resizable();
+    test_open();
     test_drag_and_drop();
     return 0;
 }

@@ -59,10 +59,16 @@ static bool is_dock(const hud_store *store, hud_handle node)
     return store_type(store, node) == layout_type(HUD_STR("dock"))->id;
 }
 
-/* Keys only a child of a dock may have. */
+/* Keys only a child of a dock may have, besides the area. */
+static const hud_key section_keys[] = {HUD_KEY_RESIZABLE, HUD_KEY_MIN,     HUD_KEY_MAX,    HUD_KEY_OPEN_SIZE,
+                                       HUD_KEY_OPEN,      HUD_KEY_OPEN_AS, HUD_KEY_OPEN_ON};
+
 static bool for_dock_child(uint16_t key)
 {
-    return key == HUD_KEY_AREA || key == HUD_KEY_RESIZABLE || key == HUD_KEY_MIN || key == HUD_KEY_MAX;
+    for (size_t i = 0; i < sizeof section_keys / sizeof *section_keys; i++)
+        if (key == section_keys[i])
+            return true;
+    return key == HUD_KEY_AREA;
 }
 
 static bool is_canvas(const hud_store *store, hud_handle node)
@@ -78,16 +84,19 @@ static bool is_position(hud_value v)
 #define POSITION "must be a number from -1000000 to 1000000"
 #define COLOR "must be a color, \"#RRGGBB\" or \"#RRGGBBAA\""
 
-/* The names of the hud_area values, in order. */
+/* The names of the hud_area, hud_open_as and hud_open_on values, in order. */
 static const hud_str area_names[] = {
     HUD_STR("center"), HUD_STR("top"), HUD_STR("bottom"), HUD_STR("left"), HUD_STR("right"),
 };
+static const hud_str open_as_names[] = {HUD_STR("displace"), HUD_STR("overlay")};
+static const hud_str open_on_names[] = {HUD_STR("host"), HUD_STR("hover")};
 
-static bool parse_area(hud_value value, hud_value *area)
+/* Turns a name into its index among the names. */
+static bool parse_name(hud_value value, const hud_str *names, size_t count, hud_value *index)
 {
-    for (size_t i = 0; value.type == HUD_VALUE_STRING && i < sizeof area_names / sizeof *area_names; i++) {
-        if (hud_str_equal(value.as.string, area_names[i])) {
-            *area = hud_number((double)i);
+    for (size_t i = 0; value.type == HUD_VALUE_STRING && i < count; i++) {
+        if (hud_str_equal(value.as.string, names[i])) {
+            *index = hud_number((double)i);
             return true;
         }
     }
@@ -253,8 +262,16 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
                 return false;
             break;
         case HUD_PROPERTY_AREA:
-            if (!parse_area(value, &value))
+            if (!parse_name(value, area_names, sizeof area_names / sizeof *area_names, &value))
                 return session_fail(s, "must be \"top\", \"bottom\", \"left\", \"right\" or \"center\"");
+            break;
+        case HUD_PROPERTY_OPEN_AS:
+            if (!parse_name(value, open_as_names, sizeof open_as_names / sizeof *open_as_names, &value))
+                return session_fail(s, "must be \"displace\" or \"overlay\"");
+            break;
+        case HUD_PROPERTY_OPEN_ON:
+            if (!parse_name(value, open_on_names, sizeof open_on_names / sizeof *open_on_names, &value))
+                return session_fail(s, "must be \"host\" or \"hover\"");
             break;
         case HUD_PROPERTY_SHADOW:
         case HUD_PROPERTY_KINDS:
@@ -267,6 +284,9 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
     bool vertical = area && (area->as.number == (double)HUD_AREA_TOP || area->as.number == (double)HUD_AREA_BOTTOM);
     if (property->key == (vertical ? HUD_KEY_HEIGHT : HUD_KEY_WIDTH))
         store_set(s->store, node, HUD_KEY_USER_SIZE, hud_none());
+    /* And setting the open size replaces the user's open size. */
+    if (property->key == HUD_KEY_OPEN_SIZE)
+        store_set(s->store, node, HUD_KEY_OPEN_USER_SIZE, hud_none());
     return true;
 }
 
@@ -424,6 +444,9 @@ bool session_apply_op(hud_session *s, const protocol_json *op, hud_handle window
             return false;
         const protocol_json *props = session_enter(s, op, "props", &mark);
         const hud_type *type = type_of(s->store, node);
+        /* A section opened or closed by the host moves there from where it was. */
+        const hud_value *open = store_get(s->store, node, HUD_KEY_OPEN);
+        bool was_open = open && open->type == HUD_VALUE_BOOL && open->as.boolean;
         protocol_iterator members = protocol_iterate(props);
         hud_str key;
         const protocol_json *value;
@@ -433,6 +456,7 @@ bool session_apply_op(hud_session *s, const protocol_json *op, hud_handle window
             ok = set_property(s, type, node, key, value);
             session_path_pop(s, key_mark);
         }
+        layout_opened(s->store, node, was_open);
     } else if (hud_str_equal(kind.as.string, HUD_STR("insert"))) {
         if (!session_only_members(s, op, insert_members) ||
             !place_members(s, op, window, HUD_NO_HANDLE, &parent, &before))
@@ -454,11 +478,12 @@ bool session_apply_op(hud_session *s, const protocol_json *op, hud_handle window
             session_path_key(s, HUD_STR("parent"));
             return session_fail(s, "must be a dock, as the node has an area");
         }
-        if ((store_get(s->store, node, HUD_KEY_RESIZABLE) || store_get(s->store, node, HUD_KEY_MIN) ||
-             store_get(s->store, node, HUD_KEY_MAX)) &&
-            !is_dock(s->store, parent)) {
-            session_path_key(s, HUD_STR("parent"));
-            return session_fail(s, "must be a dock, as the node has resizable, min or max");
+        for (size_t i = 0; i < sizeof section_keys / sizeof *section_keys; i++) {
+            if (store_get(s->store, node, (uint16_t)section_keys[i]) && !is_dock(s->store, parent)) {
+                session_path_key(s, HUD_STR("parent"));
+                return session_fail(s, "must be a dock, as the node has resizable, min, max, open_size, open, "
+                                       "open_as or open_on");
+            }
         }
         if ((store_get(s->store, node, HUD_KEY_X) || store_get(s->store, node, HUD_KEY_Y)) &&
             !is_canvas(s->store, parent)) {

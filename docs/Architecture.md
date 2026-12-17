@@ -527,10 +527,12 @@ A `dock` section along an edge can have two sizes: closed, its normal size, and 
 | `open_size` | Its width, or height at the top or bottom, when open. This is what makes it a section that opens. |
 | `open` | Whether it is open. False by default. |
 | `open_as` | `"displace"`, the default, moves the neighbouring content aside. `"overlay"` leaves that content where it is and covers it. |
-| `open_on` | `"host"`, the default, changes only when the host sets `open`. `"hover"` also opens it after the pointer rests on it, and closes it after the pointer leaves. |
+| `open_on` | `"host"`, the default, changes only when the host sets `open`. `"hover"` also opens it after the pointer rests on it, also with something dragged, and closes it after the pointer leaves. |
 
-- **The content is always arranged at the open size** and cut to what shows. With the icons at the left of each row, the titles are simply revealed, without moving or wrapping and without a second view for the closed form.
-- **An overlay** is drawn above its neighbours, with an elevation of 8 unless it has its own. It closes when the user clicks elsewhere or presses Escape.
+- **The content is always arranged at the open size**, from the left or top of the section, and cut to what shows. With the icons at the left of each row, the titles are simply revealed, without wrapping and without a second view for the closed form, at either side of the window.
+- **The closed size** is the section's `width` or `height`. Without one it is 0, so a closed section is hidden.
+- **`min` and `max`** bound the open size.
+- **An overlay** is drawn above its neighbours, with an elevation of 8 unless it has its own. It closes when the user clicks elsewhere or presses Escape. That click still does what it would have done.
 - **Opening and closing are animated**, unless the OS asks for reduced motion.
 - **Events:** a node that asks for `open_changed` is told when the user opens or closes it, with the new value.
 - With `resizable` as well, the handle changes the open size.

@@ -19,11 +19,30 @@ typedef struct {
     bool seen;    /* in the paint being checked */
 } app_resized;
 
-/* A node's user size, under HUD_KEY_USER_SIZE, as it was. */
+/* A node's user sizes, under HUD_KEY_USER_SIZE and HUD_KEY_OPEN_USER_SIZE, as they were. */
 typedef struct {
     hud_handle node;
-    hud_value size;
+    hud_value size, open_size;
 } app_size;
+
+/* A section that opens or closes (architecture 7.8): moving from `from`
+   at `start` towards open, if `to`, or closed. */
+typedef struct {
+    hud_handle node;
+    float from;
+    double start;
+    bool to;
+} app_move;
+
+/* A section that opens on hover, which the pointer is in, or has left
+   while it is open, or which a press in it holds. since: when the pointer
+   last came in or left, or that press ended. done: it has been open since
+   the pointer came in, so it does not open again before it leaves. */
+typedef struct {
+    hud_handle node;
+    bool inside, pressed, done;
+    double since;
+} app_hover;
 
 /* A window shown on screen. */
 typedef struct {
@@ -55,6 +74,10 @@ typedef struct {
     bool copy;
     app_resized *resized; /* for each node that asks for resized */
     size_t resized_count, resized_capacity;
+    app_move *moves; /* the sections that open or close */
+    size_t move_count, move_capacity;
+    app_hover *hovers;
+    size_t hover_count, hover_capacity;
 } app_window;
 
 typedef struct {
@@ -101,10 +124,11 @@ const char *app_send(app *a, hud_str line);
 
 /* Draws the window at this scale onto a white image of width x height pixels,
    0xAARRGGBB, to be released with free(), with its drag if one is under
-   way. Sets *placed and *count to the window's nodes as layout_arrange
-   placed them, valid until it is next called. */
-uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height, const hud_placed **placed,
-                   size_t *count);
+   way, and its sections that open or close as they end if final. Sets
+   *placed and *count to the window's nodes as layout_arrange placed them,
+   valid until it is next called. */
+uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height, bool final,
+                   const hud_placed **placed, size_t *count);
 
 /* app_platform.c */
 

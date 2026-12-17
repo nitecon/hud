@@ -75,6 +75,10 @@ static const hud_property common_properties[] = {
     {HUD_STR("resizable"), HUD_KEY_RESIZABLE, HUD_PROPERTY_BOOL}, /* for a child of a dock */
     {HUD_STR("min"), HUD_KEY_MIN, HUD_PROPERTY_SIZE},
     {HUD_STR("max"), HUD_KEY_MAX, HUD_PROPERTY_SIZE},
+    {HUD_STR("open_size"), HUD_KEY_OPEN_SIZE, HUD_PROPERTY_SIZE}, /* for a child of a dock */
+    {HUD_STR("open"), HUD_KEY_OPEN, HUD_PROPERTY_BOOL},
+    {HUD_STR("open_as"), HUD_KEY_OPEN_AS, HUD_PROPERTY_OPEN_AS},
+    {HUD_STR("open_on"), HUD_KEY_OPEN_ON, HUD_PROPERTY_OPEN_ON},
     {HUD_STR("x"), HUD_KEY_X, HUD_PROPERTY_POSITION},   /* for a child of a canvas */
     {HUD_STR("y"), HUD_KEY_Y, HUD_PROPERTY_POSITION},
 };
@@ -93,6 +97,7 @@ const hud_property *hud_find_property(const hud_type *type, hud_str name)
 /* The events every type has. */
 static const hud_event common_events[] = {
     {HUD_STR("resized"), HUD_KEY_ON_RESIZED},
+    {HUD_STR("open_changed"), HUD_KEY_ON_OPEN_CHANGED},
 };
 
 const hud_event *hud_find_event(const hud_type *type, hud_str name)

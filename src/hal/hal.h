@@ -18,7 +18,7 @@ typedef enum {
     HAL_INPUT_ENDED,     /* failed: true if reading failed rather than reaching the end */
     HAL_RESIZED,         /* width and height of the content in pixels, the scale, and
                             maximized; also sent when only maximized changes */
-    HAL_PAINT,           /* the content needs drawing and presenting */
+    HAL_PAINT,           /* the content needs drawing and presenting, or a wake came */
     HAL_POINTER_MOVE,    /* x, y */
     HAL_POINTER_LEAVE,   /* the pointer left the window */
     HAL_POINTER_DOWN,    /* x, y: the primary button went down */
@@ -36,7 +36,7 @@ typedef struct {
     int width, height;
     float scale;       /* device pixels per logical unit */
     float x, y;        /* in logical units, from the content's top left */
-    double time;       /* of a pointer event, in seconds, from the OS's event; only differences count */
+    double time;       /* of a window event, in seconds, all from one steady clock; only differences count */
     bool copy;         /* of a pointer event: the copy key, Option on macOS and Ctrl elsewhere, is held */
     bool maximized;
 } hal_event;
@@ -99,6 +99,13 @@ typedef struct hal_platform {
        button is held, until changed. The window's own resize edges keep
        their cursors. */
     void (*window_cursor)(hal_window *window, hal_cursor cursor);
+    /* Asks for HAL_PAINT after this many seconds, or at the display's next
+       frame for 0, also while the system moves or resizes the window. It
+       replaces a wake of the window asked for before and not yet come. */
+    void (*window_wake)(hal_window *window, double seconds);
+
+    /* Whether the user asked the system for less animation, now. */
+    bool (*reduce_motion)(void);
 
     /* 0 if hud draws a window's buttons. Otherwise the system draws them on a
        window without a title bar, at the content's top left, within this

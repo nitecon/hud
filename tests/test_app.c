@@ -353,7 +353,11 @@ struct hal_window {
     int cursors; /* window_cursor calls */
     int image_width, image_height;
     uint32_t *image; /* a copy of the last one presented */
+    int wakes;       /* window_wake calls */
+    double wake;     /* the seconds of the last */
 };
+
+static bool reduce; /* what reduce_motion answers */
 
 static const step *script;
 static size_t script_len;
@@ -451,8 +455,20 @@ static void fake_cursor(hal_window *w, hal_cursor cursor)
     w->cursors++;
 }
 
-static const hal_platform fake = {fake_run,    fake_stop,    fake_open,   fake_close, fake_repaint,
-                                  fake_present, fake_control, fake_cursor, 0};
+static void fake_wake(hal_window *w, double seconds)
+{
+    CHECK(w->open && seconds >= 0);
+    w->wakes++;
+    w->wake = seconds;
+}
+
+static bool fake_reduce(void)
+{
+    return reduce;
+}
+
+static const hal_platform fake = {fake_run,     fake_stop,    fake_open,   fake_close, fake_repaint,
+                                  fake_present, fake_control, fake_cursor, fake_wake,  fake_reduce, 0};
 
 /* Runs the script with the platform and leaves what app wrote in output. */
 static int run_fake_on(const hal_platform *platform, const step *steps, size_t count)
@@ -797,7 +813,7 @@ static void test_platform_handle(void)
                             "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':27,'node':'ok','type':'click'}}\n") == 0);
     /* The cursor showed the handle from hovering it until the release. */
     hal_window *w = &fake_windows[0];
-    CHECK(w->cursors == 2 && w->cursor == HAL_CURSOR_ARROW && w->presents == 6);
+    CHECK(w->cursors == 2 && w->cursor == HAL_CURSOR_ARROW && w->presents == 6 && w->wakes == 0);
 
     /* Losing the capture ends a drag, keeping the size. Two presses within
        0.4 seconds, without a drag after the first, restore the host's size,
@@ -1116,6 +1132,323 @@ static void test_platform_handle_escape(void)
     CHECK(fake_windows[0].cursor == HAL_CURSOR_ARROW);
 }
 
+/* Sections that open (architecture 7.8). Revisions are left out of what
+   these compare, as other tests check them. */
+
+/* Replaces the number of each revision in the text with X. */
+static void hide_revisions(char *text)
+{
+    for (char *at = strstr(text, "\"revision\":"); at; at = strstr(at + 1, "\"revision\":")) {
+        char *digits = at + strlen("\"revision\":"), *end = digits;
+        while (*end >= '0' && *end <= '9')
+            end++;
+        if (end > digits) {
+            *digits = 'X';
+            memmove(digits + 1, end, strlen(end) + 1);
+        }
+    }
+}
+
+/* As run_script, without revisions. */
+static int run_open_script(int at, const step *steps, size_t count, const char *want)
+{
+    int code = run_fake(steps, count);
+    char expected[MAX_TEXT];
+    snprintf(expected, sizeof expected, "%s", want);
+    unquote(expected);
+    hide_revisions(output);
+    if (strcmp(output, expected) != 0) {
+        fprintf(stderr, "test_app.c:%d:\n  want: %s\n  got:  %s\n", at, expected, output);
+        exit(1);
+    }
+    return code;
+}
+
+#define RUN_OPEN(steps, want) run_open_script(__LINE__, steps, sizeof steps / sizeof *steps, want)
+
+/* A rail at the left, 40 wide and 160 open, that opens on hover and
+   displaces the body, and an overlay at the right, 40 wide and 200 open,
+   from 440, or 280 when open, with its handle then at 279.5. The body has
+   a button "ok" 50 by 20 at its top left, at 41 or 161 with the rail open,
+   and below it a box "src" 30 by 30 that can be dragged. */
+#define OPEN_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'dock','children':[" \
+    "{'type':'panel','id':'rail','area':'left','width':40,'open_size':160,'open_on':'hover','padding':0," \
+    "'resizable':true,'on':['open_changed','resized']}," \
+    "{'type':'panel','id':'over','area':'right','width':40,'open_size':200,'open_as':'overlay','resizable':true," \
+    "'on':['open_changed','resized']}," \
+    "{'type':'column','id':'body','gap':0,'padding':0,'children':[" \
+    "{'type':'button','id':'ok','on':['click'],'width':50,'height':20}," \
+    "{'type':'box','id':'src','drag':'item','width':30,'height':30}]}]}}}\n"
+#define SET_OPEN(id, node, value) "{'jsonrpc':'2.0','id':" #id ",'method':'view.patch','params':{'window':'main','ops':[" \
+    "{'op':'set','node':'" node "','props':{'open':" value "}}]}}\n"
+#define OPEN_START INPUT(INIT OPEN OPEN_VIEW), {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1}, \
+    TIMED(HAL_PAINT, 0, 0, 0.5)
+#define OPEN_REPLIES INIT_REPLY "{'jsonrpc':'2.0','id':2,'result':{'revision':X}}\n" \
+    "{'jsonrpc':'2.0','id':3,'result':{'revision':X}}\n"
+#define PATCHED(id) "{'jsonrpc':'2.0','id':" #id ",'result':{'revision':X}}\n"
+#define OPENED(id, value) "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':X,'node':'" id \
+    "','type':'open_changed','open':" value "}}\n"
+#define SIZED(id, w, dragging) "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':X,'node':'" id \
+    "','type':'resized','width':" #w ",'height':320,'dragging':" dragging "}}\n"
+#define MOVING "false"
+#define HELD "true"
+
+/* The host opens and closes a section: it moves there over 0.16 seconds,
+   eased out, waking each frame until it arrives, from where it is if
+   reversed, and at once if the user asked for less animation. No event
+   says it opened. */
+static void test_platform_open_host(void)
+{
+    static const step opening[] = {
+        OPEN_START,
+        INPUT(SET_OPEN(4, "over", "true")),
+        TIMED(HAL_PAINT, 0, 0, 1),
+        TIMED(HAL_PAINT, 0, 0, 1.08),
+        TIMED(HAL_PAINT, 0, 0, 1.2),
+        TIMED(HAL_PAINT, 0, 0, 1.3),
+        ENDED,
+    };
+    CHECK(RUN_OPEN(opening, OPEN_REPLIES PATCHED(4) SIZED("over", 180, MOVING) SIZED("over", 200, MOVING)) == 0);
+    hal_window *w = &fake_windows[0];
+    CHECK(w->wakes == 2 && w->wake == 0);
+
+    static const step reversed[] = {
+        OPEN_START,
+        INPUT(SET_OPEN(4, "over", "true")),
+        TIMED(HAL_PAINT, 0, 0, 1),
+        TIMED(HAL_PAINT, 0, 0, 1.08),
+        INPUT(SET_OPEN(5, "over", "false")),
+        TIMED(HAL_PAINT, 0, 0, 1.12),
+        TIMED(HAL_PAINT, 0, 0, 1.2),
+        TIMED(HAL_PAINT, 0, 0, 1.3),
+        ENDED,
+    };
+    CHECK(RUN_OPEN(reversed, OPEN_REPLIES PATCHED(4) SIZED("over", 180, MOVING) PATCHED(5) SIZED("over", 57.5, MOVING)
+                                 SIZED("over", 40, MOVING)) == 0);
+    CHECK(w->wakes == 4);
+
+    reduce = true;
+    static const step reduced[] = {
+        OPEN_START,
+        INPUT(SET_OPEN(4, "over", "true")),
+        TIMED(HAL_PAINT, 0, 0, 1),
+        TIMED(HAL_PAINT, 0, 0, 1.01),
+        /* Opened by the user, too. */
+        TIMED(HAL_POINTER_MOVE, 20, 100, 2),
+        TIMED(HAL_PAINT, 0, 0, 2.3),
+        ENDED,
+    };
+    CHECK(RUN_OPEN(reduced, OPEN_REPLIES PATCHED(4) SIZED("over", 200, MOVING) OPENED("rail", "true")
+                                SIZED("rail", 160, MOVING)) == 0);
+    CHECK(w->wakes == 1 && w->wake == 0.25 && w->repaints == 3);
+    reduce = false;
+}
+
+/* Changed or removed by the host while it moves, nothing is left behind. */
+static void test_platform_open_changes(void)
+{
+    static const step steps[] = {
+        OPEN_START,
+        INPUT(SET_OPEN(4, "over", "true") SET_OPEN(5, "rail", "true")),
+        TIMED(HAL_PAINT, 0, 0, 1),
+        TIMED(HAL_PAINT, 0, 0, 1.08),
+        INPUT("{'jsonrpc':'2.0','id':6,'method':'view.patch','params':{'window':'main','ops':["
+              "{'op':'remove','node':'over'},{'op':'set','node':'rail','props':{'open_size':null}}]}}\n"),
+        TIMED(HAL_PAINT, 0, 0, 1.1),
+        TIMED(HAL_PAINT, 0, 0, 1.3),
+        INPUT("{'jsonrpc':'2.0','id':7,'method':'view.patch','params':{'window':'main','ops':["
+              "{'op':'set','node':'rail','props':{'open_size':100}}]}}\n"),
+        TIMED(HAL_PAINT, 0, 0, 1.4),
+        TIMED(HAL_PAINT, 0, 0, 1.5),
+        /* A new view while one moves and the pointer is on another. The
+           pointer is in the new one once it moves. */
+        INPUT(SET_OPEN(8, "rail", "false")),
+        TIMED(HAL_PAINT, 0, 0, 2),
+        TIMED(HAL_POINTER_MOVE, 20, 100, 2),
+        INPUT(OPEN_VIEW),
+        TIMED(HAL_PAINT, 0, 0, 2.5),
+        TIMED(HAL_POINTER_MOVE, 21, 100, 2.6),
+        TIMED(HAL_PAINT, 0, 0, 3),
+        ENDED,
+    };
+    CHECK(RUN_OPEN(steps, OPEN_REPLIES PATCHED(4) PATCHED(5) SIZED("rail", 145, MOVING) SIZED("over", 180, MOVING)
+                              PATCHED(6) SIZED("rail", 40, MOVING) PATCHED(7) SIZED("rail", 100, MOVING) PATCHED(8)
+                              "{'jsonrpc':'2.0','id':3,'result':{'revision':X}}\n" OPENED("rail", "true")) == 0);
+    /* After the last wake for the new view's rail, nothing more. */
+    hal_window *w = &fake_windows[0];
+    CHECK(w->wake == 0);
+}
+
+/* On hover: open after 0.25 seconds in it, closed 0.35 seconds after the
+   pointer left, unless it comes back in time, and not at all if it leaves
+   in time. The user's changes are events. */
+static void test_platform_open_hover(void)
+{
+    static const step steps[] = {
+        OPEN_START,
+        TIMED(HAL_POINTER_MOVE, 20, 100, 1),
+        TIMED(HAL_PAINT, 0, 0, 1.1),
+        TIMED(HAL_PAINT, 0, 0, 1.25),
+        TIMED(HAL_PAINT, 0, 0, 1.33),
+        TIMED(HAL_PAINT, 0, 0, 1.5),
+        TIMED(HAL_POINTER_MOVE, 300, 100, 2),
+        TIMED(HAL_POINTER_MOVE, 100, 100, 2.2),
+        TIMED(HAL_PAINT, 0, 0, 2.6),
+        TIMED(HAL_POINTER_MOVE, 300, 100, 3),
+        TIMED(HAL_PAINT, 0, 0, 3.3),
+        TIMED(HAL_PAINT, 0, 0, 3.36),
+        TIMED(HAL_PAINT, 0, 0, 3.44),
+        TIMED(HAL_PAINT, 0, 0, 3.6),
+        TIMED(HAL_POINTER_MOVE, 20, 100, 4),
+        TIMED(HAL_POINTER_MOVE, 300, 100, 4.2),
+        TIMED(HAL_PAINT, 0, 0, 4.5),
+        INPUT(STATE(4)),
+        ENDED,
+    };
+    CHECK(RUN_OPEN(steps, OPEN_REPLIES OPENED("rail", "true") SIZED("rail", 145, MOVING) SIZED("rail", 160, MOVING)
+                              OPENED("rail", "false") SIZED("rail", 55, MOVING) SIZED("rail", 40, MOVING)
+                              "{'jsonrpc':'2.0','id':4,'result':{'revision':X,'window':{'width':480,'height':320},"
+                              "'nodes':{'rail':{'open':false}}}}\n") == 0);
+    hal_window *w = &fake_windows[0];
+    CHECK(w->wakes == 10 && w->wake == 0.25);
+
+    /* Leaving the window counts as leaving it. A press in it, and a drag
+       of its handle, hold it open until released, and then 0.35 seconds
+       more. The host closing it while the pointer is in it keeps it closed
+       until the pointer comes back, and it turns back before it moved. */
+    static const step held[] = {
+        OPEN_START,
+        TIMED(HAL_POINTER_MOVE, 20, 100, 1),
+        TIMED(HAL_PAINT, 0, 0, 1.3),
+        TIMED(HAL_PAINT, 0, 0, 1.5),
+        TIMED(HAL_POINTER_DOWN, 100, 100, 2),
+        TIMED(HAL_POINTER_MOVE, 300, 100, 2.1),
+        TIMED(HAL_POINTER_LEAVE, 0, 0, 2.2),
+        TIMED(HAL_PAINT, 0, 0, 3),
+        TIMED(HAL_POINTER_UP, 300, 100, 3.1),
+        TIMED(HAL_PAINT, 0, 0, 3.3),
+        TIMED(HAL_PAINT, 0, 0, 3.5),
+        TIMED(HAL_PAINT, 0, 0, 3.7),
+        TIMED(HAL_POINTER_MOVE, 20, 100, 4),
+        TIMED(HAL_PAINT, 0, 0, 4.3),
+        TIMED(HAL_PAINT, 0, 0, 4.5),
+        TIMED(HAL_POINTER_MOVE, 160.5f, 100, 4.6),
+        TIMED(HAL_POINTER_DOWN, 160.5f, 100, 4.7),
+        TIMED(HAL_POINTER_MOVE, 300.5f, 100, 4.8),
+        TIMED(HAL_PAINT, 0, 0, 6),
+        TIMED(HAL_POINTER_UP, 300.5f, 100, 6.1),
+        TIMED(HAL_PAINT, 0, 0, 6.2),
+        INPUT(SET_OPEN(5, "rail", "false")),
+        TIMED(HAL_POINTER_MOVE, 100, 100, 6.3),
+        TIMED(HAL_PAINT, 0, 0, 7),
+        TIMED(HAL_POINTER_LEAVE, 0, 0, 7.1),
+        TIMED(HAL_POINTER_MOVE, 20, 100, 7.2),
+        TIMED(HAL_PAINT, 0, 0, 7.5),
+        ENDED,
+    };
+    CHECK(RUN_OPEN(held, OPEN_REPLIES OPENED("rail", "true") SIZED("rail", 160, MOVING) OPENED("rail", "false")
+                             SIZED("rail", 40, MOVING) OPENED("rail", "true") SIZED("rail", 160, MOVING)
+                             SIZED("rail", 300, HELD) SIZED("rail", 300, MOVING) PATCHED(5) OPENED("rail", "true")) == 0);
+}
+
+/* A drag that rests on a section that opens on hover opens it. */
+static void test_platform_open_drag(void)
+{
+    static const step steps[] = {
+        OPEN_START,
+        TIMED(HAL_POINTER_DOWN, 50, 30, 1),
+        TIMED(HAL_POINTER_MOVE, 200, 100, 1.05),
+        TIMED(HAL_POINTER_MOVE, 20, 100, 1.1),
+        TIMED(HAL_PAINT, 0, 0, 1.2),
+        TIMED(HAL_PAINT, 0, 0, 1.36),
+        TIMED(HAL_POINTER_UP, 20, 100, 1.5),
+        ENDED,
+    };
+    CHECK(RUN_OPEN(steps, OPEN_REPLIES OPENED("rail", "true")) == 0);
+}
+
+/* A press outside an open overlay closes it, and still does what it does.
+   One inside it, or on its handle, does not, nor does one outside a
+   displacing section. Escape closes it, after cancelling a drag of its
+   handle first. The handle is at its open edge and changes its open size,
+   and has none while closed. Opened again before it moved, it does not
+   move. */
+static void test_platform_open_overlay(void)
+{
+    static const step steps[] = {
+        OPEN_START,
+        INPUT(SET_OPEN(4, "over", "true") SET_OPEN(5, "rail", "true")),
+        TIMED(HAL_PAINT, 0, 0, 1),
+        TIMED(HAL_PAINT, 0, 0, 1.2),
+        CLICK(400, 100),
+        CLICK(170, 10),
+        INPUT(SET_OPEN(6, "over", "true")),
+        TIMED(HAL_PAINT, 0, 0, 2),
+        TIMED(HAL_PAINT, 0, 0, 2.2),
+        TIMED(HAL_POINTER_MOVE, 279.5f, 100, 2.3),
+        TIMED(HAL_POINTER_DOWN, 279.5f, 100, 2.3),
+        TIMED(HAL_POINTER_MOVE, 259.5f, 100, 2.4),
+        TIMED(HAL_PAINT, 0, 0, 2.5),
+        ON(HAL_ESCAPE, 0),
+        TIMED(HAL_PAINT, 0, 0, 2.6),
+        TIMED(HAL_POINTER_UP, 259.5f, 100, 2.7),
+        INPUT(STATE(7)),
+        TIMED(HAL_POINTER_MOVE, 279.5f, 100, 3),
+        TIMED(HAL_POINTER_DOWN, 279.5f, 100, 3),
+        TIMED(HAL_POINTER_MOVE, 239.5f, 100, 3.1),
+        TIMED(HAL_POINTER_UP, 239.5f, 100, 3.1),
+        TIMED(HAL_PAINT, 0, 0, 3.2),
+        INPUT(STATE(8)),
+        /* A double click on the handle restores the host's open size. */
+        TIMED(HAL_POINTER_DOWN, 239.5f, 100, 4),
+        TIMED(HAL_POINTER_UP, 239.5f, 100, 4.1),
+        TIMED(HAL_POINTER_DOWN, 239.5f, 100, 4.2),
+        TIMED(HAL_POINTER_UP, 239.5f, 100, 4.3),
+        TIMED(HAL_PAINT, 0, 0, 4.4),
+        ON(HAL_ESCAPE, 0),
+        TIMED(HAL_PAINT, 0, 0, 5),
+        TIMED(HAL_PAINT, 0, 0, 5.2),
+        TIMED(HAL_POINTER_MOVE, 439.5f, 100, 6),
+        TIMED(HAL_POINTER_DOWN, 439.5f, 100, 6),
+        TIMED(HAL_POINTER_MOVE, 400, 100, 6.1),
+        TIMED(HAL_POINTER_UP, 400, 100, 6.1),
+        TIMED(HAL_PAINT, 0, 0, 6.2),
+        ENDED,
+    };
+    CHECK(RUN_OPEN(steps, OPEN_REPLIES PATCHED(4) PATCHED(5) SIZED("rail", 160, MOVING) SIZED("over", 200, MOVING)
+                              OPENED("over", "false")
+                              "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':X,'node':'ok','type':'click'}}\n"
+                              PATCHED(6)
+                              SIZED("over", 220, HELD) SIZED("over", 200, MOVING)
+                              "{'jsonrpc':'2.0','id':7,'result':{'revision':X,'window':{'width':480,'height':320},"
+                              "'nodes':{'rail':{'open':true},'over':{'open':true}}}}\n"
+                              SIZED("over", 240, MOVING)
+                              "{'jsonrpc':'2.0','id':8,'result':{'revision':X,'window':{'width':480,'height':320},"
+                              "'nodes':{'rail':{'open':true},'over':{'size':240,'open':true}}}}\n"
+                              SIZED("over", 200, MOVING) OPENED("over", "false") SIZED("over", 40, MOVING)) == 0);
+    CHECK(fake_windows[0].cursor == HAL_CURSOR_ARROW);
+}
+
+/* A snapshot shows a section as it ends, not part of the way. */
+static void test_platform_open_snapshot(void)
+{
+    static const step moving[] = {
+        OPEN_START,
+        INPUT(SET_OPEN(4, "over", "true")),
+        TIMED(HAL_PAINT, 0, 0, 1),
+        TIMED(HAL_PAINT, 0, 0, 1.05),
+        INPUT(SNAPSHOT(5, "{'window':'main'}")),
+        ENDED,
+    };
+    run_fake(moving, sizeof moving / sizeof *moving);
+    char *during = last_png();
+    run_quoted(INIT OPEN OPEN_VIEW SET_OPEN(4, "over", "true") SNAPSHOT(5, "{'window':'main'}"));
+    char *headless = last_png();
+    CHECK(strcmp(during, headless) == 0);
+    free(during);
+    free(headless);
+}
+
 static void test_platform_windows(void)
 {
     static const step steps[] = {
@@ -1190,6 +1523,12 @@ int main(void)
     test_platform_drop();
     test_platform_drag_picture();
     test_platform_handle_escape();
+    test_platform_open_host();
+    test_platform_open_changes();
+    test_platform_open_hover();
+    test_platform_open_drag();
+    test_platform_open_overlay();
+    test_platform_open_snapshot();
     test_platform_windows();
     test_platform_failures();
     for (int i = 0; i < fake_window_count; i++)

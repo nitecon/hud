@@ -41,11 +41,21 @@ bool primitives_draw(const struct hud_store *store, struct hud_paint *paint, str
    the node's shadow replaces it, for any elevation. */
 void primitives_draw_box(const struct hud_store *store, struct hud_paint *paint, hud_placed placed);
 
-/* As primitives_draw_box, for a node that cuts what is in it at its outline:
-   cuts what is drawn next for the node and its descendants to its rectangle
-   and radius, and draws its background within that. A shadow outside is
-   drawn before the cut, so only what the node is in cuts it. */
-void primitives_draw_cutting_box(const struct hud_store *store, struct hud_paint *paint, hud_placed placed);
+/* As primitives_draw_box, for a node that cuts what is in it at its outline,
+   at the elevation given in place of its own: cuts what is drawn next for
+   the node and its descendants to its rectangle and radius, and draws its
+   background within that. A shadow outside is drawn before the cut, so only
+   what the node is in cuts it. */
+void primitives_draw_cutting_box(const struct hud_store *store, struct hud_paint *paint, hud_placed placed,
+                                 float elevation);
+
+/* Cuts what is drawn next for the node and its descendants to its rectangle
+   and radius, as primitives_draw_cutting_box does, for a node that draws
+   its own background. With an elevation above 0, it first casts the
+   standard shadow of that elevation, unless the node has a shadow of its
+   own, which it draws itself. */
+void primitives_draw_cut(const struct hud_store *store, struct hud_paint *paint, hud_placed placed,
+                         float elevation);
 
 /* Fades what is drawn next for the node being painted, and for the nodes
    after it up to end, as one picture, as paint_fade does. */

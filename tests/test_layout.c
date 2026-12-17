@@ -180,7 +180,13 @@ static void set(hud_handle node, uint16_t key, double value)
 /* Arranges for drawing at the scale. */
 static void arrange_at(hud_handle window, float scale)
 {
-    placed = layout_arrange(l, s, engine, scale, window, &count);
+    placed = layout_arrange(l, s, engine, scale, window, false, &count);
+}
+
+/* Arranges sections that open or close as they end. */
+static void arrange_final(hud_handle window)
+{
+    placed = layout_arrange(l, s, engine, 1, window, true, &count);
 }
 
 static void arrange(hud_handle window)
@@ -1345,6 +1351,215 @@ static void test_handle_nested(void)
     end();
 }
 
+static double open_user_size(hud_handle node)
+{
+    const hud_value *value = store_get(s, node, HUD_KEY_OPEN_USER_SIZE);
+    return value ? value->as.number : -1;
+}
+
+/* The indices layout_openings gives, as a number in base 10, one digit each. */
+static size_t openings(void)
+{
+    size_t n, digits = 0;
+    const size_t *list = layout_openings(l, &n);
+    for (size_t i = 0; i < n; i++)
+        digits = digits * 10 + list[i];
+    return n ? digits : 0;
+}
+
+/* A section that opens shows its closed size, its open size or part of the
+   way between, takes that from the dock, and arranges what is in it at its
+   open size from the left or top of that, cut to what shows. */
+static void test_open_displace(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 200);
+    hud_handle dock = add(w, DOCK);
+    hud_handle rail = add_area(dock, COLUMN, HUD_AREA_LEFT, 40, -1);
+    set(rail, HUD_KEY_GAP, 0);
+    hud_handle sized = add_sized(rail, BOX, 150, 30);
+    hud_handle filling = add_sized(rail, BOX, -1, 30);
+    hud_handle body = add_area(dock, PANEL, HUD_AREA_CENTER, -1, -1);
+    /* Without an open size, open does nothing, and a column does not cut. */
+    set_bool(rail, HUD_KEY_OPEN);
+    arrange(w);
+    CHECK(is_at(1, rail, 0, 0, 40, 200) && is_at(3, filling, 0, 30, 40, 30) && is_at(4, body, 41, 0, 259, 200));
+    CHECK(placed[2].clip == 0 && openings() == 0);
+
+    set(rail, HUD_KEY_OPEN_SIZE, 160);
+    arrange(w);
+    CHECK(is_at(1, rail, 0, 0, 160, 200) && is_at(2, sized, 0, 0, 150, 30) && is_at(3, filling, 0, 30, 160, 30));
+    CHECK(is_at(4, body, 161, 0, 139, 200) && placed[2].clip == 1 && placed[3].clip == 1 && openings() == 1);
+    /* Closed, the content keeps its place. */
+    store_set(s, rail, HUD_KEY_OPEN, hud_bool(false));
+    arrange(w);
+    CHECK(is_at(1, rail, 0, 0, 40, 200) && is_at(3, filling, 0, 30, 160, 30) && is_at(4, body, 41, 0, 259, 200));
+    /* Part of the way, unless final. */
+    set(rail, HUD_KEY_OPENING, 0.25);
+    arrange(w);
+    CHECK(is_at(1, rail, 0, 0, 70, 200) && is_at(4, body, 71, 0, 229, 200));
+    arrange_final(w);
+    CHECK(is_at(1, rail, 0, 0, 40, 200));
+    set_bool(rail, HUD_KEY_OPEN);
+    arrange_final(w);
+    CHECK(is_at(1, rail, 0, 0, 160, 200));
+    set(rail, HUD_KEY_OPENING, 2); /* kept within the way */
+    arrange(w);
+    CHECK(is_at(1, rail, 0, 0, 160, 200));
+    store_set(s, rail, HUD_KEY_OPENING, hud_none());
+
+    /* min and max bound the open size only, which the user's replaces. */
+    set(rail, HUD_KEY_MAX, 120);
+    set(rail, HUD_KEY_MIN, 50);
+    arrange(w);
+    CHECK(is_at(1, rail, 0, 0, 120, 200) && is_at(3, filling, 0, 30, 120, 30));
+    store_set(s, rail, HUD_KEY_OPEN, hud_bool(false));
+    arrange(w);
+    CHECK(is_at(1, rail, 0, 0, 40, 200));
+    store_set(s, rail, HUD_KEY_MAX, hud_none());
+    store_set(s, rail, HUD_KEY_MIN, hud_none());
+    set_bool(rail, HUD_KEY_OPEN);
+    set(rail, HUD_KEY_OPEN_USER_SIZE, 100);
+    arrange(w);
+    CHECK(is_at(1, rail, 0, 0, 100, 200));
+    store_set(s, rail, HUD_KEY_OPEN_USER_SIZE, hud_none());
+    /* Without a size of its own, it is 0 when closed, but for its line. */
+    store_set(s, rail, HUD_KEY_WIDTH, hud_none());
+    store_set(s, rail, HUD_KEY_OPEN, hud_bool(false));
+    arrange(w);
+    CHECK(is_at(1, rail, 0, 0, 0, 200) && is_at(4, body, 1, 0, 299, 200));
+
+    /* At the right, the content is arranged from the left of what shows, and
+       at the top along y. In the centre, it does not open. */
+    hud_handle w2 = window_bare("w2", 300, 200);
+    hud_handle dock2 = add(w2, DOCK);
+    hud_handle right = add_area(dock2, COLUMN, HUD_AREA_RIGHT, 40, -1);
+    hud_handle inner = add_sized(right, BOX, -1, 30);
+    hud_handle top = add_area(dock2, ROW, HUD_AREA_TOP, -1, 20);
+    hud_handle cell = add_sized(top, BOX, 30, -1);
+    hud_handle centre = add_area(dock2, PANEL, HUD_AREA_CENTER, -1, -1);
+    hud_handle all[] = {right, top, centre};
+    for (size_t i = 0; i < 3; i++) {
+        set(all[i], HUD_KEY_OPEN_SIZE, 160);
+        set_bool(all[i], HUD_KEY_OPEN);
+    }
+    set(right, HUD_KEY_OPENING, 0.5);
+    set(top, HUD_KEY_OPEN_SIZE, 60);
+    arrange(w2);
+    CHECK(is_at(1, right, 200, 0, 100, 200) && is_at(2, inner, 200, 0, 160, 30) && placed[2].clip == 1);
+    CHECK(is_at(3, top, 0, 0, 199, 60) && is_at(4, cell, 0, 0, 30, 60) && placed[4].clip == 3);
+    CHECK(is_at(5, centre, 0, 61, 199, 139) && openings() == 13);
+    end();
+}
+
+/* An overlay keeps its closed size in the dock and reaches over its
+   neighbours, raised to 8 unless it has an elevation of its own. */
+static void test_open_overlay(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 200);
+    hud_handle dock = add(w, DOCK);
+    hud_handle rail = add_area(dock, PANEL, HUD_AREA_LEFT, 40, -1);
+    hud_handle body = add_area(dock, PANEL, HUD_AREA_CENTER, -1, -1);
+    set(rail, HUD_KEY_OPEN_SIZE, 160);
+    set(rail, HUD_KEY_OPEN_AS, HUD_OPEN_AS_OVERLAY);
+    arrange(w);
+    CHECK(is_at(1, rail, 0, 0, 40, 200) && is_at(2, body, 41, 0, 259, 200));
+    set_bool(rail, HUD_KEY_OPEN);
+    arrange(w);
+    CHECK(is_at(1, body, 41, 0, 259, 200) && is_at(2, rail, 0, 0, 160, 200) && openings() == 2);
+    set(rail, HUD_KEY_OPENING, 0.5);
+    arrange(w);
+    CHECK(is_at(2, rail, 0, 0, 100, 200));
+    store_set(s, rail, HUD_KEY_OPENING, hud_none());
+    /* Its own elevation, which leaves no line, or a sunken one. */
+    set(rail, HUD_KEY_ELEVATION, 2);
+    arrange(w);
+    CHECK(is_at(1, body, 40, 0, 260, 200) && is_at(2, rail, 0, 0, 160, 200));
+    set(rail, HUD_KEY_ELEVATION, -2);
+    arrange(w);
+    CHECK(is_at(1, rail, 0, 0, 160, 200) && is_at(2, body, 40, 0, 260, 200));
+    store_set(s, rail, HUD_KEY_ELEVATION, hud_none());
+
+    /* Its handle is at its open edge while open, and it has none closed. */
+    set_bool(rail, HUD_KEY_RESIZABLE);
+    arrange(w);
+    CHECK(handle_is(160.5f, 100, rail, 0, 0) && handle_is(40.5f, 100, NONE, 0, 0));
+    set(rail, HUD_KEY_HANDLE_STATE, 1);
+    store_set(s, rail, HUD_KEY_OPEN, hud_bool(false));
+    arrange(w);
+    CHECK(handle_is(40.5f, 100, NONE, 0, 0) && handle_is(160.5f, 100, NONE, 0, 0));
+    store_set(s, rail, HUD_KEY_HANDLE_STATE, hud_none());
+
+    /* At the right, it reaches left. */
+    hud_handle w2 = window_bare("w2", 300, 200);
+    hud_handle dock2 = add(w2, DOCK);
+    hud_handle right = add_area(dock2, PANEL, HUD_AREA_RIGHT, 40, -1);
+    hud_handle centre = add_area(dock2, PANEL, HUD_AREA_CENTER, -1, -1);
+    set(right, HUD_KEY_OPEN_SIZE, 160);
+    set(right, HUD_KEY_OPEN_AS, HUD_OPEN_AS_OVERLAY);
+    set_bool(right, HUD_KEY_OPEN);
+    arrange(w2);
+    CHECK(is_at(1, centre, 0, 0, 259, 200) && is_at(2, right, 140, 0, 160, 200));
+    end();
+}
+
+/* While open, the handle changes the open size, apart from the user's
+   size, and a double click's restore removes it. An overlay may reach
+   over the centre up to its far side. */
+static void test_open_drag(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 200);
+    hud_handle dock = add(w, DOCK);
+    hud_handle rail = add_area(dock, PANEL, HUD_AREA_LEFT, 40, -1);
+    add_area(dock, PANEL, HUD_AREA_CENTER, -1, -1);
+    set(rail, HUD_KEY_OPEN_SIZE, 160);
+    set_bool(rail, HUD_KEY_RESIZABLE);
+    arrange(w);
+    CHECK(!layout_drag(l, s, rail, 120.5f));
+    set_bool(rail, HUD_KEY_OPEN);
+    arrange(w);
+    CHECK(layout_drag(l, s, rail, 120.5f) && open_user_size(rail) == 120 && user_size(rail) < 0);
+    arrange(w);
+    CHECK(is_at(1, rail, 0, 0, 120, 200));
+    layout_restore(l, s, rail);
+    arrange(w);
+    CHECK(open_user_size(rail) < 0 && is_at(1, rail, 0, 0, 160, 200));
+
+    set(rail, HUD_KEY_OPEN_AS, HUD_OPEN_AS_OVERLAY);
+    arrange(w);
+    CHECK(layout_drag(l, s, rail, 400) && open_user_size(rail) == 299);
+    end();
+}
+
+/* layout_opened keeps where a section was when it is opened or closed. */
+static void test_opened(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 200);
+    hud_handle dock = add(w, DOCK);
+    hud_handle rail = add_area(dock, PANEL, HUD_AREA_LEFT, 40, -1);
+    set_bool(rail, HUD_KEY_OPEN);
+    layout_opened(s, rail, false); /* no open size */
+    CHECK(!store_get(s, rail, HUD_KEY_OPENING));
+    set(rail, HUD_KEY_OPEN_SIZE, 160);
+    layout_opened(s, rail, true); /* no change */
+    CHECK(!store_get(s, rail, HUD_KEY_OPENING));
+    layout_opened(s, rail, false);
+    CHECK(store_get(s, rail, HUD_KEY_OPENING)->as.number == 0);
+    set(rail, HUD_KEY_OPENING, 0.3); /* still moving */
+    store_set(s, rail, HUD_KEY_OPEN, hud_bool(false));
+    layout_opened(s, rail, true);
+    CHECK(store_get(s, rail, HUD_KEY_OPENING)->as.number == 0.3);
+    store_set(s, rail, HUD_KEY_OPEN_SIZE, hud_none());
+    layout_opened(s, rail, true);
+    CHECK(!store_get(s, rail, HUD_KEY_OPENING));
+    layout_opened(s, NONE, true);
+    end();
+}
+
+
 /* A raised or sunken section of a dock has no divider line. */
 static void test_dock_elevation(void)
 {
@@ -1674,6 +1889,47 @@ static void test_draw(void)
     end();
 }
 
+/* An open overlay draws no line and casts the shadow of 8. A section that
+   opens is cut whatever its type, at what shows of it. */
+static void test_draw_open(void)
+{
+    size_t n, clip_count;
+    begin();
+    hud_handle w = window_bare("w", 300, 200);
+    hud_handle dock = add(w, DOCK);
+    hud_handle rail = add_area(dock, PANEL, HUD_AREA_LEFT, 40, -1);
+    add_area(dock, PANEL, HUD_AREA_CENTER, -1, -1);
+    set(rail, HUD_KEY_BACKGROUND, 0x445566FF);
+    set(rail, HUD_KEY_OPEN_SIZE, 160);
+    set(rail, HUD_KEY_OPEN_AS, HUD_OPEN_AS_OVERLAY);
+    const hud_draw *d = draw_window(w, &n);
+    CHECK(n == 2 && is_drawn(&d[0], 80, 0, 2, 400, 0, d[0].color) && is_drawn(&d[1], 0, 0, 80, 400, 0, 0x445566FF));
+    set_bool(rail, HUD_KEY_OPEN);
+    d = draw_window(w, &n);
+    CHECK(n == 2 && d[0].kind == HUD_DRAW_SHADOW && d[0].shadow_y == 8 && is_drawn(&d[1], 0, 0, 320, 400, 0, 0x445566FF));
+
+    /* A column is cut, and a box casts the shadow of 8 before its own
+       background, unless it has its own elevation. */
+    hud_handle w2 = window_bare("w2", 300, 200);
+    hud_handle dock2 = add(w2, DOCK);
+    hud_handle column = add_area(dock2, COLUMN, HUD_AREA_LEFT, 40, -1);
+    hud_handle box = add_area(dock2, BOX, HUD_AREA_RIGHT, 40, -1);
+    hud_handle both[] = {column, box};
+    for (size_t i = 0; i < 2; i++) {
+        set(both[i], HUD_KEY_OPEN_SIZE, 100);
+        set(both[i], HUD_KEY_OPEN_AS, HUD_OPEN_AS_OVERLAY);
+        set_bool(both[i], HUD_KEY_OPEN);
+    }
+    d = draw_window(w2, &n);
+    const hud_clip *c = paint_clips(p, &clip_count);
+    CHECK(n == 2 && d[0].kind == HUD_DRAW_SHADOW && d[1].kind == HUD_DRAW_SHADOW);
+    CHECK(clip_count == 3 && is_clip(&c[1], 0, 0, 200, 400, 0, 1) && is_clip(&c[2], 400, 0, 200, 400, 0, 1));
+    set(box, HUD_KEY_ELEVATION, 2);
+    d = draw_window(w2, &n);
+    CHECK(n == 1);
+    end();
+}
+
 /* A window arranged and its nodes drawn in order, at scale 2. */
 static void test_draw_window(void)
 {
@@ -1903,6 +2159,10 @@ int main(void)
     test_handle_centre();
     test_handle_nested();
     test_drop_before();
+    test_open_displace();
+    test_open_overlay();
+    test_open_drag();
+    test_opened();
 
     p = paint_new();
     test_draw();
@@ -1912,6 +2172,7 @@ int main(void)
     test_draw_shadow();
     test_draw_highlight();
     test_draw_opacity();
+    test_draw_open();
     paint_free(p);
     text_free(engine);
     layout_free(l);

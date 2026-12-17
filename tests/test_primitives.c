@@ -379,7 +379,7 @@ static void test_draw_cutting_box(void)
     hud_handle panel = store_create(s, window, HUD_NO_HANDLE, HUD_LAYOUT_TYPES + 2, HUD_STR(""));
 
     paint_begin(p, 2);
-    primitives_draw_cutting_box(s, p, (hud_placed){panel, {1, 2, 30, 40}, HUD_NO_CLIP});
+    primitives_draw_cutting_box(s, p, (hud_placed){panel, {1, 2, 30, 40}, HUD_NO_CLIP}, 0);
     paint_list(p, &count);
     c = paint_clips(p, &clip_count);
     CHECK(count == 0 && clip_count == 1 && c->rect.x == 2 && c->rect.width == 60 && c->radius == 0 && c->parent == 0);
@@ -387,7 +387,7 @@ static void test_draw_cutting_box(void)
     store_set(s, panel, HUD_KEY_BACKGROUND, hud_number(0x445566FF));
     store_set(s, panel, HUD_KEY_RADIUS, hud_number(5));
     paint_begin(p, 2);
-    primitives_draw_cutting_box(s, p, (hud_placed){panel, {1, 2, 30, 40}, HUD_NO_CLIP});
+    primitives_draw_cutting_box(s, p, (hud_placed){panel, {1, 2, 30, 40}, HUD_NO_CLIP}, 0);
     d = paint_list(p, &count);
     c = paint_clips(p, &clip_count);
     CHECK(is_drawn(d, count, 0, 0x445566FF) && d->clip == 1);
@@ -554,7 +554,7 @@ static void test_draw_cutting_shadow(void)
     store_set(s, panel, HUD_KEY_RADIUS, hud_number(5));
     store_set(s, panel, HUD_KEY_ELEVATION, hud_number(3));
     paint_begin(p, 2);
-    primitives_draw_cutting_box(s, p, placed);
+    primitives_draw_cutting_box(s, p, placed, 3);
     d = paint_list(p, &count);
     paint_clips(p, &clip_count);
     CHECK(count == 2 && clip_count == 1);
@@ -563,10 +563,52 @@ static void test_draw_cutting_shadow(void)
 
     store_set(s, panel, HUD_KEY_ELEVATION, hud_number(-3));
     paint_begin(p, 2);
-    primitives_draw_cutting_box(s, p, placed);
+    primitives_draw_cutting_box(s, p, placed, -3);
     d = paint_list(p, &count);
     CHECK(count == 2 && d[0].kind == HUD_DRAW_BOX && d[1].kind == HUD_DRAW_INNER_SHADOW && d[1].clip == 1);
     CHECK(d[1].radius == 10);
+
+    /* The elevation given wins over its own: raised as an overlay is. */
+    paint_begin(p, 2);
+    primitives_draw_cutting_box(s, p, placed, 8);
+    d = paint_list(p, &count);
+    CHECK(count == 2 && d[0].kind == HUD_DRAW_SHADOW && d[0].shadow_y == 8 && d[1].kind == HUD_DRAW_BOX);
+}
+
+/* A cut alone draws no background, and a shadow only above 0 and without
+   one of the node's own. */
+static void test_draw_cut(void)
+{
+    size_t count, clip_count;
+    const hud_draw *d;
+    const hud_clip *c;
+    hud_handle window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("cut"));
+    hud_handle node = store_create(s, window, HUD_NO_HANDLE, primitives_type(HUD_STR("box"))->id, HUD_STR(""));
+    hud_placed placed = {node, {1, 2, 30, 40}, HUD_NO_CLIP};
+    store_set(s, node, HUD_KEY_BACKGROUND, hud_number(0x445566FF));
+    store_set(s, node, HUD_KEY_RADIUS, hud_number(5));
+    paint_begin(p, 2);
+    primitives_draw_cut(s, p, placed, 0);
+    paint_list(p, &count);
+    c = paint_clips(p, &clip_count);
+    CHECK(count == 0 && clip_count == 1 && c->rect.x == 2 && c->rect.height == 80 && c->radius == 10);
+
+    paint_begin(p, 2);
+    primitives_draw_cut(s, p, placed, 8);
+    d = paint_list(p, &count);
+    CHECK(count == 1 && d->kind == HUD_DRAW_SHADOW && d->clip == 0 && d->shadow_y == 8 && d->radius == 10);
+    primitives_draw(s, p, engine, placed);
+    d = paint_list(p, &count);
+    CHECK(count == 2 && d[1].kind == HUD_DRAW_BOX && d[1].clip == 1);
+
+    store_set(s, node, HUD_KEY_SHADOW, hud_number(0x00000080));
+    paint_begin(p, 2);
+    primitives_draw_cut(s, p, placed, 8);
+    paint_list(p, &count);
+    CHECK(count == 0);
+    primitives_draw_cut(s, p, placed, -8);
+    paint_list(p, &count);
+    CHECK(count == 0);
 }
 
 int main(void)
@@ -586,6 +628,7 @@ int main(void)
     test_draw_drop();
     test_draw_shadow();
     test_draw_cutting_shadow();
+    test_draw_cut();
     text_free(engine);
     paint_free(p);
     store_free(s);

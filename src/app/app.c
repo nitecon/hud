@@ -94,10 +94,10 @@ static bool paint_window(app *a, const app_window *w, const hud_placed *placed, 
     return paint_nodes(a, placed, source, layout_end(a->layout, source), source, COPY_OPACITY) && complete;
 }
 
-uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height, const hud_placed **placed,
-                   size_t *node_count)
+uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height, bool final,
+                   const hud_placed **placed, size_t *node_count)
 {
-    *placed = layout_arrange(a->layout, a->store, a->text, scale, window, node_count);
+    *placed = layout_arrange(a->layout, a->store, a->text, scale, window, final, node_count);
     const app_window *w = app_find(a, window);
     /* With the atlas full, the glyphs in the list may be from before the
        clear, so the whole list is painted again into an empty atlas. Then
@@ -120,13 +120,15 @@ uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height
     return pixels;
 }
 
-/* Draws the window for the waiting snapshot request and returns the reply
-   line, or an empty string if the picture cannot be encoded. */
+/* Draws the window for the waiting snapshot request, with sections that
+   open or close as they end, and returns the reply line, or an empty string
+   if the picture cannot be encoded. */
 static hud_str snapshot_reply(app *a, session_snapshot snapshot)
 {
     const hud_placed *placed;
     size_t count;
-    uint32_t *pixels = app_draw(a, snapshot.window, snapshot.scale, snapshot.width, snapshot.height, &placed, &count);
+    uint32_t *pixels =
+        app_draw(a, snapshot.window, snapshot.scale, snapshot.width, snapshot.height, true, &placed, &count);
     size_t size;
     uint8_t *png = image_png(pixels, snapshot.width, snapshot.height, &size);
     hud_str reply = png ? session_snapshot_reply(a->session, png, size) : (hud_str){"", 0};

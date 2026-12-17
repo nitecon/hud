@@ -574,7 +574,7 @@ static void next_step(void)
         break;
     case 5:
         CHECK(n.hits == 7 && n.downs == 2 && n.ups == 2);
-        CHECK(n.down_at == 2.1); /* from the X event, in seconds */
+        CHECK(n.down_at <= now() && now() - n.down_at < 5); /* the steady clock, in seconds */
         /* The content's cursor; X has no way to read it back. */
         p->window_cursor(n.window, HAL_CURSOR_RESIZE_X);
         p->window_cursor(n.window, HAL_CURSOR_RESIZE_Y);
@@ -767,6 +767,54 @@ static void test_no_display(void)
     free(saved);
 }
 
+/* Wakes: a later one replaces an earlier one, 0 is a frame at 60 a second,
+   and one comes for each that is asked for. */
+static struct {
+    hal_window *window;
+    int step;
+    double asked_at;
+} wake;
+
+static void wake_handler(void *context, const hal_event *e)
+{
+    (void)context;
+    if (e->type == HAL_INPUT && !wake.window)
+        wake.window = p->window_open(node, HUD_STR("hud test_linux"), 300, 200, true);
+    if (e->type != HAL_PAINT)
+        return;
+    double time = now();
+    CHECK(e->time <= time && time - e->time < 0.05);
+    double since = time - wake.asked_at;
+    if (wake.step == 0) { /* the first paint */
+        p->window_wake(wake.window, 5);
+        p->window_wake(wake.window, 0.1);
+    } else if (wake.step == 1) {
+        CHECK(since >= 0.099 && since < 1);
+        p->window_wake(wake.window, 0);
+    } else if (wake.step < 10) {
+        CHECK(since >= 0.015 && since < 0.2);
+        p->window_wake(wake.window, wake.step < 9 ? 0 : 0.3);
+    } else {
+        CHECK(since >= 0.299 && since < 1);
+        p->stop();
+    }
+    wake.step++;
+    wake.asked_at = time;
+    CHECK(!p->reduce_motion());
+}
+
+static void test_wake(void)
+{
+    int write_end;
+    FILE *in = pipe_input(&write_end);
+    put(write_end, "x");
+    CHECK(p->run(in, wake_handler, NULL, NULL));
+    CHECK(wake.window && wake.step == 11);
+    p->window_close(wake.window);
+    close(write_end);
+    fclose(in);
+}
+
 static void timed_out(int number)
 {
     (void)number;
@@ -791,5 +839,6 @@ int main(void)
     test_no_title_bar();
     test_stop_while_reading();
     test_read_fails();
+    test_wake();
     return 0;
 }

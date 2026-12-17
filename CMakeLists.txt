@@ -159,6 +159,7 @@ target_link_libraries(test_layout PRIVATE paint text)
 hud_module(session layout widgets primitives protocol store state)
 
 hud_module(input store state)
+hud_module(animation)
 
 hud_module(hal/software)
 # sqrt is in the maths library there.
@@ -173,8 +174,8 @@ target_link_libraries(hal INTERFACE base)
 
 if(WIN32)
   hud_module(hal/win32 hal)
-  target_link_libraries(win32 PRIVATE user32 gdi32 shell32)
-  target_link_libraries(test_win32 PRIVATE user32 gdi32 shell32)
+  target_link_libraries(win32 PRIVATE user32 gdi32 shell32 dwmapi)
+  target_link_libraries(test_win32 PRIVATE user32 gdi32 shell32 dwmapi)
 endif()
 
 # libX11 is loaded at run time, so the build needs neither it nor its headers.
@@ -193,12 +194,12 @@ if(APPLE)
   hud_module(hal/macos hal)
   target_compile_options(macos PRIVATE -fobjc-arc)
   target_compile_options(test_macos PRIVATE -fobjc-arc)
-  target_link_libraries(macos PRIVATE "-framework AppKit")
-  target_link_libraries(test_macos PRIVATE "-framework AppKit")
+  target_link_libraries(macos PRIVATE "-framework AppKit" "-framework QuartzCore")
+  target_link_libraries(test_macos PRIVATE "-framework AppKit" "-framework QuartzCore")
   set_tests_properties(macos PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
-hud_module(app session protocol store state layout widgets primitives paint text software image input hal)
+hud_module(app session protocol store state layout widgets primitives paint text software image input animation hal)
 
 add_executable(hud src/main.c)
 target_link_libraries(hud PRIVATE app hal)

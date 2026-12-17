@@ -8,6 +8,7 @@
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* The Xlib functions used, loaded from libX11 by name. */
@@ -81,6 +82,8 @@ struct hal_window {
     bool maximized, reported_maximized;
     bool mapped;
     bool paint;   /* a paint was asked for */
+    double wake_at;    /* when a paint is due, or 0 */
+    double painted_at; /* when the last paint was delivered */
     bool pressed; /* the primary button went down here and has not come up */
     int edge;     /* the resize direction at the pointer, or NOWHERE */
     hal_cursor content; /* the cursor asked for over the content */
@@ -202,20 +205,28 @@ static bool open_display(void)
     return true;
 }
 
+/* The steady clock of every event, in seconds. */
+static double now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
 static void deliver(hal_event event)
 {
+    event.time = now();
     platform.handler(platform.context, &event);
 }
 
-/* time: the X event's, in milliseconds. state: its keys and buttons. */
-static void pointer(hal_window *w, hal_event_type type, int px, int py, Time time, unsigned state)
+/* state: the X event's keys and buttons. */
+static void pointer(hal_window *w, hal_event_type type, int px, int py, unsigned state)
 {
     /* The middle of the pixel. */
     deliver((hal_event){.type = type,
                         .window = w->node,
                         .x = ((float)px + 0.5f) / x.scale,
                         .y = ((float)py + 0.5f) / x.scale,
-                        .time = (double)time / 1000,
                         .copy = (state & ControlMask) != 0});
 }
 
@@ -328,7 +339,7 @@ static void press(hal_window *w, const XButtonEvent *b)
     if (direction == NOWHERE) {
         /* X grabs the pointer for this window until the button comes up. */
         w->pressed = true;
-        pointer(w, HAL_POINTER_DOWN, b->x, b->y, b->time, b->state);
+        pointer(w, HAL_POINTER_DOWN, b->x, b->y, b->state);
     } else if (twice) {
         toggle_maximized(w);
     } else if (direction == MOVE) {
@@ -389,7 +400,7 @@ static void handle(const XEvent *e)
             w->edge = edge(w, e->xmotion.x, e->xmotion.y);
             show_cursor(w);
         }
-        pointer(w, HAL_POINTER_MOVE, e->xmotion.x, e->xmotion.y, e->xmotion.time, e->xmotion.state);
+        pointer(w, HAL_POINTER_MOVE, e->xmotion.x, e->xmotion.y, e->xmotion.state);
         break;
     case KeyPress:
         if (e->xkey.keycode == x.escape)
@@ -408,7 +419,7 @@ static void handle(const XEvent *e)
             w->click = CLICKED;
         if (e->xbutton.button == Button1 && w->pressed) {
             w->pressed = false;
-            pointer(w, HAL_POINTER_UP, e->xbutton.x, e->xbutton.y, e->xbutton.time, e->xbutton.state);
+            pointer(w, HAL_POINTER_UP, e->xbutton.x, e->xbutton.y, e->xbutton.state);
         }
         break;
     case LeaveNotify:
@@ -446,13 +457,32 @@ static bool deliver_pending(void)
                                 .maximized = w->maximized});
             return true;
         }
-    for (hal_window *w = x.windows; w; w = w->next)
-        if (w->mapped && w->paint) {
+    double time = now();
+    for (hal_window *w = x.windows; w; w = w->next) {
+        bool due = w->wake_at > 0 && w->wake_at <= time;
+        if (w->mapped && (w->paint || due)) {
             w->paint = false;
+            if (due)
+                w->wake_at = 0;
+            w->painted_at = time;
             deliver((hal_event){.type = HAL_PAINT, .window = w->node});
             return true;
         }
+    }
     return false;
+}
+
+/* Milliseconds until the first wake that is due, for poll: -1 for none. */
+static int until_wake(void)
+{
+    double first = 0;
+    for (hal_window *w = x.windows; w; w = w->next)
+        if (w->mapped && w->wake_at > 0 && (first == 0 || w->wake_at < first))
+            first = w->wake_at;
+    if (first == 0)
+        return -1;
+    double ms = (first - now()) * 1000;
+    return ms <= 0 ? 0 : ms < 1e9 ? (int)ms + 1 : 1000000000;
 }
 
 static void end_input(bool failed)
@@ -502,7 +532,7 @@ static bool run(FILE *in, hal_handler handler, hal_hit hit, void *context)
             {.fd = x.XConnectionNumber(x.display), .events = POLLIN},
             {.fd = platform.in, .events = POLLIN}, /* ignored once -1 */
         };
-        if (poll(fds, 2, -1) < 0) {
+        if (poll(fds, 2, until_wake()) < 0) {
             if (errno != EINTR)
                 end_input(true);
         } else if (fds[1].revents) {
@@ -580,6 +610,21 @@ static void window_repaint(hal_window *w)
     w->paint = true;
 }
 
+/* X has no display frames to follow, so 0 is a frame at 60 a second. */
+static void window_wake(hal_window *w, double seconds)
+{
+    double time = now();
+    w->wake_at = seconds > 0 ? time + seconds : w->painted_at + 1.0 / 60;
+    if (w->wake_at < time)
+        w->wake_at = time;
+}
+
+/* X has no setting for less motion. */
+static bool reduce_motion(void)
+{
+    return false;
+}
+
 static void window_present(hal_window *w, const uint32_t *pixels, int width, int height)
 {
     /* The pixels as they are in memory, on the little-endian machines that hud
@@ -628,4 +673,6 @@ const hal_platform linux_platform = {
     .window_present = window_present,
     .window_control = window_control,
     .window_cursor = window_cursor,
+    .window_wake = window_wake,
+    .reduce_motion = reduce_motion,
 };

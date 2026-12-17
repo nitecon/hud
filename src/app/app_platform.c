@@ -1,13 +1,29 @@
+#include "animation.h"
 #include "app_private.h"
 #include "input.h"
 #include "state.h"
 #include "widgets.h"
 
+#include <float.h>
 #include <stdlib.h>
 
 /* How far, in logical units, the pointer moves with the button down before
    a drag begins. */
 #define DRAG_DISTANCE 4
+
+/* In seconds: how long a section takes to open or close, and how long the
+   pointer stays in or away from one that opens on hover before it does. */
+#define OPEN_TIME 0.16
+#define HOVER_OPEN 0.25
+#define HOVER_CLOSE 0.35
+
+static void free_window(app_window *w)
+{
+    free(w->resized);
+    free(w->sizes);
+    free(w->moves);
+    free(w->hovers);
+}
 
 /* Makes the screen match the store: closes windows that are gone, opens new
    ones, and asks for a paint where anything changed. */
@@ -19,8 +35,7 @@ static const char *update_windows(app *a)
             continue;
         }
         a->platform->window_close(a->windows[i].hal);
-        free(a->windows[i].resized);
-        free(a->windows[i].sizes);
+        free_window(&a->windows[i]);
         a->windows[i] = a->windows[--a->window_count];
     }
 
@@ -144,17 +159,233 @@ static void check_source(app *a, app_window *w)
         step_drag(a, w, DRAG_CANCEL);
 }
 
-static const char *paint(app *a, app_window *w)
+/* Sections that open (architecture 7.8) */
+
+static bool is_open(const hud_store *store, hud_handle node)
+{
+    const hud_value *open = store_get(store, node, HUD_KEY_OPEN);
+    return open && open->type == HUD_VALUE_BOOL && open->as.boolean;
+}
+
+static bool is(const hud_store *store, hud_handle node, hud_key key, double value)
+{
+    const hud_value *v = store_get(store, node, (uint16_t)key);
+    return v && v->type == HUD_VALUE_NUMBER && v->as.number == value;
+}
+
+static bool inside(hud_rect r, float x, float y)
+{
+    return x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
+}
+
+/* Opens or closes a section for the user, and tells the host. It moves
+   there, unless the user asked for less animation. */
+static const char *set_open(app *a, hud_handle node, bool open)
+{
+    if (is_open(a->store, node) == open)
+        return NULL;
+    store_set(a->store, node, HUD_KEY_OPEN, hud_bool(open));
+    if (a->platform->reduce_motion())
+        store_set(a->store, node, HUD_KEY_OPENING, hud_none());
+    else
+        layout_opened(a->store, node, !open);
+    return app_send(a, session_open_changed(a->session, node, open));
+}
+
+static app_move *find_move(app_window *w, hud_handle node)
+{
+    for (size_t i = 0; i < w->move_count; i++)
+        if (hud_handle_equal(w->moves[i].node, node))
+            return &w->moves[i];
+    return NULL;
+}
+
+/* Moves the window's moving sections on to the time, from where they were
+   when their way last changed. Those that arrive, are gone or no longer
+   move are left still. */
+static void step_moves(app *a, app_window *w, double time)
+{
+    size_t kept = 0;
+    for (size_t i = 0; i < w->move_count; i++) {
+        app_move m = w->moves[i];
+        const hud_value *opening = store_get(a->store, m.node, HUD_KEY_OPENING);
+        if (!opening || opening->type != HUD_VALUE_NUMBER)
+            continue;
+        bool to = is_open(a->store, m.node);
+        if (to != m.to) {
+            m = (app_move){m.node, (float)opening->as.number, time, to};
+        }
+        if (time - m.start >= OPEN_TIME) {
+            store_set(a->store, m.node, HUD_KEY_OPENING, hud_none());
+            continue;
+        }
+        store_set(a->store, m.node, HUD_KEY_OPENING,
+                  hud_number(animation_ease_out(m.from, to ? 1 : 0, time - m.start, OPEN_TIME)));
+        w->moves[kept++] = m;
+    }
+    w->move_count = kept;
+}
+
+/* Starts moving, at the time, the sections of the window's last
+   arrangement that have begun to open or close: at once to where they go
+   if the user asked for less animation, which returns true. */
+static bool start_moves(app *a, app_window *w, const hud_placed *placed, double time)
+{
+    size_t count;
+    const size_t *openings = layout_openings(a->layout, &count);
+    bool jumped = false;
+    for (size_t k = 0; k < count; k++) {
+        hud_handle node = placed[openings[k]].node;
+        const hud_value *opening = store_get(a->store, node, HUD_KEY_OPENING);
+        if (!opening || find_move(w, node))
+            continue;
+        if (a->platform->reduce_motion()) {
+            store_set(a->store, node, HUD_KEY_OPENING, hud_none());
+            jumped = true;
+            continue;
+        }
+        if (w->move_count == w->move_capacity) {
+            w->move_capacity = w->move_capacity ? w->move_capacity * 2 : 4;
+            w->moves = hud_realloc(w->moves, w->move_capacity, sizeof *w->moves);
+        }
+        w->moves[w->move_count++] = (app_move){node, (float)opening->as.number, time, is_open(a->store, node)};
+    }
+    return jumped;
+}
+
+static app_hover *find_hover(app_window *w, hud_handle node)
+{
+    for (size_t i = 0; i < w->hover_count; i++)
+        if (hud_handle_equal(w->hovers[i].node, node))
+            return &w->hovers[i];
+    return NULL;
+}
+
+/* Follows the pointer over the sections of the last arrangement that open
+   on hover. It is in one within what shows of it, on its handle, or holding
+   that. handle: the section whose handle is at the pointer. */
+static void follow_hover(app *a, app_window *w, const hal_event *event, const hud_placed *placed, hud_handle handle)
+{
+    size_t count;
+    const size_t *openings = layout_openings(a->layout, &count);
+    bool at = event->type != HAL_POINTER_LEAVE && event->type != HAL_CAPTURE_LOST;
+    for (size_t k = 0; k < count; k++) {
+        hud_handle node = placed[openings[k]].node;
+        if (!is(a->store, node, HUD_KEY_OPEN_ON, HUD_OPEN_ON_HOVER))
+            continue;
+        bool in = (at && inside(placed[openings[k]].rect, event->x, event->y)) || hud_handle_equal(handle, node) ||
+                  hud_handle_equal(w->held, node);
+        app_hover *h = find_hover(w, node);
+        if (!h && !in)
+            continue;
+        if (!h) {
+            if (w->hover_count == w->hover_capacity) {
+                w->hover_capacity = w->hover_capacity ? w->hover_capacity * 2 : 4;
+                w->hovers = hud_realloc(w->hovers, w->hover_capacity, sizeof *w->hovers);
+            }
+            h = &w->hovers[w->hover_count++];
+            *h = (app_hover){.node = node, .since = event->time};
+        }
+        if (event->type != HAL_CAPTURE_LOST && h->inside != in) {
+            h->inside = in;
+            h->done = h->done && in;
+            h->since = event->time;
+        }
+        if (event->type == HAL_POINTER_DOWN) {
+            h->pressed = in;
+        } else if ((event->type == HAL_POINTER_UP || event->type == HAL_CAPTURE_LOST) && h->pressed) {
+            h->pressed = false;
+            h->since = event->time;
+        }
+    }
+}
+
+/* At the time, opens a section that opens on hover once the pointer has
+   been in it for HOVER_OPEN, and closes one the pointer left HOVER_CLOSE
+   ago, unless a press in it holds it. Forgets those it has no more to do
+   for. Lowers *wake to when it next has something to do, if earlier. */
+static const char *decide_hover(app *a, app_window *w, double time, double *wake)
+{
+    const char *error = NULL;
+    size_t kept = 0;
+    for (size_t i = 0; i < w->hover_count; i++) {
+        app_hover h = w->hovers[i];
+        if (!store_get(a->store, h.node, HUD_KEY_OPEN_SIZE) || !is(a->store, h.node, HUD_KEY_OPEN_ON, HUD_OPEN_ON_HOVER))
+            continue;
+        bool open = is_open(a->store, h.node);
+        h.done = h.done || (h.inside && open);
+        if (h.inside && !h.done) {
+            if (time - h.since < HOVER_OPEN) {
+                *wake = h.since + HOVER_OPEN < *wake ? h.since + HOVER_OPEN : *wake;
+            } else if (!error) {
+                error = set_open(a, h.node, true);
+                h.done = true;
+            }
+        } else if (!h.inside && !h.pressed) {
+            if (!open)
+                continue;
+            if (time - h.since >= HOVER_CLOSE) {
+                if (!error)
+                    error = set_open(a, h.node, false);
+                continue;
+            }
+            *wake = h.since + HOVER_CLOSE < *wake ? h.since + HOVER_CLOSE : *wake;
+        }
+        w->hovers[kept++] = h;
+    }
+    w->hover_count = kept;
+    return error;
+}
+
+/* Closes the open overlays of the last arrangement, or with a pointer at
+   x, y, those it is not in or on the handle of. */
+static const char *close_overlays(app *a, const hud_placed *placed, bool all, float x, float y, hud_handle handle)
+{
+    size_t count;
+    const size_t *openings = layout_openings(a->layout, &count);
+    const char *error = NULL;
+    for (size_t k = 0; k < count && !error; k++) {
+        hud_placed p = placed[openings[k]];
+        if (is(a->store, p.node, HUD_KEY_OPEN_AS, HUD_OPEN_AS_OVERLAY) &&
+            (all || !(inside(p.rect, x, y) || hud_handle_equal(handle, p.node))))
+            error = set_open(a, p.node, false);
+    }
+    return error;
+}
+
+/* Asks for a paint when the window next has something to do: at the next
+   frame while a section moves, or else at the time `wake`, from `now`, if
+   there is one. */
+static void schedule(app *a, app_window *w, double now, double wake)
+{
+    if (w->move_count)
+        a->platform->window_wake(w->hal, 0);
+    else if (wake < DBL_MAX)
+        a->platform->window_wake(w->hal, wake > now ? wake - now : 0);
+}
+
+/* Paints the window at the time: moves its sections on, and starts those
+   that begin to open or close. */
+static const char *paint(app *a, app_window *w, double time)
 {
     check_source(a, w);
-    if (w->width <= 0 || w->height <= 0)
-        return NULL;
-    const hud_placed *placed;
-    size_t count;
-    uint32_t *pixels = app_draw(a, w->node, w->scale, w->width, w->height, &placed, &count);
-    a->platform->window_present(w->hal, pixels, w->width, w->height);
-    free(pixels);
-    return send_resized(a, w, placed, count);
+    double wake = DBL_MAX;
+    const char *error = decide_hover(a, w, time, &wake);
+    step_moves(a, w, time);
+    if (!error && w->width > 0 && w->height > 0) {
+        const hud_placed *placed;
+        size_t count;
+        uint32_t *pixels = app_draw(a, w->node, w->scale, w->width, w->height, false, &placed, &count);
+        a->platform->window_present(w->hal, pixels, w->width, w->height);
+        free(pixels);
+        if (start_moves(a, w, placed, time))
+            a->platform->window_repaint(w->hal);
+        error = send_resized(a, w, placed, count);
+    }
+    /* What changed while painting is shown, so it asks for no other paint. */
+    w->revision = store_revision(a->store, w->node);
+    schedule(a, w, time, wake);
+    return error;
 }
 
 /* Keeps the user sizes of the children of the section's dock. */
@@ -168,7 +399,8 @@ static void keep_sizes(app *a, app_window *w, hud_handle section)
             w->sizes = hud_realloc(w->sizes, w->size_capacity, sizeof *w->sizes);
         }
         const hud_value *size = store_get(a->store, node, HUD_KEY_USER_SIZE);
-        w->sizes[w->size_count++] = (app_size){node, size ? *size : hud_none()};
+        const hud_value *open_size = store_get(a->store, node, HUD_KEY_OPEN_USER_SIZE);
+        w->sizes[w->size_count++] = (app_size){node, size ? *size : hud_none(), open_size ? *open_size : hud_none()};
     }
 }
 
@@ -218,11 +450,12 @@ static const char *follow_drag(app *a, app_window *w, const hal_event *event, co
     return NULL;
 }
 
-/* Applies a pointer event to the window's drag, section handles and
-   widgets. While a drag is under way, it alone follows the pointer, showing
-   whether it can be dropped there. A held handle is dragged. A second press
-   on a handle within 0.4 seconds, without a drag after the first, restores
-   its size instead. */
+/* Applies a pointer event to the window's sections that open on hover, drag,
+   section handles and widgets. While a drag is under way, it alone follows
+   the pointer, showing whether it can be dropped there. A held handle is
+   dragged. A second press on a handle within 0.4 seconds, without a drag
+   after the first, restores its size instead. A press, after what else it
+   does, closes the open overlays it is not in. */
 static const char *pointer_event(app *a, app_window *w, const hal_event *event)
 {
     static const input_pointer pointer[] = {
@@ -233,7 +466,7 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
         [HAL_CAPTURE_LOST] = INPUT_CANCEL,
     };
     size_t count;
-    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, &count);
+    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, false, &count);
     /* Leaving and losing the capture have no position. */
     bool at = event->type != HAL_POINTER_LEAVE && event->type != HAL_CAPTURE_LOST;
     float x = at ? event->x : -1, y = at ? event->y : -1, offset = 0;
@@ -243,6 +476,7 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
         layout_drag(a->layout, a->store, w->held, (w->axis ? y : x) - w->offset))
         w->dragged = true;
 
+    follow_hover(a, w, event, placed, handle);
     check_source(a, w);
     const char *error = follow_drag(a, w, event, placed, count, handle);
     if (error || w->drag == DRAG_DRAGGING) {
@@ -271,6 +505,8 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
     } else if (event->type == HAL_POINTER_UP || event->type == HAL_CAPTURE_LOST) {
         w->held = HUD_NO_HANDLE;
     }
+    if (event->type == HAL_POINTER_DOWN && (error = close_overlays(a, placed, false, x, y, handle)) != NULL)
+        return error;
 
     /* The cursor stays while a handle is held. */
     hal_cursor cursor = HAL_CURSOR_ARROW;
@@ -289,20 +525,29 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
 }
 
 /* Escape cancels a drag, and a handle's drag, putting back the sizes from
-   before it. The release that follows does nothing. */
-static void escape(app *a, app_window *w)
+   before it. The release that follows does nothing. Without either, it
+   closes the open overlays. */
+static const char *escape(app *a, app_window *w)
 {
+    bool cancels = w->drag == DRAG_DRAGGING || store_exists(a->store, w->held);
     step_drag(a, w, DRAG_CANCEL);
-    if (!store_exists(a->store, w->held))
-        return;
-    for (size_t i = 0; i < w->size_count; i++)
-        store_set(a->store, w->sizes[i].node, HUD_KEY_USER_SIZE, w->sizes[i].size);
-    w->held = HUD_NO_HANDLE;
     size_t count;
-    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, &count);
+    if (!cancels) {
+        const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, false, &count);
+        return close_overlays(a, placed, true, 0, 0, HUD_NO_HANDLE);
+    }
+    if (!store_exists(a->store, w->held))
+        return NULL;
+    for (size_t i = 0; i < w->size_count; i++) {
+        store_set(a->store, w->sizes[i].node, HUD_KEY_USER_SIZE, w->sizes[i].size);
+        store_set(a->store, w->sizes[i].node, HUD_KEY_OPEN_USER_SIZE, w->sizes[i].open_size);
+    }
+    w->held = HUD_NO_HANDLE;
+    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, false, &count);
     hud_handle active;
     input_pointer_event(a->store, placed, count, INPUT_CANCEL, -1, -1, HUD_NO_HANDLE, &active);
     show_cursor(a, w, HAL_CURSOR_ARROW);
+    return NULL;
 }
 
 static const char *window_event(app *a, const hal_event *event)
@@ -324,18 +569,23 @@ static const char *window_event(app *a, const hal_event *event)
         a->platform->window_repaint(w->hal);
         return NULL;
     case HAL_PAINT:
-        return paint(a, w);
+        return paint(a, w, event->time);
     case HAL_CLOSE_REQUESTED:
         return app_send(a, session_close_requested(a->session, w->node));
     case HAL_ESCAPE:
-        escape(a, w);
-        return NULL;
+        return escape(a, w);
     case HAL_POINTER_MOVE:
     case HAL_POINTER_LEAVE:
     case HAL_POINTER_DOWN:
     case HAL_POINTER_UP:
-    case HAL_CAPTURE_LOST:
-        return pointer_event(a, w, event);
+    case HAL_CAPTURE_LOST: {
+        double wake = DBL_MAX;
+        const char *error = pointer_event(a, w, event);
+        if (!error)
+            error = decide_hover(a, w, event->time, &wake);
+        schedule(a, w, event->time, wake);
+        return error;
+    }
     default:
         return NULL;
     }
@@ -371,7 +621,7 @@ static hal_part on_hit(void *context, hud_handle window, float x, float y)
     if (a->stopping || !w)
         return HAL_PART_CONTENT;
     size_t count;
-    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, &count);
+    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, false, &count);
     int axis;
     float offset;
     if (store_exists(a->store, layout_handle_at(a->layout, x, y, &axis, &offset)))
@@ -392,8 +642,7 @@ const char *app_run_platform(app *a, FILE *in)
     /* When the input ends, hud closes its windows and exits. */
     for (size_t i = 0; i < a->window_count; i++) {
         a->platform->window_close(a->windows[i].hal);
-        free(a->windows[i].resized);
-        free(a->windows[i].sizes);
+        free_window(&a->windows[i]);
     }
     free(a->windows);
     return a->error;

@@ -3,7 +3,9 @@
 
    It reads the store and returns results. It changes the store only to keep
    the sizes the user gives sections with their handles (architecture 7.7),
-   under HUD_KEY_USER_SIZE. */
+   under HUD_KEY_USER_SIZE and HUD_KEY_OPEN_USER_SIZE, and to keep how open
+   a section showed when it is opened or closed (architecture 7.8), under
+   HUD_KEY_OPENING. */
 #ifndef HUD_LAYOUT_H
 #define HUD_LAYOUT_H
 
@@ -29,12 +31,25 @@ void layout_free(hud_layout *layout); /* NULL is allowed */
 
    An edge section of a dock takes the user's size in place of its own, and
    is kept within its min and max along its axis. Centre sections share the
-   centre by the user's shares, 1 for those without one. The result
-   does not include the window itself, and is valid until the next call. An
-   invalid or empty window gives a count of 0. Text is measured with the
-   engine. */
+   centre by the user's shares, 1 for those without one.
+
+   An edge section with an open size opens (architecture 7.8). Its closed
+   size is its own, or 0 without one, and min and max bound its open size,
+   for which the user's open size stands in. While it opens or closes it
+   shows the part of the way from closed to open under HUD_KEY_OPENING, and
+   otherwise, or if final is true, its size at open. Its place in the list
+   is what shows of it, and what is in it is arranged at its open size from
+   the left or top of that place and cut to it, whatever its type. A
+   displacing section takes what shows of it from the dock. An overlay keeps
+   its closed size there and reaches over its neighbours; showing more than
+   closed, it has no divider and, without an elevation of its own, has 8.
+   While closed it has no handle.
+
+   The result does not include the window itself, and is valid until the
+   next call. An invalid or empty window gives a count of 0. Text is
+   measured with the engine. */
 const hud_placed *layout_arrange(hud_layout *layout, const struct hud_store *store, struct text_engine *engine,
-                                 float scale, hud_handle window, size_t *count);
+                                 float scale, hud_handle window, bool final, size_t *count);
 
 /* How thick lines are in the last layout_arrange, in logical units: a whole
    number of pixels at its scale, at least one. */
@@ -61,14 +76,27 @@ hud_handle layout_handle_at(const hud_layout *layout, float x, float y, int *axi
 /* Moves the section's handle so that its line is at `at` on its axis, as
    far as the limits allow: neither section may pass its min or max, nor an
    edge section take the centre below the sum of its centre sections' mins.
-   One beyond a limit may still move back towards it. Keeps the user's size
-   of an edge section, or the shares of the two centre sections, whose sum
-   stays the same. Returns true if anything changed. */
+   One beyond a limit may still move back towards it. An overlay may reach
+   over the centre up to its far side. Keeps the user's size of an edge
+   section, its open size for one that opens, or the shares of the two
+   centre sections, whose sum stays the same. Returns true if anything
+   changed. */
 bool layout_drag(const hud_layout *layout, struct hud_store *store, hud_handle section, float at);
 
-/* Removes the user's size from the section, and for a centre section the
-   shares of all the centre sections of its dock. */
+/* Removes the user's size from the section, its open size for one that
+   opens, and for a centre section the shares of all the centre sections of
+   its dock. */
 void layout_restore(const hud_layout *layout, struct hud_store *store, hud_handle section);
+
+/* The sections that open in the last layout_arrange: their indices in its
+   list, in order. */
+const size_t *layout_openings(const hud_layout *layout, size_t *count);
+
+/* Keeps how open a section showed before `open` may have changed from
+   `was`, so the change can be animated: if it did, sets HUD_KEY_OPENING to
+   1 or 0, unless already set, as when it was still moving. Removes it from
+   a node without an open size. */
+void layout_opened(struct hud_store *store, hud_handle section, bool was);
 
 /* The index after the last node within node `index` of the last
    layout_arrange, which all follow it. `index` itself for an index beyond
@@ -88,7 +116,9 @@ hud_handle layout_drop_before(const hud_layout *layout, size_t index, float x, f
    for a node with an opacity below 1, the beginning of the group that fades
    it and everything in it, for a section of a dock, the divider lines where
    it meets others, and for a panel or dock, its background, cutting itself
-   and what is in it at its outline. Its children are separate nodes and are
+   and what is in it at its outline. A section that opens is cut so whatever
+   its type, and an overlay of another type that is raised to 8 casts that
+   shadow. Its children are separate nodes and are
    not drawn here. Draws nothing for an index beyond the list. */
 void layout_draw(const hud_layout *layout, const struct hud_store *store, struct hud_paint *paint, size_t index);
 

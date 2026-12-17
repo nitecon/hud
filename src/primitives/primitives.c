@@ -151,15 +151,21 @@ void primitives_draw_box(const hud_store *store, hud_paint *paint, hud_placed pl
     draw_shadow(store, paint, placed, elevation, true);
 }
 
-void primitives_draw_cutting_box(const hud_store *store, hud_paint *paint, hud_placed placed)
+void primitives_draw_cutting_box(const hud_store *store, hud_paint *paint, hud_placed placed, float elevation)
 {
-    float elevation = (float)number(store, placed.node, HUD_KEY_ELEVATION, 0);
     draw_shadow(store, paint, placed, elevation, false);
     paint_cut(paint, placed.rect, (float)number(store, placed.node, HUD_KEY_RADIUS, 0));
     const hud_value *background = store_get(store, placed.node, HUD_KEY_BACKGROUND);
     if (background && background->type == HUD_VALUE_NUMBER)
         paint_box(paint, placed.rect, 0, (uint32_t)background->as.number);
     draw_shadow(store, paint, placed, elevation, true);
+}
+
+void primitives_draw_cut(const hud_store *store, hud_paint *paint, hud_placed placed, float elevation)
+{
+    if (elevation > 0 && !store_get(store, placed.node, HUD_KEY_SHADOW))
+        draw_shadow(store, paint, placed, elevation, false);
+    paint_cut(paint, placed.rect, (float)number(store, placed.node, HUD_KEY_RADIUS, 0));
 }
 
 void primitives_draw_fade(hud_paint *paint, float opacity, size_t end)

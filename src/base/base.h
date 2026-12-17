@@ -73,6 +73,8 @@ typedef enum {
     HUD_KEY_DRAG,         /* a kind */
     HUD_KEY_DROP,         /* kinds, each followed by a NUL byte */
     HUD_KEY_DRAG_LABEL, HUD_KEY_DROP_BETWEEN,
+    HUD_KEY_OPEN_SIZE, HUD_KEY_OPEN, HUD_KEY_OPEN_AS, HUD_KEY_OPEN_ON, /* for a child of a dock */
+    HUD_KEY_ON_OPEN_CHANGED,
     /* Internal: never set or read by the host. */
     HUD_KEY_WIDGET_STATE, /* kept by input */
     HUD_KEY_WIDGET_PART,  /* kept by widgets: the part of a widget hovered or pressed */
@@ -81,7 +83,10 @@ typedef enum {
     HUD_KEY_HANDLE_STATE, /* kept by input: a section's handle, as HUD_KEY_WIDGET_STATE; no value means normal */
     HUD_KEY_USER_SIZE,    /* kept by layout: an edge section's size from its handle, or a centre section's
                              share of the centre, against 1 for those without one */
-    HUD_KEY_RESIZED_ASKED /* kept by session: on a window, true once a node in it asked for resized */
+    HUD_KEY_RESIZED_ASKED, /* kept by session: on a window, true once a node in it asked for resized */
+    HUD_KEY_OPEN_USER_SIZE, /* kept by layout: a section's open size from its handle */
+    HUD_KEY_OPENING       /* kept by layout and app: while a section opens or closes, how open it shows,
+                             from 0 for closed to 1 for open */
 } hud_key;
 
 /* Keeps sizes well within what a float can add up. */
@@ -99,6 +104,8 @@ typedef enum {
     HUD_PROPERTY_KIND,      /* a kind of drag: a non-empty string without NUL, not starting with "hud." */
     HUD_PROPERTY_KINDS,     /* a list of kinds, kept as under HUD_KEY_DROP */
     HUD_PROPERTY_AREA,      /* a hud_area, given by name */
+    HUD_PROPERTY_OPEN_AS,   /* a hud_open_as, given by name */
+    HUD_PROPERTY_OPEN_ON,   /* a hud_open_on, given by name */
     HUD_PROPERTY_SHADOW     /* {"x", "y", "blur", "color"}, kept under HUD_KEY_SHADOW and the
                                three keys after it, or false for none, kept as a color
                                without alpha */
@@ -109,6 +116,10 @@ enum { HUD_MAX_ELEVATION = 24 };
 
 /* Where a child of a dock goes (architecture 7.5). */
 typedef enum { HUD_AREA_CENTER, HUD_AREA_TOP, HUD_AREA_BOTTOM, HUD_AREA_LEFT, HUD_AREA_RIGHT } hud_area;
+
+/* How a section that opens does, and what opens it (architecture 7.8). */
+typedef enum { HUD_OPEN_AS_DISPLACE, HUD_OPEN_AS_OVERLAY } hud_open_as;
+typedef enum { HUD_OPEN_ON_HOST, HUD_OPEN_ON_HOVER } hud_open_on;
 
 typedef struct {
     hud_str name;
@@ -211,12 +222,14 @@ typedef struct {
 
 /* Finds a property of this type, including those every type has (width,
    height, grow, margin, opacity, drag, drop and drag_label, area,
-   resizable, min and max, which only a child of a dock may have, and x and
-   y, which only a child of a canvas may have).
+   resizable, min, max, open_size, open, open_as and open_on, which only a
+   child of a dock may have, and x and y, which only a child of a canvas
+   may have).
    NULL if there is none. */
 const hud_property *hud_find_property(const hud_type *type, hud_str name);
 
-/* Finds an event of this type, including resized, which every type has.
+/* Finds an event of this type, including resized and open_changed, which
+   every type has.
    NULL if there is none. */
 const hud_event *hud_find_event(const hud_type *type, hud_str name);
 

@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <windowsx.h>
+#include <dwmapi.h>
 #include <io.h>
 #include <shellapi.h>
 
@@ -11,9 +12,12 @@
 /* Messages of our own. WM_HUD_LATER carries an event that arrived while the
    handler or a table function was running: the event type, with LATER_COPY
    if the copy key was held, and the pointer position in pixels as for
-   WM_MOUSEMOVE. */
-enum { WM_HUD_INPUT = WM_APP, WM_HUD_INPUT_ENDED, WM_HUD_LATER };
+   WM_MOUSEMOVE. WM_HUD_FRAME comes once the display has shown a frame. */
+enum { WM_HUD_INPUT = WM_APP, WM_HUD_INPUT_ENDED, WM_HUD_LATER, WM_HUD_FRAME };
 enum { LATER_COPY = 0x100 };
+
+/* The timer of a wake after some time. */
+enum { WAKE_TIMER = 1 };
 
 static const wchar_t class_name[] = L"hud";
 
@@ -27,6 +31,7 @@ struct hal_window {
     float scale;
     bool maximized;    /* as last reported */
     HCURSOR cursor;    /* over the client area */
+    bool frame;        /* wants a paint at the display's next frame */
 };
 
 /* The one platform of the process: the main thread's, while run runs. */
@@ -38,11 +43,22 @@ typedef struct {
     HWND input; /* message-only window that the reader posts to */
     HANDLE in, thread;
     HANDLE handled; /* set when the main thread is done with the buffer */
+    HANDLE pacer;   /* waits for the display's frames while frame_wanted is set */
+    HANDLE frame_wanted;
     volatile LONG stopping;
     char buffer[4096];
 } platform_state;
 
 static platform_state platform;
+
+/* The steady clock of every event, in seconds. */
+static double now(void)
+{
+    LARGE_INTEGER count, frequency;
+    QueryPerformanceCounter(&count);
+    QueryPerformanceFrequency(&frequency);
+    return (double)count.QuadPart / (double)frequency.QuadPart;
+}
 
 static void deliver(hal_event event)
 {
@@ -62,8 +78,7 @@ static void send(hal_window *w, hal_event_type type, LPARAM lparam, bool copy)
         PostMessageW(w->hwnd, WM_HUD_LATER, (WPARAM)type | (copy ? LATER_COPY : 0), lparam);
         return;
     }
-    /* The time of the message being handled, in milliseconds. */
-    hal_event event = {.type = type, .window = w->node, .time = (DWORD)GetMessageTime() / 1000.0, .copy = copy};
+    hal_event event = {.type = type, .window = w->node, .time = now(), .copy = copy};
     if (type == HAL_RESIZED) {
         RECT r;
         float scale = (float)GetDpiForWindow(w->hwnd) / 96;
@@ -82,6 +97,20 @@ static void send(hal_window *w, hal_event_type type, LPARAM lparam, bool copy)
     deliver(event);
 }
 
+static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+
+/* Paints a window of ours that wants the frame. */
+static BOOL CALLBACK paint_frame(HWND hwnd, LPARAM unused)
+{
+    (void)unused;
+    hal_window *w = (hal_window *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if ((WNDPROC)GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == window_proc && w && w->frame) {
+        w->frame = false;
+        send(w, HAL_PAINT, 0, false);
+    }
+    return TRUE;
+}
+
 static LRESULT input_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 {
     switch (message) {
@@ -91,6 +120,9 @@ static LRESULT input_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
         return 0;
     case WM_HUD_INPUT_ENDED:
         deliver((hal_event){.type = HAL_INPUT_ENDED, .failed = wparam != 0});
+        return 0;
+    case WM_HUD_FRAME:
+        EnumThreadWindows(GetCurrentThreadId(), paint_frame, 0);
         return 0;
     }
     return DefWindowProcW(hwnd, message, wparam, lparam);
@@ -250,6 +282,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
         ValidateRect(hwnd, NULL);
         send(w, HAL_PAINT, 0, false);
         return 0;
+    case WM_TIMER:
+        if (wparam != WAKE_TIMER)
+            break;
+        KillTimer(hwnd, WAKE_TIMER);
+        send(w, HAL_PAINT, 0, false);
+        return 0;
     case WM_MOUSEMOVE: {
         TRACKMOUSEEVENT track = {sizeof track, TME_LEAVE, hwnd, 0};
         TrackMouseEvent(&track);
@@ -321,6 +359,21 @@ static DWORD WINAPI read_input(void *unused)
     }
 }
 
+/* Waits for each frame of the display that a window wants, without
+   spinning, and tells the main thread, also while Windows moves or resizes
+   a window, as its loop handles posted messages too. */
+static DWORD WINAPI pace(void *unused)
+{
+    (void)unused;
+    while (WaitForSingleObject(platform.frame_wanted, INFINITE) == WAIT_OBJECT_0 && !stopping()) {
+        /* Without composition there are no frames to wait for. */
+        if (FAILED(DwmFlush()))
+            Sleep(16);
+        PostMessageW(platform.input, WM_HUD_FRAME, 0, 0);
+    }
+    return 0;
+}
+
 static bool register_class(void)
 {
     WNDCLASSEXW wc = {
@@ -348,7 +401,11 @@ static bool run(FILE *in, hal_handler handler, hal_hit hit, void *context)
                                                         GetModuleHandleW(NULL), NULL)
                                       : NULL;
     platform.handled = CreateEventW(NULL, FALSE, FALSE, NULL);
-    platform.thread = platform.input && platform.handled ? CreateThread(NULL, 0, read_input, NULL, 0, NULL) : NULL;
+    platform.frame_wanted = CreateEventW(NULL, FALSE, FALSE, NULL);
+    platform.pacer = platform.input && platform.frame_wanted ? CreateThread(NULL, 0, pace, NULL, 0, NULL) : NULL;
+    platform.thread = platform.input && platform.handled && platform.pacer
+                          ? CreateThread(NULL, 0, read_input, NULL, 0, NULL)
+                          : NULL;
 
     MSG msg;
     while (platform.thread && GetMessageW(&msg, NULL, 0, 0) > 0)
@@ -363,6 +420,13 @@ static bool run(FILE *in, hal_handler handler, hal_hit hit, void *context)
         while (WaitForSingleObject(platform.thread, 10) == WAIT_TIMEOUT);
         CloseHandle(platform.thread);
     }
+    if (platform.pacer) {
+        SetEvent(platform.frame_wanted);
+        WaitForSingleObject(platform.pacer, INFINITE);
+        CloseHandle(platform.pacer);
+    }
+    if (platform.frame_wanted)
+        CloseHandle(platform.frame_wanted);
     if (platform.handled)
         CloseHandle(platform.handled);
     if (platform.input)
@@ -435,6 +499,23 @@ static void window_repaint(hal_window *w)
     InvalidateRect(w->hwnd, NULL, FALSE);
 }
 
+static void window_wake(hal_window *w, double seconds)
+{
+    KillTimer(w->hwnd, WAKE_TIMER);
+    w->frame = !(seconds > 0);
+    if (w->frame)
+        SetEvent(platform.frame_wanted);
+    else
+        SetTimer(w->hwnd, WAKE_TIMER, seconds < 1e6 ? (UINT)(seconds * 1000 + 0.999) : 1000000000u, NULL);
+}
+
+/* Windows' setting "Show animations in Windows". */
+static bool reduce_motion(void)
+{
+    BOOL animate = TRUE;
+    return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) && !animate;
+}
+
 static void window_present(hal_window *w, const uint32_t *pixels, int width, int height)
 {
     BITMAPINFO info = {.bmiHeader = {
@@ -489,4 +570,6 @@ const hal_platform win32_platform = {
     .window_present = window_present,
     .window_control = window_control,
     .window_cursor = window_cursor,
+    .window_wake = window_wake,
+    .reduce_motion = reduce_motion,
 };

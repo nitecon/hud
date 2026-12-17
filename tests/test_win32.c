@@ -41,6 +41,14 @@ static void put(HANDLE write, const char *text)
     CHECK(WriteFile(write, text, len, &written, NULL) && written == len);
 }
 
+static double seconds(void)
+{
+    LARGE_INTEGER count, frequency;
+    QueryPerformanceCounter(&count);
+    QueryPerformanceFrequency(&frequency);
+    return (double)count.QuadPart / (double)frequency.QuadPart;
+}
+
 static bool same(float a, float b)
 {
     return a - b < 0.0001f && b - a < 0.0001f;
@@ -173,8 +181,8 @@ static void handler(void *context, const hal_event *e)
         if (!t.pressed) {
             CHECK(t.moved && same(e->x, 10.5f / t.scale) && same(e->y, 20.5f / t.scale) && e->copy);
             CHECK(GetCapture() == t.hwnd);
-            /* The time the message was posted, in seconds. */
-            CHECK(e->time == (DWORD)GetMessageTime() / 1000.0 && e->time > 0);
+            /* Seconds of the steady clock, a moment ago. */
+            CHECK(e->time > 0 && e->time <= seconds() && seconds() - e->time < 1);
             t.pressed_at = e->time;
             t.pressed = true;
         } else {
@@ -439,6 +447,69 @@ static void test_no_title_bar(void)
     fclose(in);
 }
 
+/* Wakes: a later one replaces an earlier one, 0 is the display's next
+   frame, and nothing comes once none is asked for. */
+static struct {
+    hal_window *window;
+    int step;
+    double asked_at;
+} wake;
+
+static void CALLBACK end_wake(HWND hwnd, UINT message, UINT_PTR id, DWORD time)
+{
+    (void)hwnd, (void)message, (void)id, (void)time;
+    p->stop();
+}
+
+static void wake_handler(void *context, const hal_event *e)
+{
+    (void)context;
+    if (e->type == HAL_INPUT && !wake.window)
+        wake.window = p->window_open(node, HUD_STR("hud test_win32"), 300, 200, true);
+    if (e->type != HAL_PAINT)
+        return;
+    double now = seconds();
+    CHECK(e->time <= now && now - e->time < 0.05);
+    switch (wake.step) {
+    case 0: /* the first paint */
+        p->window_wake(wake.window, 5);
+        p->window_wake(wake.window, 0.1);
+        break;
+    case 1:
+        CHECK(now - wake.asked_at >= 0.09 && now - wake.asked_at < 1);
+        p->window_wake(wake.window, 0);
+        break;
+    default:
+        CHECK(now - wake.asked_at < 0.2);
+        if (wake.step < 10) {
+            p->window_wake(wake.window, 0);
+            break;
+        }
+        /* No more: a timer ends the test after a while without paints. */
+        SetTimer(NULL, 0, 300, end_wake);
+        wake.step = -100;
+        break;
+    }
+    wake.step++;
+    wake.asked_at = now;
+}
+
+static void test_wake(void)
+{
+    HANDLE write;
+    FILE *in = pipe_input(&write);
+    put(write, "x");
+    CHECK(p->run(in, wake_handler, NULL, NULL));
+    CHECK(wake.window && wake.step == -99);
+    p->window_close(wake.window);
+    CloseHandle(write);
+    fclose(in);
+
+    BOOL animate = TRUE;
+    CHECK(SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0));
+    CHECK(p->reduce_motion() == !animate);
+}
+
 static DWORD WINAPI watchdog(void *unused)
 {
     (void)unused;
@@ -454,5 +525,6 @@ int main(void)
     test_stop_while_reading();
     test_read_fails();
     test_no_title_bar();
+    test_wake();
     return 0;
 }

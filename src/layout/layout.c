@@ -46,6 +46,9 @@ static const bool at_start[] = {false, true, false, true, false};
 /* How far to either side of its line a handle can be grabbed. */
 #define GRAB 4
 
+/* The elevation of an overlay that shows more than closed, without its own. */
+#define OVERLAY_ELEVATION 8
+
 /* Working data for one node. Axis 0 is horizontal, axis 1 vertical. */
 typedef struct {
     size_t parent;   /* index in the list, or NO_PARENT for the window's children */
@@ -76,6 +79,11 @@ typedef struct {
     float low, high, user; /* its min and max */
     float share;        /* a centre section's width, with its margin and lines */
     size_t next_centre; /* the centre section after it, or NO_PARENT */
+    /* An edge section that opens: its closed, open and shown sizes along its
+       axis, whether it is an overlay, whether it shows more than closed as
+       one, and whether it then takes OVERLAY_ELEVATION. */
+    bool opens, overlay, over, lifted;
+    float closed, open, shown;
     /* A dock. Its content is max(centre + add, least) on each axis, which
        its edge sections build up from the centre outwards. */
     bool previous_flush; /* the last centre section listed can meet the next */
@@ -100,6 +108,9 @@ struct hud_layout {
     float line;   /* how thick lines are, in logical units */
     bool raised;  /* some node has an elevation above 0 */
     bool active;  /* some handle is hovered or pressed */
+    bool final;   /* sections that open or close are arranged as they end */
+    size_t *openings; /* the indices of sections that open, in order */
+    size_t opening_count, opening_capacity;
     /* The handle highlighted, drawn after the node at highlight_after, or
        NO_PARENT for none. */
     size_t highlight, highlight_after;
@@ -129,6 +140,7 @@ void layout_free(hud_layout *layout)
     free(layout->spare_placed);
     free(layout->links);
     free(layout->ranks);
+    free(layout->openings);
     free(layout);
 }
 
@@ -184,6 +196,44 @@ static void list_in_dock(item *dock, item *it)
     dock->centres++;
 }
 
+static bool is_true(const hud_store *store, hud_handle node, uint16_t key)
+{
+    const hud_value *value = store_get(store, node, key);
+    return value && value->type == HUD_VALUE_BOOL && value->as.boolean;
+}
+
+/* Reads an edge section with an open size. Its closed size is its own, or
+   0 without one: its natural size would be that of the content, which is
+   arranged at the open size. min and max bound the open size. While it
+   opens or closes, it shows the part of the way from closed to open that
+   HUD_KEY_OPENING gives, unless the arrangement is final. A displacing
+   section takes the space it shows from the dock, and an overlay keeps its
+   closed size there and reaches over its neighbours. While closed, it has
+   no handle. */
+static void read_opening(hud_layout *layout, const hud_store *store, hud_handle node, item *it)
+{
+    float open_size = number(store, node, HUD_KEY_OPEN_SIZE, -1);
+    if (open_size < 0 || it->area == HUD_AREA_CENTER)
+        return;
+    int d = axis_of[it->area];
+    bool open = is_true(store, node, HUD_KEY_OPEN);
+    float part = layout->final ? (open ? 1 : 0) : number(store, node, HUD_KEY_OPENING, open ? 1 : 0);
+    it->opens = true;
+    it->overlay = number(store, node, HUD_KEY_OPEN_AS, 0) == (float)HUD_OPEN_AS_OVERLAY;
+    it->closed = max_of(0, it->set[d]);
+    it->open = max_of(it->low, min_of(number(store, node, HUD_KEY_OPEN_USER_SIZE, open_size), it->high));
+    it->shown = it->closed + (it->open - it->closed) * max_of(0, min_of(part, 1));
+    it->over = it->overlay && it->shown > it->closed;
+    it->lifted = it->over && !store_get(store, node, HUD_KEY_ELEVATION);
+    if (it->lifted) {
+        it->elevation = OVERLAY_ELEVATION;
+        layout->raised = true;
+    }
+    it->set[d] = it->overlay ? it->closed : it->shown;
+    it->resizable = it->resizable && open;
+    layout->opening_count++;
+}
+
 /* Reads what a child of a dock has for its handle: whether it has one, its
    limits, the user's size, and whether the handle is hovered or pressed. A
    min above the max wins. */
@@ -196,13 +246,17 @@ static void read_section(hud_layout *layout, const hud_store *store, hud_handle 
     it->low = number(store, node, HUD_KEY_MIN, 0);
     it->high = max_of(number(store, node, HUD_KEY_MAX, FLT_MAX), it->low);
     it->user = number(store, node, HUD_KEY_USER_SIZE, -1);
-    if (it->active)
-        layout->active = true;
     if (it->area != HUD_AREA_CENTER) {
         if (it->user >= 0)
             it->set[axis_of[it->area]] = it->user;
+        read_opening(layout, store, node, it);
+        it->active = it->active && it->resizable;
+        if (it->active)
+            layout->active = true;
         return;
     }
+    if (it->active)
+        layout->active = true;
     if (it->user < 0)
         it->user = 1;
     dock->weights += it->user;
@@ -264,7 +318,7 @@ static void add(hud_layout *layout, const hud_store *store, struct text_engine *
     }
     if (!p)
         return;
-    placed->clip = p->cuts ? parent : layout->placed[parent].clip;
+    placed->clip = p->cuts || p->opens ? parent : layout->placed[parent].clip;
     if (p->dock) {
         list_in_dock(p, it);
         read_section(layout, store, node, parent, index);
@@ -328,8 +382,9 @@ static void measure(hud_layout *layout, size_t count)
         item *p = it->parent == NO_PARENT ? NULL : &layout->items[it->parent];
 
         float centre[2] = {it->centres ? it->sum[0] + it->gap * (float)(it->centres - 1) : 0, it->max[1]};
-        /* An edge section is kept within its limits along its axis. */
-        int limited = p && p->dock ? axis_of[it->area] : -1;
+        /* An edge section is kept within its limits along its axis, unless
+           they bound its open size instead. */
+        int limited = p && p->dock && !it->opens ? axis_of[it->area] : -1;
         for (int a = 0; a < 2; a++) {
             it->content[a] = it->max[a];
             if (it->direction == a && it->children)
@@ -387,6 +442,25 @@ static void slot_in_dock(item *dock, item *it, float pos[2], float size[2])
     dock->free_size[d] -= take + dock->gap;
 }
 
+/* Places an edge section that opens, from its slot in the dock: sets *shown
+   to what shows of it, which an overlay extends from its closed size over
+   its neighbours, and its own place to its open size from the left or top of
+   that, where what is in it is arranged. So the icons at the start of its
+   rows show on either side of a window. */
+static void place_opening(item *it, hud_rect *shown)
+{
+    int d = axis_of[it->area];
+    float start = it->pos[d], size = it->size[d];
+    if (it->overlay) {
+        if (!at_start[it->area])
+            start -= it->shown - size;
+        size = it->shown;
+    }
+    *shown = d ? (hud_rect){it->pos[0], start, it->size[0], size} : (hud_rect){start, it->pos[1], size, it->size[1]};
+    it->pos[d] = start;
+    it->size[d] = it->open;
+}
+
 /* Places every node within the area given to the window's children, parents
    before their children. */
 static void place(hud_layout *layout, size_t count, const float area_pos[2], const float area_size[2])
@@ -428,6 +502,9 @@ static void place(hud_layout *layout, size_t count, const float area_pos[2], con
             it->pos[a] = pos[a] + it->margin + ((it->lines >> start) & 1 ? line : 0);
             it->size[a] = max_of(0, size[a] - 2 * it->margin - lines_along(it->lines, a, line));
         }
+        hud_rect shown = {it->pos[0], it->pos[1], it->size[0], it->size[1]};
+        if (it->opens)
+            place_opening(it, &shown);
         if (it->direction >= 0) {
             int d = it->direction;
             it->cursor = it->pos[d] + it->padding;
@@ -445,7 +522,7 @@ static void place(hud_layout *layout, size_t count, const float area_pos[2], con
             }
             it->cursor = it->centre_pos[0];
         }
-        layout->placed[i].rect = (hud_rect){it->pos[0], it->pos[1], it->size[0], it->size[1]};
+        layout->placed[i].rect = shown;
     }
 }
 
@@ -650,15 +727,18 @@ bool layout_drag(const hud_layout *layout, hud_store *store, hud_handle section,
                   hud_number(pair * (next->share - move) / shares));
         return true;
     }
-    /* An edge section grows into the centre, and stops at the centre's min. */
+    /* An edge section grows into the centre, and stops at the centre's min.
+       An overlay reaches over the centre, up to its far side. */
     float size = axis ? layout->placed[i].rect.height : layout->placed[i].rect.width;
     if (!at_start[it->area])
         move = -move;
     float room = dock->centre_size[axis] - (axis == 0 ? dock->centre_min : 0);
+    if (it->overlay)
+        room = dock->centre_size[axis] + it->closed - size;
     move = limit(move, it->low - size, min_of(it->high - size, room));
     if (move == 0)
         return false;
-    store_set(store, section, HUD_KEY_USER_SIZE, hud_number(size + move));
+    store_set(store, section, it->opens ? HUD_KEY_OPEN_USER_SIZE : HUD_KEY_USER_SIZE, hud_number(size + move));
     return true;
 }
 
@@ -667,7 +747,7 @@ void layout_restore(const hud_layout *layout, hud_store *store, hud_handle secti
     size_t i = index_of(layout, section);
     if (i == NO_PARENT)
         return;
-    store_set(store, section, HUD_KEY_USER_SIZE, hud_none());
+    store_set(store, section, layout->items[i].opens ? HUD_KEY_OPEN_USER_SIZE : HUD_KEY_USER_SIZE, hud_none());
     if (layout->items[i].area != HUD_AREA_CENTER || layout->items[i].parent == NO_PARENT)
         return;
     for (size_t k = 0; k < layout->count; k++)
@@ -692,10 +772,26 @@ static void find_highlight(hud_layout *layout, size_t count)
     }
 }
 
-const hud_placed *layout_arrange(hud_layout *layout, const hud_store *store, struct text_engine *engine,
-                                 float scale, hud_handle window, size_t *count)
+/* Lists the sections that open. */
+static void find_openings(hud_layout *layout, size_t count)
 {
-    *count = layout->count = 0;
+    size_t found = layout->opening_count;
+    layout->opening_count = 0;
+    if (!found)
+        return;
+    if (layout->opening_capacity < found) {
+        layout->opening_capacity = found;
+        layout->openings = hud_realloc(layout->openings, found, sizeof *layout->openings);
+    }
+    for (size_t i = 0; i < count; i++)
+        if (layout->items[i].opens)
+            layout->openings[layout->opening_count++] = i;
+}
+
+const hud_placed *layout_arrange(hud_layout *layout, const hud_store *store, struct text_engine *engine,
+                                 float scale, hud_handle window, bool final, size_t *count)
+{
+    *count = layout->count = layout->opening_count = 0;
     if (store_type(store, window) != HUD_WINDOW_TYPE)
         return layout->placed;
 
@@ -704,6 +800,7 @@ const hud_placed *layout_arrange(hud_layout *layout, const hud_store *store, str
     layout->line = scale > 0 ? (pixels >= 1 ? pixels : 1) / scale : 1;
     layout->raised = false;
     layout->active = false;
+    layout->final = final;
 
     /* Sections are part of the window, so they reach its edges by default. */
     bool sections = store_type(store, store_first_child(store, window)) == layout_dock_type.id;
@@ -717,12 +814,27 @@ const hud_placed *layout_arrange(hud_layout *layout, const hud_store *store, str
     if (layout->raised)
         order_by_elevation(layout, *count);
     find_highlight(layout, *count);
+    find_openings(layout, *count);
     return layout->placed;
 }
 
 float layout_line(const hud_layout *layout)
 {
     return layout->line;
+}
+
+const size_t *layout_openings(const hud_layout *layout, size_t *count)
+{
+    *count = layout->opening_count;
+    return layout->openings;
+}
+
+void layout_opened(hud_store *store, hud_handle section, bool was)
+{
+    if (!store_get(store, section, HUD_KEY_OPEN_SIZE))
+        store_set(store, section, HUD_KEY_OPENING, hud_none());
+    else if (is_true(store, section, HUD_KEY_OPEN) != was && !store_get(store, section, HUD_KEY_OPENING))
+        store_set(store, section, HUD_KEY_OPENING, hud_number(was ? 1 : 0));
 }
 
 size_t layout_end(const hud_layout *layout, size_t index)
@@ -798,10 +910,12 @@ void layout_draw(const hud_layout *layout, const hud_store *store, struct hud_pa
     const item *it = &layout->items[index];
     if (it->opacity < 1)
         primitives_draw_fade(paint, it->opacity, index + it->nodes);
-    if (it->lines)
+    if (it->lines && !it->over)
         draw_lines(paint, it->lines, layout->placed[index].rect, layout->line);
     if (it->cuts)
-        primitives_draw_cutting_box(store, paint, layout->placed[index]);
+        primitives_draw_cutting_box(store, paint, layout->placed[index], it->elevation);
+    else if (it->opens)
+        primitives_draw_cut(store, paint, layout->placed[index], it->lifted ? it->elevation : 0);
 }
 
 void layout_draw_after(const hud_layout *layout, struct hud_paint *paint, size_t index)

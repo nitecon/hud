@@ -51,6 +51,16 @@ int main(void)
     property = hud_find_property(&bare, HUD_STR("max"));
     CHECK(property && property->key == HUD_KEY_MAX && property->kind == HUD_PROPERTY_SIZE);
     CHECK(!hud_find_property(&bare, HUD_STR("minimum")));
+    /* Opening a section, for a child of a dock. */
+    property = hud_find_property(&bare, HUD_STR("open_size"));
+    CHECK(property && property->key == HUD_KEY_OPEN_SIZE && property->kind == HUD_PROPERTY_SIZE);
+    property = hud_find_property(&bare, HUD_STR("open"));
+    CHECK(property && property->key == HUD_KEY_OPEN && property->kind == HUD_PROPERTY_BOOL);
+    property = hud_find_property(&bare, HUD_STR("open_as"));
+    CHECK(property && property->key == HUD_KEY_OPEN_AS && property->kind == HUD_PROPERTY_OPEN_AS);
+    property = hud_find_property(&bare, HUD_STR("open_on"));
+    CHECK(property && property->key == HUD_KEY_OPEN_ON && property->kind == HUD_PROPERTY_OPEN_ON);
+    CHECK(HUD_OPEN_AS_DISPLACE == 0 && HUD_OPEN_ON_HOST == 0); /* the defaults, unset */
     /* A shadow's keys follow its color's. */
     CHECK(HUD_KEY_SHADOW_X == HUD_KEY_SHADOW + 1 && HUD_KEY_SHADOW_Y == HUD_KEY_SHADOW + 2 &&
           HUD_KEY_SHADOW_BLUR == HUD_KEY_SHADOW + 3 && HUD_MAX_ELEVATION == 24);
@@ -80,6 +90,9 @@ int main(void)
     event = hud_find_event(&bare, HUD_STR("resized"));
     CHECK(event && event->key == HUD_KEY_ON_RESIZED && hud_find_event(&full, HUD_STR("resized")) == event);
     CHECK(!hud_find_event(&bare, HUD_STR("resize")));
+    /* And open_changed. */
+    event = hud_find_event(&bare, HUD_STR("open_changed"));
+    CHECK(event && event->key == HUD_KEY_ON_OPEN_CHANGED);
 
     int *numbers = hud_realloc(NULL, 2, sizeof *numbers);
     numbers[1] = 7;

@@ -46,6 +46,10 @@ hud_str session_click(hud_session *session, hud_handle node);
    dragging is true while the user holds a section's handle. */
 hud_str session_resized(hud_session *session, hud_handle node, float width, float height, bool dragging);
 
+/* The user opened or closed the section, if it asked for open_changed
+   events. */
+hud_str session_open_changed(hud_session *session, hud_handle node, bool open);
+
 /* The source, a node with drag, was dropped on the target, which accepts
    its kind: copied, or else moved. With between, the target is a row or
    column with drop_between, and the drop lands before the child before, or

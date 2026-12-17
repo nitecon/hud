@@ -556,6 +556,54 @@ static void test_no_title_bar(void)
     fclose(in);
 }
 
+/* Wakes: a later one replaces an earlier one, 0 is the display's next
+   frame, and one comes for each that is asked for. */
+static struct {
+    hal_window *window;
+    int step;
+    double asked_at;
+} wake;
+
+static void wake_handler(void *context, const hal_event *e)
+{
+    (void)context;
+    if (e->type == HAL_INPUT && !wake.window)
+        wake.window = p->window_open(node, HUD_STR("hud test_macos"), 300, 200, true);
+    if (e->type != HAL_PAINT)
+        return;
+    double time = now();
+    CHECK(e->time <= time && time - e->time < 0.05);
+    double since = time - wake.asked_at;
+    if (wake.step == 0) { /* the first paint */
+        p->window_wake(wake.window, 5);
+        p->window_wake(wake.window, 0.1);
+    } else if (wake.step == 1) {
+        CHECK(since >= 0.099 && since < 1);
+        p->window_wake(wake.window, 0);
+    } else if (wake.step < 10) {
+        CHECK(since < 0.2);
+        p->window_wake(wake.window, wake.step < 9 ? 0 : 0.3);
+    } else {
+        CHECK(since >= 0.299 && since < 1);
+        p->stop();
+    }
+    wake.step++;
+    wake.asked_at = time;
+    CHECK(p->reduce_motion() == NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion);
+}
+
+static void test_wake(void)
+{
+    int write_end;
+    FILE *in = pipe_input(&write_end);
+    put(write_end, "x");
+    CHECK(p->run(in, wake_handler, NULL, NULL));
+    CHECK(wake.window && wake.step == 11);
+    p->window_close(wake.window);
+    close(write_end);
+    fclose(in);
+}
+
 static void *watchdog(void *unused)
 {
     (void)unused;
@@ -590,6 +638,7 @@ int main(void)
         test_stop_while_reading();
         test_read_fails();
         test_no_title_bar();
+        test_wake();
     }
     return 0;
 }
