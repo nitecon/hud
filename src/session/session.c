@@ -549,6 +549,12 @@ hud_str session_drop(hud_session *s, hud_handle target, hud_handle source, bool 
     begin_drop(s, target, *kind);
     protocol_key(s->writer, HUD_STR("source"));
     protocol_value(s->writer, hud_string(store_id(s->store, source)));
+    /* IDs are per window, so a source from another window needs its window too. */
+    hud_handle window = store_root(s->store, source);
+    if (!hud_handle_equal(window, store_root(s->store, target))) {
+        protocol_key(s->writer, HUD_STR("source_window"));
+        protocol_value(s->writer, hud_string(store_id(s->store, window)));
+    }
     return end_drop(s, between, before, copy);
 }
 

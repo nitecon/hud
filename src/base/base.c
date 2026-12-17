@@ -71,6 +71,7 @@ static const hud_property common_properties[] = {
     {HUD_STR("drag"), HUD_KEY_DRAG, HUD_PROPERTY_KIND},
     {HUD_STR("drop"), HUD_KEY_DROP, HUD_PROPERTY_KINDS},
     {HUD_STR("drag_label"), HUD_KEY_DRAG_LABEL, HUD_PROPERTY_STRING},
+    {HUD_STR("drag_files"), HUD_KEY_DRAG_FILES, HUD_PROPERTY_PATHS},
     {HUD_STR("area"), HUD_KEY_AREA, HUD_PROPERTY_AREA}, /* for a child of a dock */
     {HUD_STR("resizable"), HUD_KEY_RESIZABLE, HUD_PROPERTY_BOOL}, /* for a child of a dock */
     {HUD_STR("min"), HUD_KEY_MIN, HUD_PROPERTY_SIZE},

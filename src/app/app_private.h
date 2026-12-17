@@ -72,8 +72,9 @@ typedef struct {
     hud_handle source;
     float press_x, press_y, x, y;
     bool copy;
-    /* Files from another program are over the window, at x, y. */
-    bool files;
+    /* What a drag from the system has over the window, at x, y: files from
+       another program, or the drag handed over from one of these windows. */
+    enum { OVER_NOTHING, OVER_FILES, OVER_OWN } over;
     app_resized *resized; /* for each node that asks for resized */
     size_t resized_count, resized_capacity;
     app_move *moves; /* the sections that open or close */
@@ -93,6 +94,10 @@ typedef struct {
     text_engine *text;
     app_window *windows;
     size_t window_count, window_capacity;
+    /* A drag handed to the system (architecture 7.9), until it ends, and
+       its source. */
+    bool handed;
+    hud_handle handed_source;
     bool stopping;     /* the platform was told to stop */
     const char *error; /* why, if something went wrong */
 } app;
@@ -112,14 +117,22 @@ typedef struct {
 app_window *app_find(app *a, hud_handle node);
 
 /* The kind of what is dragged in the window: HUD_KIND_FILES while files
-   from another program are over it, or else its source's. Empty if there
-   is none. */
+   from another program are over it, or else its source's, which is the
+   handed over drag's while that is over it. Empty if there is none. */
 hud_str app_drag_kind(app *a, const app_window *w);
 
-/* Where the window's drag, or the files over it, at x, y, would be dropped,
-   in the placed list of its last layout_arrange. The source's own places
-   among its siblings change nothing, so nothing accepts it there. */
+/* Where the window's drag, or the drag from the system over it, at x, y,
+   would be dropped, in the placed list of its last layout_arrange. The
+   source's own places among its siblings change nothing, so nothing
+   accepts it there. */
 app_drop app_drop_at(app *a, const app_window *w, const hud_placed *placed, size_t count);
+
+/* The picture of the window's drag for the system: its source's copy, or
+   its label, as the window shows them at the pointer, drawn with the
+   pointer where the drag was pressed and cut to what is not clear. Sets
+   its size, and where the pointer is in it, in pixels. 0 x 0 if there is
+   nothing. Release with free(). */
+uint32_t *app_drag_picture(app *a, const app_window *w, int *width, int *height, int *x, int *y);
 
 /* Each returns NULL, or a description of what went wrong. */
 

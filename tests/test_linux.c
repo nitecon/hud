@@ -48,7 +48,12 @@ static const char title[] = "hud test_linux \xC3\xA9";
     X(Bool, XTranslateCoordinates, (Display *, Window, Window, int, int, int *, int *, Window *))              \
     X(int, XMoveWindow, (Display *, Window, int, int))                                                          \
     X(Status, XMatchVisualInfo, (Display *, int, int, int, XVisualInfo *))                                      \
-    X(int, XDefaultScreen, (Display *))
+    X(int, XDefaultScreen, (Display *))                                                                         \
+    X(Window, XGetSelectionOwner, (Display *, Atom))                                                            \
+    X(int, XConvertSelection, (Display *, Atom, Atom, Atom, Window, Time))                                      \
+    X(int, XChangeWindowAttributes, (Display *, Window, unsigned long, XSetWindowAttributes *))                \
+    X(int, XMapRaised, (Display *, Window))                                                                     \
+    X(Status, XGetWindowAttributes, (Display *, Window, XWindowAttributes *))
 
 #define DECLARE(result, name, params) result(*name) params;
 #define LOAD(result, name, params) &&(x.name = (result(*) params)dlsym(library, #name))
@@ -123,26 +128,33 @@ static unsigned char *property(Window w, const char *name, Atom type, unsigned l
     return data;
 }
 
-/* The deepest window below parent with our title as its UTF-8 name, or 0.
-   The deepest, as a window manager's frame may copy the title. */
-static Window find(Window parent)
+/* The deepest window below parent with the UTF-8 name, or 0. The deepest,
+   as a window manager's frame may copy the title. */
+static Window find_named(Window parent, const char *name)
 {
     Window root, up, *children = NULL, found = 0;
     unsigned count = 0;
     if (!x.XQueryTree(x.display, parent, &root, &up, &children, &count))
         return 0;
+    size_t size = strlen(name);
     for (unsigned i = 0; i < count && !found; i++) {
-        found = find(children[i]);
+        found = find_named(children[i], name);
         unsigned long len;
-        unsigned char *name = found ? NULL : property(children[i], "_NET_WM_NAME", atom("UTF8_STRING"), &len);
-        if (name && len == sizeof title - 1 && memcmp(name, title, len) == 0)
+        unsigned char *got = found ? NULL : property(children[i], "_NET_WM_NAME", atom("UTF8_STRING"), &len);
+        if (got && len == size && memcmp(got, name, len) == 0)
             found = children[i];
-        if (name)
-            x.XFree(name);
+        if (got)
+            x.XFree(got);
     }
     if (children)
         x.XFree(children);
     return found;
+}
+
+/* The window with our title. */
+static Window find(Window parent)
+{
+    return find_named(parent, title);
 }
 
 static void check_properties(Window w)
@@ -829,15 +841,6 @@ static void test_wake(void)
    source, speaking XDND to the window as a file manager would, so no real
    drag takes place. It runs a step at each paint, which it keeps asking
    for, as the window answers between paints. */
-typedef struct {
-    int type;
-    unsigned long serial;
-    Bool send_event;
-    Display *display;
-    Window owner, requestor;
-    Atom selection, target, property;
-    Time time;
-} XSelectionRequestEvent;
 
 /* How the source answers a request for the names. */
 enum { NAMES, NO_FILES, IN_PARTS, REFUSED, SILENT };
@@ -928,8 +931,8 @@ static void receive(void)
     while (x.XPending(x.display)) {
         XEvent e;
         x.XNextEvent(x.display, &e);
-        if (e.type == 30) { /* SelectionRequest */
-            answer((const XSelectionRequestEvent *)&e);
+        if (e.type == SelectionRequest) {
+            answer(&e.xselectionrequest);
         } else if (e.type == ClientMessage && e.xclient.window == d.source) {
             CHECK(e.xclient.data.l[0] == (long)d.id && e.xclient.format == 32);
             if (e.xclient.message_type == atom("XdndStatus")) {
@@ -1085,17 +1088,17 @@ static void files_handler(void *context, const hal_event *e)
         if (d.window)
             p->window_wake(d.window, 0.02);
         break;
-    case HAL_FILES_MOVE:
+    case HAL_DRAG_MOVE:
         d.moves++;
         d.x = e->x;
         d.y = e->y;
         p->window_cursor(d.window, d.answer);
         break;
-    case HAL_FILES_LEAVE:
+    case HAL_DRAG_LEAVE:
         d.leaves++;
         p->window_cursor(d.window, HAL_CURSOR_ARROW);
         break;
-    case HAL_FILES_DROP: {
+    case HAL_DRAG_DROP: {
         d.drops++;
         d.x = e->x;
         d.y = e->y;
@@ -1147,25 +1150,9 @@ static struct {
     bool argb, moved, ended;
 } c;
 
-/* The deepest window with the clear title, as find does for the other. */
 static Window find_clear(Window parent)
 {
-    Window root, up, *children = NULL, found = 0;
-    unsigned count = 0;
-    if (!x.XQueryTree(x.display, parent, &root, &up, &children, &count))
-        return 0;
-    for (unsigned i = 0; i < count && !found; i++) {
-        found = find_clear(children[i]);
-        unsigned long len;
-        unsigned char *name = found ? NULL : property(children[i], "_NET_WM_NAME", atom("UTF8_STRING"), &len);
-        if (name && len == sizeof clear_title - 1 && memcmp(name, clear_title, len) == 0)
-            found = children[i];
-        if (name)
-            x.XFree(name);
-    }
-    if (children)
-        x.XFree(children);
-    return found;
+    return find_named(parent, clear_title);
 }
 
 /* Whether the window soon holds the whole pixel at x, y, alpha too where it
@@ -1280,6 +1267,372 @@ static void test_transparent(void)
     fclose(in);
 }
 
+/* Drags handed to X. The test's connection is another program, with a
+   target at T and one at P that names Q as its proxy, beside a second
+   window of hud's, B, and the source A. Its steps run at the windows'
+   paints, which they keep asking for. */
+static const char drag_a[] = "hud test_linux drag a", drag_b[] = "hud test_linux drag b";
+static const hud_handle node_b = {8, 1};
+enum { B_X = 300, B_Y = 50, T_X = 100, T_Y = 400, P_X = 350, P_Y = 400, TIME = 1000 };
+
+typedef struct {
+    Window id;
+    int enters, positions, leaves, drops;
+    long enter[5], position[5], drop[5];
+} target;
+
+static struct {
+    int write;
+    hal_window *a, *b;
+    Window a_id, b_id, q, picture;
+    target t, p;
+    float scale;
+    int step, moves, leaves, drops, ends;
+    float x, y;
+    bool copy, converted, ended;
+    double released_at;
+} g;
+
+/* The shown window below the root at the point, topmost first, or 0. */
+static Window top_at(int rx, int ry)
+{
+    Window root, up, *children = NULL, found = 0;
+    unsigned count = 0;
+    CHECK(x.XQueryTree(x.display, x.root, &root, &up, &children, &count));
+    for (unsigned i = count; i-- > 0 && !found;) {
+        XWindowAttributes a;
+        if (x.XGetWindowAttributes(x.display, children[i], &a) && a.map_state == IsViewable && rx >= a.x &&
+            ry >= a.y && rx < a.x + a.width && ry < a.y + a.height)
+            found = children[i];
+    }
+    if (children)
+        x.XFree(children);
+    return found;
+}
+
+/* The window below the root at the place and size, or 0: the picture. */
+static Window placed(int px, int py, int width, int height)
+{
+    Window root, up, *children = NULL, found = 0;
+    unsigned count = 0;
+    CHECK(x.XQueryTree(x.display, x.root, &root, &up, &children, &count));
+    for (unsigned i = 0; i < count && !found; i++) {
+        XWindowAttributes a;
+        if (x.XGetWindowAttributes(x.display, children[i], &a) && a.map_state == IsViewable && a.x == px &&
+            a.y == py && a.width == width && a.height == height && a.override_redirect)
+            found = children[i];
+    }
+    if (children)
+        x.XFree(children);
+    return found;
+}
+
+static Window made(int px, int py, bool shown)
+{
+    Window w = x.XCreateSimpleWindow(x.display, x.root, px, py, 200, 200, 0, 0, 0);
+    CHECK(w);
+    XSetWindowAttributes attributes = {.override_redirect = 1};
+    x.XChangeWindowAttributes(x.display, w, CWOverrideRedirect, &attributes);
+    if (shown)
+        x.XMapRaised(x.display, w);
+    return w;
+}
+
+static void set_long(Window w, const char *name, Atom type, long value)
+{
+    x.XChangeProperty(x.display, w, atom(name), type, 32, PropModeReplace, (const unsigned char *)&value, 1);
+}
+
+/* The pointer, with the button down, at the point of the screen. */
+static void pointer_to(int rx, int ry, unsigned state)
+{
+    send_to(g.a_id, (XEvent){.xmotion = {.type = MotionNotify,
+                                         .x_root = rx,
+                                         .y_root = ry,
+                                         .state = state,
+                                         .time = TIME,
+                                         .same_screen = 1}});
+}
+
+static void release_at(int rx, int ry)
+{
+    send_to(g.a_id, (XEvent){.xbutton = {.type = ButtonRelease,
+                                         .x_root = rx,
+                                         .y_root = ry,
+                                         .button = Button1,
+                                         .time = TIME,
+                                         .same_screen = 1}});
+}
+
+/* Answers the last position, from the target to the source. */
+static void status(const target *to, bool yes)
+{
+    send_to(g.a_id, (XEvent){.xclient = {.type = ClientMessage,
+                                         .message_type = atom("XdndStatus"),
+                                         .format = 32,
+                                         .data.l = {(long)to->id, yes, 0, 0,
+                                                    yes ? (long)atom("XdndActionCopy") : 0}}});
+}
+
+/* Takes what came to the targets. */
+static void collect(void)
+{
+    x.XSync(x.display, 0);
+    while (x.XPending(x.display)) {
+        XEvent e;
+        x.XNextEvent(x.display, &e);
+        if (e.type == SelectionNotify && e.xselection.window == g.t.id)
+            g.converted = true;
+        target *to = e.xclient.window == g.t.id ? &g.t : e.xclient.window == g.p.id ? &g.p : NULL;
+        if (e.type != ClientMessage || !to)
+            continue;
+        CHECK(e.xclient.format == 32 && e.xclient.data.l[0] == (long)g.a_id);
+        Atom type = e.xclient.message_type;
+        if (type == atom("XdndEnter")) {
+            to->enters++;
+            memcpy(to->enter, e.xclient.data.l, sizeof to->enter);
+        } else if (type == atom("XdndPosition")) {
+            to->positions++;
+            memcpy(to->position, e.xclient.data.l, sizeof to->position);
+        } else if (type == atom("XdndLeave")) {
+            to->leaves++;
+        } else if (type == atom("XdndDrop")) {
+            to->drops++;
+            memcpy(to->drop, e.xclient.data.l, sizeof to->drop);
+        }
+    }
+}
+
+/* Three files, spaces, other letters and a percent sign among them. */
+static void start(bool files, bool picture)
+{
+    static const hud_str paths[] = {{"/tmp/a b", 8}, {"/tmp/caf\xC3\xA9", 10}, {"/tmp/100%", 9}};
+    uint32_t pixels[20 * 10];
+    for (int i = 0; i < 20 * 10; i++)
+        pixels[i] = 0x80800000;
+    p->drag_start(g.a, paths, files ? 3 : 0, pixels, picture ? 20 : 0, picture ? 10 : 0, 5, 5);
+}
+
+static void drag_step(void)
+{
+    collect();
+    long copy = (long)atom("XdndActionCopy");
+    switch (g.step) {
+    case 0:
+        /* B beside A, and the targets below them. */
+        x.XMoveWindow(x.display, top_level(g.b_id), 250, 0);
+        g.t.id = made(0, 300, true);
+        set_long(g.t.id, "XdndAware", XA_ATOM, 5);
+        g.p.id = made(250, 300, true);
+        g.q = made(0, 0, false);
+        set_long(g.p.id, "XdndProxy", XA_WINDOW, (long)g.q);
+        set_long(g.q, "XdndProxy", XA_WINDOW, (long)g.q);
+        set_long(g.q, "XdndAware", XA_ATOM, 5);
+        x.XSync(x.display, 0);
+        break;
+    case 1:
+        /* Only on a display where nothing else is at the points, so that
+           nothing is dropped on another program's window. */
+        if (top_at(T_X, T_Y) != g.t.id || top_at(P_X, P_Y) != g.p.id || top_at(B_X, B_Y) != top_level(g.b_id)) {
+            fputs("test_linux: other windows on the display, so the drag is skipped\n", stderr);
+            close(g.write);
+            g.step = 100;
+            return;
+        }
+        /* Not started until the pointer moves. */
+        start(true, true);
+        collect();
+        CHECK(g.t.enters == 0 && g.ends == 0);
+        pointer_to(T_X, T_Y, 0);
+        break;
+    case 2:
+        if (g.t.positions < 1)
+            return;
+        CHECK(g.t.enters == 1 && g.t.enter[1] >> 24 == 5 && g.t.enter[2] == (long)atom("text/uri-list"));
+        CHECK(g.t.position[2] == ((long)T_X << 16 | T_Y) && g.t.position[3] == TIME && g.t.position[4] == copy);
+        CHECK(x.XGetSelectionOwner(x.display, atom("XdndSelection")) == g.a_id);
+        /* The picture at the pointer, which is over it, never a target. */
+        g.picture = placed(T_X - 5, T_Y - 5, 20, 10);
+        CHECK(g.picture);
+        x.XConvertSelection(x.display, atom("XdndSelection"), atom("text/uri-list"), atom("HUD_TEST"), g.t.id, TIME);
+        break;
+    case 3: {
+        if (!g.converted)
+            return;
+        static const char names[] = "file:///tmp/a%20b\r\nfile:///tmp/caf%C3%A9\r\nfile:///tmp/100%25\r\n";
+        unsigned long len;
+        unsigned char *got = property(g.t.id, "HUD_TEST", atom("text/uri-list"), &len);
+        CHECK(got && len == sizeof names - 1 && memcmp(got, names, len) == 0);
+        x.XFree(got);
+        /* Refused, and then the next position is sent. */
+        status(&g.t, false);
+        pointer_to(T_X + 10, T_Y + 10, 0);
+        break;
+    }
+    case 4:
+        if (g.t.positions < 2)
+            return;
+        status(&g.t, true);
+        release_at(T_X + 10, T_Y + 10);
+        break;
+    case 5:
+        /* Dropped, and over once the target says it is done. */
+        if (g.t.drops < 1)
+            return;
+        CHECK(g.t.drop[2] == TIME && g.t.leaves == 0 && g.ends == 0);
+        send_to(g.a_id, (XEvent){.xclient = {.type = ClientMessage,
+                                             .message_type = atom("XdndFinished"),
+                                             .format = 32,
+                                             .data.l = {(long)g.t.id, 1, copy}}});
+        break;
+    case 6:
+        if (g.ends < 1)
+            return;
+        CHECK(g.t.leaves == 0 && g.t.drops == 1 && !placed(T_X + 5, T_Y + 5, 20, 10));
+        /* Over B, its own window, with Ctrl a copy, told directly. */
+        start(true, false);
+        pointer_to(B_X, B_Y, ControlMask);
+        break;
+    case 7:
+        if (g.moves < 1)
+            return;
+        CHECK(same(g.x, (50 + 0.5f) / g.scale) && same(g.y, (50 + 0.5f) / g.scale) && g.copy);
+        CHECK(g.t.enters == 1);
+        pointer_to(T_X, T_Y, 0);
+        break;
+    case 8:
+        if (g.t.positions < 3 || g.leaves < 1)
+            return;
+        /* A target that does not answer refuses. */
+        CHECK(g.t.enters == 2);
+        release_at(T_X, T_Y);
+        g.released_at = now();
+        break;
+    case 9:
+        if (g.ends < 2)
+            return;
+        /* From the position before it. */
+        CHECK(now() - g.released_at >= 1.8 && now() - g.released_at < 4);
+        CHECK(g.t.leaves == 1 && g.t.drops == 1 && g.drops == 0);
+        /* Through the proxy, until Escape. */
+        start(true, false);
+        pointer_to(P_X, P_Y, 0);
+        break;
+    case 10:
+        if (g.p.positions < 1)
+            return;
+        CHECK(g.p.enters == 1);
+        send_to(g.a_id, (XEvent){.xkey = {.type = KeyPress,
+                                          .keycode = x.XKeysymToKeycode(x.display, XK_Escape),
+                                          .same_screen = 1}});
+        break;
+    case 11:
+        if (g.ends < 3)
+            return;
+        CHECK(g.p.leaves == 1 && g.p.drops == 0);
+        /* Without files another program hears nothing. */
+        start(false, true);
+        pointer_to(T_X, T_Y, 0);
+        break;
+    case 12:
+        CHECK(g.t.enters == 2 && g.ends == 3);
+        pointer_to(B_X, B_Y, 0);
+        release_at(B_X, B_Y);
+        break;
+    case 13:
+        if (g.ends < 4)
+            return;
+        CHECK(g.drops == 1 && !g.copy && g.moves == 2 && g.leaves == 1 && g.t.enters == 2);
+        /* The source closing in the middle ends it. */
+        start(true, false);
+        pointer_to(T_X, T_Y, 0);
+        break;
+    case 14:
+        if (g.t.positions < 4)
+            return;
+        CHECK(g.t.enters == 3);
+        p->window_close(g.a);
+        g.a = NULL;
+        break;
+    case 15:
+        if (g.ends < 5)
+            return;
+        CHECK(g.t.leaves == 2 && g.t.drops == 1);
+        CHECK(x.XGetSelectionOwner(x.display, atom("XdndSelection")) == 0);
+        p->window_close(g.b);
+        g.b = NULL;
+        close(g.write);
+        break;
+    }
+    g.step++;
+}
+
+static void drag_handler(void *context, const hal_event *e)
+{
+    CHECK(context == &g);
+    switch (e->type) {
+    case HAL_INPUT:
+        g.a = p->window_open(node, (hud_str){drag_a, sizeof drag_a - 1}, 100, 100, true, false);
+        g.b = p->window_open(node_b, (hud_str){drag_b, sizeof drag_b - 1}, 100, 100, true, false);
+        CHECK(g.a && g.b);
+        break;
+    case HAL_RESIZED:
+        g.scale = e->scale;
+        break;
+    case HAL_PAINT:
+        if (!g.a_id || !g.b_id) {
+            g.a_id = find_named(x.root, drag_a);
+            g.b_id = find_named(x.root, drag_b);
+            if (!g.a_id || !g.b_id)
+                break;
+        }
+        drag_step();
+        if (g.a)
+            p->window_wake(g.a, 0.02);
+        if (g.b)
+            p->window_wake(g.b, 0.02);
+        break;
+    case HAL_DRAG_MOVE:
+    case HAL_DRAG_LEAVE:
+    case HAL_DRAG_DROP:
+        CHECK(hud_handle_equal(e->window, node_b) && e->own && e->path_count == 0);
+        g.moves += e->type == HAL_DRAG_MOVE;
+        g.leaves += e->type == HAL_DRAG_LEAVE;
+        g.drops += e->type == HAL_DRAG_DROP;
+        g.x = e->x;
+        g.y = e->y;
+        g.copy = e->copy;
+        break;
+    case HAL_DRAG_ENDED:
+        CHECK(hud_handle_equal(e->window, node));
+        g.ends++;
+        break;
+    case HAL_INPUT_ENDED:
+        g.ended = true;
+        p->stop();
+        break;
+    default:
+        break;
+    }
+}
+
+static void test_drag(void)
+{
+    FILE *in = pipe_input(&g.write);
+    put(g.write, "x");
+    CHECK(p->run(in, drag_handler, NULL, &g));
+    CHECK(g.ended && (g.step == 16 || g.step == 100));
+    if (g.a)
+        p->window_close(g.a);
+    if (g.b)
+        p->window_close(g.b);
+    x.XDestroyWindow(x.display, g.t.id);
+    x.XDestroyWindow(x.display, g.p.id);
+    x.XDestroyWindow(x.display, g.q);
+    x.XSync(x.display, 0);
+    fclose(in);
+}
+
 static void timed_out(int number)
 {
     (void)number;
@@ -1307,5 +1660,6 @@ int main(void)
     test_wake();
     test_files();
     test_transparent();
+    test_drag();
     return 0;
 }

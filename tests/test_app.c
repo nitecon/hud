@@ -359,11 +359,12 @@ typedef struct {
     bool maximized;
     float x, y;        /* pointer events, and hit */
     double time;       /* pointer events */
-    bool copy;         /* pointer events */
+    bool copy;         /* pointer and drag events */
+    bool own;          /* drag events */
     bool failed;       /* HAL_INPUT_ENDED */
     bool hit;          /* instead of an event, asks hit at x, y and checks it gives part */
     hal_part part;
-    const char *paths[4]; /* HAL_FILES_DROP, up to the first NULL */
+    const char *paths[4]; /* HAL_DRAG_DROP of files, up to the first NULL */
 } step;
 
 struct hal_window {
@@ -414,7 +415,7 @@ static bool fake_run(FILE *in, hal_handler handler, hal_hit hit, void *context)
         }
         hal_event e = {.type = s->type, .failed = s->failed, .width = s->width, .height = s->height,
                        .scale = s->scale, .maximized = s->maximized, .x = s->x, .y = s->y, .time = s->time,
-                       .copy = s->copy, .paths = paths, .path_count = path_count};
+                       .copy = s->copy, .own = s->own, .paths = paths, .path_count = path_count};
         if (s->type == HAL_INPUT) {
             snprintf(text, sizeof text, "%s", s->input);
             unquote(text);
@@ -495,13 +496,46 @@ static void fake_wake(hal_window *w, double seconds)
     w->wake = seconds;
 }
 
+/* The last drag_start: from which window, the paths each followed by |,
+   and the picture. */
+static struct {
+    int count;
+    hal_window *window;
+    char paths[256];
+    int width, height, x, y;
+    uint32_t *pixels;
+} handed;
+
+static void fake_drag_start(hal_window *w, const hud_str *paths, size_t path_count, const uint32_t *pixels, int width,
+                            int height, int x, int y)
+{
+    CHECK(w->open && width >= 0 && height >= 0);
+    handed.count++;
+    handed.window = w;
+    handed.paths[0] = 0;
+    for (size_t i = 0; i < path_count; i++) {
+        size_t len = strlen(handed.paths);
+        snprintf(handed.paths + len, sizeof handed.paths - len, "%.*s|", (int)paths[i].len, paths[i].data);
+    }
+    handed.width = width;
+    handed.height = height;
+    handed.x = x;
+    handed.y = y;
+    size_t size = (size_t)width * (size_t)height * sizeof *pixels;
+    handed.pixels = realloc(handed.pixels, size ? size : 1);
+    CHECK(handed.pixels);
+    if (size)
+        memcpy(handed.pixels, pixels, size);
+}
+
 static bool fake_reduce(void)
 {
     return reduce;
 }
 
-static const hal_platform fake = {fake_run,     fake_stop,    fake_open,   fake_close, fake_repaint,
-                                  fake_present, fake_control, fake_cursor, fake_wake,  fake_reduce, 0};
+static const hal_platform fake = {fake_run,     fake_stop,    fake_open,   fake_close,      fake_repaint,
+                                  fake_present, fake_control, fake_cursor, fake_wake, fake_drag_start,
+                                  fake_reduce,  0};
 
 /* Runs the script with the platform and leaves what app wrote in output. */
 static int run_fake_on(const hal_platform *platform, const step *steps, size_t count)
@@ -512,6 +546,7 @@ static int run_fake_on(const hal_platform *platform, const step *steps, size_t c
     script_len = count;
     stopped = false;
     fake_window_count = 0;
+    handed.count = 0;
     return run_app(NULL, platform);
 }
 
@@ -1160,7 +1195,7 @@ static void test_platform_drag_picture(void)
     "{'op':'set','node':'list','props':{'drop':['item','hud.files']}},{'op':'set','node':'bin','props':{'drop':['hud.files']}}]}}\n"
 #define FILES_START INPUT(INIT DND_OPEN DND_VIEW FILES_PATCH), \
     {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1}
-#define FILES_DROP(px, py, ...) {.type = HAL_FILES_DROP, .window = 0, .x = px, .y = py, .paths = {__VA_ARGS__}}
+#define FILES_DROP(px, py, ...) {.type = HAL_DRAG_DROP, .window = 0, .x = px, .y = py, .paths = {__VA_ARGS__}}
 #define FILES(rev, target, paths, rest) "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':" #rev \
     ",'node':'" target "','type':'drop','kind':'hud.files','paths':[" paths "]" rest ",'action':'copy'}}\n"
 #define FILES_REPLY INIT_REPLY DND_REPLY "{'jsonrpc':'2.0','id':4,'result':{'revision':79}}\n"
@@ -1170,7 +1205,7 @@ static hal_window *files_at(float x, float y)
 {
     const step steps[] = {
         FILES_START,
-        AT(HAL_FILES_MOVE, 0, x, y),
+        AT(HAL_DRAG_MOVE, 0, x, y),
         ON(HAL_PAINT, 0),
         ENDED,
     };
@@ -1198,9 +1233,9 @@ static void test_platform_files_over(void)
     /* Leaving removes the mark, and the cursor is the content's again. */
     static const step leave[] = {
         FILES_START,
-        AT(HAL_FILES_MOVE, 0, 230, 20),
+        AT(HAL_DRAG_MOVE, 0, 230, 20),
         ON(HAL_PAINT, 0),
-        ON(HAL_FILES_LEAVE, 0),
+        ON(HAL_DRAG_LEAVE, 0),
         ON(HAL_PAINT, 0),
         ENDED,
     };
@@ -1217,9 +1252,9 @@ static void test_platform_files_drop(void)
 {
     static const step steps[] = {
         FILES_START,
-        AT(HAL_FILES_MOVE, 0, 230, 20),
+        AT(HAL_DRAG_MOVE, 0, 230, 20),
         FILES_DROP(230, 20, "/tmp/a b", "C:\\caf\xC3\xA9 100%"),
-        AT(HAL_FILES_MOVE, 0, 100, 150),
+        AT(HAL_DRAG_MOVE, 0, 100, 150),
         FILES_DROP(100, 195, "/x/"),
         FILES_DROP(400, 300, "/y"),
         FILES_DROP(100, 150),
@@ -1239,14 +1274,14 @@ static void test_platform_files_drop(void)
     static const step changes[] = {
         FILES_START,
         INPUT("{'jsonrpc':'2.0','id':5,'method':'window.open','params':{'window':'other','title':'O','width':100,'height':100}}\n"),
-        AT(HAL_FILES_MOVE, 0, 230, 20),
+        AT(HAL_DRAG_MOVE, 0, 230, 20),
         INPUT("{'jsonrpc':'2.0','id':6,'method':'view.patch','params':{'window':'main','ops':[{'op':'remove','node':'bin'}]}}\n"),
         ON(HAL_PAINT, 0),
         FILES_DROP(230, 20, "/a"),
-        AT(HAL_FILES_MOVE, 0, 100, 150),
+        AT(HAL_DRAG_MOVE, 0, 100, 150),
         INPUT(DND_VIEW),
         FILES_DROP(100, 150, "/b"),
-        AT(HAL_FILES_MOVE, 0, 100, 150),
+        AT(HAL_DRAG_MOVE, 0, 100, 150),
         INPUT("{'jsonrpc':'2.0','id':7,'method':'window.close','params':{'window':'main'}}\n"),
         FILES_DROP(100, 150, "/c"),
         ENDED,
@@ -1267,12 +1302,12 @@ static void test_platform_files_press(void)
         FILES_START,
         AT(HAL_POINTER_MOVE, 0, 400, 20),
         AT(HAL_POINTER_DOWN, 0, 400, 20),
-        AT(HAL_FILES_MOVE, 0, 230, 20),
-        ON(HAL_FILES_LEAVE, 0),
+        AT(HAL_DRAG_MOVE, 0, 230, 20),
+        ON(HAL_DRAG_LEAVE, 0),
         AT(HAL_POINTER_UP, 0, 230, 20),
         AT(HAL_POINTER_DOWN, 0, 100, 20),
         AT(HAL_POINTER_MOVE, 0, 230, 80),
-        AT(HAL_FILES_MOVE, 0, 230, 20),
+        AT(HAL_DRAG_MOVE, 0, 230, 20),
         AT(HAL_POINTER_UP, 0, 230, 80),
         ENDED,
     };
@@ -1292,8 +1327,8 @@ static void test_platform_files_press(void)
     static const step left[] = {
         BUTTONS_START,
         AT(HAL_POINTER_MOVE, 0, 360, 16),
-        AT(HAL_FILES_MOVE, 0, 360, 16),
-        ON(HAL_FILES_LEAVE, 0),
+        AT(HAL_DRAG_MOVE, 0, 360, 16),
+        ON(HAL_DRAG_LEAVE, 0),
         ON(HAL_PAINT, 0),
         ENDED,
     };
@@ -1303,13 +1338,199 @@ static void test_platform_files_press(void)
 
     static const step missed[] = {
         FILES_START,
-        AT(HAL_FILES_MOVE, 0, 230, 20),
+        AT(HAL_DRAG_MOVE, 0, 230, 20),
         AT(HAL_POINTER_MOVE, 0, 10, 300),
         ON(HAL_PAINT, 0),
         ENDED,
     };
     run_fake(missed, sizeof missed / sizeof *missed);
     CHECK(pixel_near(&fake_windows[0], 221, 120, 0, 255, 0) && fake_windows[0].cursor == HAL_CURSOR_ARROW);
+}
+
+/* Drags handed to the system. A second window "other" of 200 x 200 holds
+   a column of rows x and y, at 0 to 80, that takes items between them, a
+   panel at 100 to 150 that takes only files, and one at 150 to 200 that
+   takes only notes. */
+#define OTHER_OPEN "{'jsonrpc':'2.0','id':5,'method':'window.open','params':{'window':'other','title':'O','width':200,'height':200,'padding':0}}\n"
+#define OTHER_VIEW "{'jsonrpc':'2.0','id':6,'method':'view.set','params':{'window':'other','root':{'type':'canvas','padding':0,'children':[" \
+    "{'type':'column','id':'col','width':200,'height':80,'padding':0,'gap':0,'drop':['item'],'drop_between':true," \
+    "'children':[{'type':'panel','id':'x','height':40},{'type':'panel','id':'y','height':40}]}," \
+    "{'type':'panel','id':'files','y':100,'width':200,'height':50,'drop':['hud.files']}," \
+    "{'type':'panel','id':'notes','y':150,'width':200,'height':50,'drop':['note']}]}}}\n"
+#define TWO_START INPUT(INIT DND_OPEN DND_VIEW), INPUT(OTHER_OPEN OTHER_VIEW), \
+    {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1}, \
+    {.type = HAL_RESIZED, .window = 1, .width = 200, .height = 200, .scale = 1}
+#define TWO_REPLY INIT_REPLY DND_REPLY "{'jsonrpc':'2.0','id':5,'result':{'revision':5}}\n{'jsonrpc':'2.0','id':6,'result':{'revision':28}}\n"
+/* Presses a in main and drags it out at the right. */
+#define HAND_OVER AT(HAL_POINTER_DOWN, 0, 100, 20), AT(HAL_POINTER_MOVE, 0, 230, 80), AT(HAL_POINTER_MOVE, 0, 480, 80)
+#define OWN(kind, w, px, py) {.type = kind, .window = w, .x = px, .y = py, .own = true}
+#ifdef _WIN32
+#define SOME_PATH "C:\\\\a b\\\\caf\xC3\xA9 100%"
+#define SOME_PATH_VALUE "C:\\a b\\caf\xC3\xA9 100%"
+#define OTHER_PATH "\\\\\\\\server\\\\x"
+#define OTHER_PATH_VALUE "\\\\server\\x"
+#else
+#define SOME_PATH "/a b/caf\xC3\xA9 100%"
+#define SOME_PATH_VALUE SOME_PATH
+#define OTHER_PATH "/x"
+#define OTHER_PATH_VALUE OTHER_PATH
+#endif
+#define FROM_MAIN(rev, target, rest) "{'jsonrpc':'2.0','method':'event','params':{'window':'other','revision':" #rev \
+    ",'node':'" target "','type':'drop','kind':'item','source':'a','source_window':'main'" rest "}}\n"
+
+/* Leaving the window's content hands the drag to the system, once, with
+   its picture and files, and the window's own drag ends there. */
+static void test_platform_hand_over(void)
+{
+    static const step steps[] = {
+        INPUT(INIT DND_OPEN DND_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        AT(HAL_POINTER_DOWN, 0, 100, 20),
+        AT(HAL_POINTER_MOVE, 0, 230, 80),
+        AT(HAL_POINTER_MOVE, 0, 479.5f, 319.5f), /* still in */
+        AT(HAL_POINTER_MOVE, 0, 100, 320),
+        AT(HAL_POINTER_MOVE, 0, 101, 330), /* what a late event would do */
+        AT(HAL_POINTER_UP, 0, 101, 330),
+        ON(HAL_PAINT, 0),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(steps, INIT_REPLY DND_REPLY) == 0);
+    hal_window *w = &fake_windows[0];
+    CHECK(handed.count == 1 && handed.window == w && handed.paths[0] == 0);
+    /* The copy of a, red at 0.7, with the pointer where it was pressed. */
+    CHECK(handed.width == 200 && handed.height == 40 && handed.x == 100 && handed.y == 20);
+    CHECK(handed.pixels[0] == 0xB3B30000 && handed.pixels[200 * 40 - 1] == 0xB3B30000);
+    /* The source faded in its place, no copy at the pointer, and the arrow. */
+    CHECK(pixel_near(w, 100, 20, 255, 153, 153) && pixel_near(w, 100, 315, 255, 255, 255));
+    CHECK(w->cursor == HAL_CURSOR_ARROW);
+
+    /* At 2, from leaving, with files and a label. While handed over, a drag
+       in the window that leaves stays the window's. */
+    static const step label[] = {
+        INPUT(INIT DND_OPEN DND_VIEW),
+        INPUT("{'jsonrpc':'2.0','id':4,'method':'view.patch','params':{'window':'main','ops':[{'op':'set','node':'a',"
+              "'props':{'drag_label':'Moving','drag_files':['" SOME_PATH "','" OTHER_PATH "']}}]}}\n"),
+        {.type = HAL_RESIZED, .window = 0, .width = 960, .height = 640, .scale = 2},
+        AT(HAL_POINTER_DOWN, 0, 100, 20),
+        AT(HAL_POINTER_MOVE, 0, 230, 80),
+        ON(HAL_POINTER_LEAVE, 0),
+        DRAG(100, 60, 100, 400),
+        AT(HAL_POINTER_DOWN, 0, 100, 60),
+        AT(HAL_POINTER_MOVE, 0, 100, 150),
+        AT(HAL_POINTER_MOVE, 0, 100, 400),
+        AT(HAL_POINTER_UP, 0, 100, 400),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(label, INIT_REPLY DND_REPLY "{'jsonrpc':'2.0','id':4,'result':{'revision':79}}\n") == 0);
+    CHECK(handed.count == 1 && strcmp(handed.paths, SOME_PATH_VALUE "|" OTHER_PATH_VALUE "|") == 0);
+    /* The label is below and right of the pointer, 12 and 20 away, with its
+       shadow, and the pointer outside it. */
+    CHECK(handed.width > 120 && handed.height > 60 && handed.x < 0 && handed.x > -24 && handed.y < 0 && handed.y > -40);
+    CHECK(handed.pixels[(handed.y + 40 + 10) * handed.width + handed.x + 24 + 20] == 0xFFFFFFFF);
+}
+
+/* The drag handed over, over the other window and back over its own: the
+   targets are marked as for a drag in the window, it counts only by its
+   own kind, and the event names the source's window when it is another. */
+static void test_platform_own_drag(void)
+{
+    static const step steps[] = {
+        TWO_START,
+        INPUT("{'jsonrpc':'2.0','id':7,'method':'view.patch','params':{'window':'main','ops':[{'op':'set','node':'a',"
+              "'props':{'drag_files':['" SOME_PATH "']}}]}}\n"),
+        HAND_OVER,
+        OWN(HAL_DRAG_MOVE, 1, 50, 50),
+        ON(HAL_PAINT, 1),
+        OWN(HAL_DRAG_DROP, 1, 50, 50),
+        OWN(HAL_DRAG_MOVE, 1, 50, 120), /* files only */
+        OWN(HAL_DRAG_DROP, 1, 50, 120),
+        OWN(HAL_DRAG_MOVE, 1, 50, 160), /* notes only */
+        OWN(HAL_DRAG_LEAVE, 1, 0, 0),
+        {.type = HAL_DRAG_DROP, .window = 1, .x = 50, .y = 10, .own = true, .copy = true},
+        /* Back over its own window: between rows, and at its own place. */
+        OWN(HAL_DRAG_MOVE, 0, 100, 150),
+        OWN(HAL_DRAG_DROP, 0, 100, 150),
+        OWN(HAL_DRAG_MOVE, 0, 100, 30),
+        OWN(HAL_DRAG_DROP, 0, 100, 30),
+        ON(HAL_DRAG_ENDED, 0),
+        ON(HAL_PAINT, 0),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(steps, TWO_REPLY "{'jsonrpc':'2.0','id':7,'result':{'revision':78}}\n"
+                                      FROM_MAIN(28, "col", ",'before':'y','action':'move'")
+                                      FROM_MAIN(28, "col", ",'before':'x','action':'copy'")
+                                      DROP(78, "list", "a", BEFORE("e"))) == 0);
+    hal_window *main = &fake_windows[0], *other = &fake_windows[1];
+    CHECK(handed.count == 1 && strcmp(handed.paths, SOME_PATH_VALUE "|") == 0);
+    /* The line in the other window where it would land, and back at rest. */
+    CHECK(other->presents == 1 && pixel_near(other, 100, 39, 81, 130, 239));
+    CHECK(other->cursor == HAL_CURSOR_ARROW && main->cursor == HAL_CURSOR_ARROW);
+    CHECK(pixel_near(main, 100, 20, 255, 0, 0));
+}
+
+/* The cursor tells the system whether it can be dropped, moved or copied. */
+static hal_cursor own_cursor_at(float x, float y, bool copy)
+{
+    const step steps[] = {
+        TWO_START,
+        HAND_OVER,
+        {.type = HAL_DRAG_MOVE, .window = 1, .x = x, .y = y, .own = true, .copy = copy},
+        ENDED,
+    };
+    CHECK(run_fake(steps, sizeof steps / sizeof *steps) == 0);
+    return fake_windows[1].cursor;
+}
+
+/* Refusal, the end of the drag without a drop, and the source, its window
+   or the target's window going away in the middle. */
+static void test_platform_own_drag_ends(void)
+{
+    CHECK(own_cursor_at(50, 50, false) == HAL_CURSOR_MOVE);
+    CHECK(own_cursor_at(50, 50, true) == HAL_CURSOR_COPY);
+    CHECK(own_cursor_at(50, 120, false) == HAL_CURSOR_NOT_ALLOWED);
+    CHECK(own_cursor_at(50, 190, false) == HAL_CURSOR_NOT_ALLOWED);
+
+    /* Ended while over the other window, as by Escape: its mark goes, and
+       a new drag is handed over again. */
+    static const step ended[] = {
+        TWO_START,
+        HAND_OVER,
+        OWN(HAL_DRAG_MOVE, 1, 50, 50),
+        ON(HAL_DRAG_ENDED, 0),
+        ON(HAL_PAINT, 1),
+        OWN(HAL_DRAG_DROP, 1, 50, 50), /* too late */
+        HAND_OVER,
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(ended, TWO_REPLY) == 0);
+    CHECK(handed.count == 2 && fake_windows[1].cursor == HAL_CURSOR_ARROW);
+    CHECK(pixel_near(&fake_windows[1], 100, 39, 255, 255, 255));
+
+    /* The source removed, then its window closed, and the target window
+       closed, all in the middle. */
+    static const step gone[] = {
+        TWO_START,
+        HAND_OVER,
+        INPUT("{'jsonrpc':'2.0','id':7,'method':'view.patch','params':{'window':'main','ops':[{'op':'remove','node':'a'}]}}\n"),
+        ON(HAL_PAINT, 0),
+        OWN(HAL_DRAG_MOVE, 1, 50, 50),
+        OWN(HAL_DRAG_DROP, 1, 50, 50),
+        ON(HAL_DRAG_ENDED, 0),
+        HAND_OVER, /* b, which is first now */
+        DRAG(100, 60, 100, 400),
+        OWN(HAL_DRAG_MOVE, 1, 50, 50),
+        INPUT("{'jsonrpc':'2.0','id':8,'method':'window.close','params':{'window':'main'}}\n"),
+        OWN(HAL_DRAG_MOVE, 1, 50, 50),
+        INPUT("{'jsonrpc':'2.0','id':9,'method':'window.close','params':{'window':'other'}}\n"),
+        OWN(HAL_DRAG_DROP, 1, 50, 50),
+        ON(HAL_DRAG_ENDED, 0),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(gone, TWO_REPLY "{'jsonrpc':'2.0','id':7,'result':{'revision':78}}\n"
+                                     "{'jsonrpc':'2.0','id':8,'result':{}}\n{'jsonrpc':'2.0','id':9,'result':{}}\n") == 0);
+    /* b draws nothing, so its picture is empty. */
+    CHECK(handed.count == 2 && handed.width == 0 && handed.height == 0 && fake_windows[1].cursor == HAL_CURSOR_NOT_ALLOWED);
+    CHECK(!fake_windows[0].open && !fake_windows[1].open);
 }
 
 /* Escape during a handle's drag puts back the size from before it. The
@@ -1598,11 +1819,11 @@ static void test_platform_files_open(void)
 {
     static const step steps[] = {
         OPEN_START,
-        TIMED(HAL_FILES_MOVE, 20, 100, 1.1),
+        TIMED(HAL_DRAG_MOVE, 20, 100, 1.1),
         TIMED(HAL_PAINT, 0, 0, 1.2),
         TIMED(HAL_PAINT, 0, 0, 1.36),
         TIMED(HAL_PAINT, 0, 0, 1.6),
-        TIMED(HAL_FILES_LEAVE, 0, 0, 2),
+        TIMED(HAL_DRAG_LEAVE, 0, 0, 2),
         TIMED(HAL_PAINT, 0, 0, 2.3),
         TIMED(HAL_PAINT, 0, 0, 2.4),
         TIMED(HAL_PAINT, 0, 0, 2.6),
@@ -1772,6 +1993,9 @@ int main(void)
     test_platform_files_over();
     test_platform_files_drop();
     test_platform_files_press();
+    test_platform_hand_over();
+    test_platform_own_drag();
+    test_platform_own_drag_ends();
     test_platform_handle_escape();
     test_platform_open_host();
     test_platform_open_changes();

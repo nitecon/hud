@@ -73,6 +73,8 @@ int main(void)
     CHECK(property && property->key == HUD_KEY_DROP && property->kind == HUD_PROPERTY_KINDS);
     property = hud_find_property(&bare, HUD_STR("drag_label"));
     CHECK(property && property->key == HUD_KEY_DRAG_LABEL && property->kind == HUD_PROPERTY_STRING);
+    property = hud_find_property(&bare, HUD_STR("drag_files"));
+    CHECK(property && property->key == HUD_KEY_DRAG_FILES && property->kind == HUD_PROPERTY_PATHS);
     CHECK(!hud_find_property(&bare, HUD_STR("drop_between")));
     property = hud_find_property(&full, HUD_STR("padding"));
     CHECK(property && property->key == HUD_KEY_PADDING);

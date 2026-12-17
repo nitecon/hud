@@ -615,6 +615,7 @@ static void test_wake(void)
 @property NSPoint draggingLocation; /* in the window */
 @property NSDragOperation draggingSourceOperationMask;
 @property NSPasteboard *draggingPasteboard;
+@property id draggingSource; /* nil from another program */
 @end
 
 @implementation TestDrag
@@ -748,7 +749,7 @@ static void files_handler(void *context, const hal_event *e)
             });
         f.scheduled = true;
         break;
-    case HAL_FILES_MOVE:
+    case HAL_DRAG_MOVE:
         f.moves++;
         f.x = e->x;
         f.y = e->y;
@@ -756,11 +757,11 @@ static void files_handler(void *context, const hal_event *e)
         if (f.close_on_move)
             p->window_close(f.window);
         break;
-    case HAL_FILES_LEAVE:
+    case HAL_DRAG_LEAVE:
         f.leaves++;
         p->window_cursor(f.window, HAL_CURSOR_ARROW);
         break;
-    case HAL_FILES_DROP: {
+    case HAL_DRAG_DROP: {
         f.drops++;
         f.x = e->x;
         f.y = e->y;
@@ -790,6 +791,231 @@ static void test_files(void)
     put(f.write, "x");
     CHECK(p->run(in, files_handler, NULL, &f));
     CHECK(f.ended && f.checked);
+    fclose(in);
+}
+
+/* A drag handed to AppKit, from window A, over window B. The test stands
+   in for AppKit's session, so no real drag takes place, and calls the
+   source's and B's dragging methods as AppKit would. */
+static const hud_handle node_b = {8, 1};
+
+static struct {
+    int write;
+    hal_window *a, *b;
+    NSWindow *a_ns, *b_ns;
+    /* What the last drag began with, and whether it fails to begin. */
+    NSView *view;
+    NSArray<NSDraggingItem *> *items;
+    NSEvent *event;
+    id<NSDraggingSource> source;
+    id session;
+    bool fail;
+    hal_cursor answer; /* what the handler asks for over B */
+    int begins, moves, leaves, drops, ends;
+    float x, y;
+    bool own, copy;
+    size_t path_count;
+    bool scheduled, checked, ended;
+} g;
+
+static id fake_begin(NSView *view, NSArray<NSDraggingItem *> *items, NSEvent *event, id<NSDraggingSource> source)
+{
+    g.begins++;
+    g.view = view;
+    g.items = items;
+    g.event = event;
+    g.source = source;
+    g.session = g.fail ? nil : [[NSObject alloc] init];
+    return g.session;
+}
+
+/* The drag over B at x, y, as AppKit gives it: the source when it is this
+   process's, and the operations it offers, Copy alone while Option is held. */
+static id<NSDraggingInfo> over_b(id source, NSArray *objects, NSDragOperation mask, double x, double y)
+{
+    TestDrag *drag = [[TestDrag alloc] init];
+    drag.draggingLocation = [g.b_ns.contentView convertPoint:NSMakePoint(x, y) toView:nil];
+    drag.draggingSourceOperationMask = mask;
+    drag.draggingSource = source;
+    drag.draggingPasteboard = [NSPasteboard pasteboardWithUniqueName];
+    [drag.draggingPasteboard clearContents];
+    CHECK([drag.draggingPasteboard writeObjects:objects]);
+    return (id<NSDraggingInfo>)drag;
+}
+
+static void end_session(id session)
+{
+    [g.source draggingSession:(NSDraggingSession *)session endedAtPoint:NSZeroPoint operation:NSDragOperationNone];
+}
+
+static void check_drag(void)
+{
+    NSView<NSDraggingDestination> *b = (NSView<NSDraggingDestination> *)g.b_ns.contentView;
+    CHECK([b.registeredDraggedTypes containsObject:@"hud.drag"]);
+    NSDragOperation both = NSDragOperationCopy | NSDragOperationMove;
+
+    /* Files with spaces, accents and a percent sign, and a picture of 20 by
+       10 pixels with the pointer 5, 5 in. */
+    hud_str paths[] = {HUD_STR("/tmp/My Files/caf\xC3\xA9 100%.txt"), HUD_STR("/tmp/folder")};
+    uint32_t pixels[20 * 10];
+    for (int i = 0; i < 20 * 10; i++)
+        pixels[i] = 0x80800000;
+    p->drag_start(g.a, paths, 2, pixels, 20, 10, 5, 5);
+    CHECK(g.begins == 1 && g.view == g.a_ns.contentView && g.source && g.ends == 0);
+    CHECK(g.event.type == NSEventTypeLeftMouseDragged && g.event.windowNumber == g.a_ns.windowNumber);
+    CHECK(g.items.count == 3);
+    NSPasteboardItem *mark = g.items[0].item;
+    CHECK([mark isKindOfClass:NSPasteboardItem.class] && [mark.types containsObject:@"hud.drag"]);
+    /* A file URL decomposes the accent, which the disk takes as the same. */
+    CHECK([((NSURL *)g.items[1].item).path.precomposedStringWithCanonicalMapping
+        isEqualToString:@"/tmp/My Files/caf\u00e9 100%.txt"]);
+    CHECK([((NSURL *)g.items[2].item).path isEqualToString:@"/tmp/folder"]);
+    /* In logical units, the pointer where it was asked for. */
+    double scale = g.a_ns.backingScaleFactor;
+    NSRect frame = g.items[0].draggingFrame;
+    NSPoint at = [g.a_ns.contentView convertPoint:g.event.locationInWindow fromView:nil];
+    CHECK(same((float)frame.size.width, (float)(20 / scale)) && same((float)frame.size.height, (float)(10 / scale)));
+    CHECK(same((float)(at.x - frame.origin.x), (float)(5 / scale)) &&
+          same((float)(at.y - frame.origin.y), (float)(5 / scale)));
+    CHECK(g.items[0].imageComponents.count > 0);
+    /* Other programs are offered a copy, and the process a move too. */
+    NSDraggingSession *session = (NSDraggingSession *)g.session;
+    CHECK([g.source draggingSession:session sourceOperationMaskForDraggingContext:NSDraggingContextOutsideApplication] ==
+          NSDragOperationCopy);
+    CHECK([g.source draggingSession:session sourceOperationMaskForDraggingContext:NSDraggingContextWithinApplication] ==
+          both);
+
+    /* Over B it is the process's own, with the handler's cursor the answer:
+       a move, and with Option a copy. */
+    NSArray *files = @[ [NSURL fileURLWithPath:@"/tmp/a.txt"] ];
+    id<NSDraggingInfo> drag = over_b(g.source, files, both, 10, 20);
+    g.answer = HAL_CURSOR_MOVE;
+    CHECK([b draggingEntered:drag] == NSDragOperationMove);
+    CHECK(g.moves == 1 && g.own && !g.copy && g.path_count == 0 && same(g.x, 10) && same(g.y, 20));
+    ((TestDrag *)drag).draggingSourceOperationMask = NSDragOperationCopy;
+    g.answer = HAL_CURSOR_COPY;
+    CHECK([b draggingUpdated:drag] == NSDragOperationCopy);
+    CHECK(g.moves == 2 && g.own && g.copy);
+    g.answer = HAL_CURSOR_NOT_ALLOWED;
+    CHECK([b draggingUpdated:drag] == NSDragOperationNone);
+    [b draggingExited:drag];
+    CHECK(g.moves == 3 && g.leaves == 1 && g.own);
+    /* Dropped, without its files. */
+    ((TestDrag *)drag).draggingSourceOperationMask = both;
+    g.answer = HAL_CURSOR_MOVE;
+    CHECK([b draggingEntered:drag] == NSDragOperationMove);
+    ((TestDrag *)drag).draggingLocation = [g.b_ns.contentView convertPoint:NSMakePoint(30, 40) toView:nil];
+    CHECK([b performDragOperation:drag]);
+    [b draggingEnded:drag];
+    CHECK(g.drops == 1 && g.own && !g.copy && g.path_count == 0 && same(g.x, 30) && same(g.y, 40));
+    CHECK(g.leaves == 1 && g.ends == 0);
+    [drag.draggingPasteboard releaseGlobally];
+
+    /* Ended, once, and only by its own session. */
+    end_session([[NSObject alloc] init]);
+    CHECK(g.ends == 0);
+    end_session(g.session);
+    end_session(g.session);
+    CHECK(g.ends == 1);
+
+    /* Once it has ended, or from another hud, the mark is ignored: files
+       are taken as from any program, and without files it is refused. */
+    NSPasteboardItem *other = [[NSPasteboardItem alloc] init];
+    [other setString:@"" forType:@"hud.drag"];
+    drag = over_b(g.source, @[ other ], NSDragOperationCopy, 10, 20);
+    CHECK([b draggingEntered:drag] == NSDragOperationNone);
+    [b draggingExited:drag];
+    [drag.draggingPasteboard releaseGlobally];
+    drag = over_b(nil, files, NSDragOperationCopy, 10, 20);
+    g.answer = HAL_CURSOR_COPY;
+    CHECK([b draggingEntered:drag] == NSDragOperationCopy);
+    CHECK(g.moves == 5 && !g.own && !g.copy);
+    CHECK([b performDragOperation:drag]);
+    CHECK(g.drops == 2 && !g.own && g.path_count == 1);
+    [drag.draggingPasteboard releaseGlobally];
+
+    /* Without files or a picture there is the mark alone, at a point, as
+       AppKit refuses a frame without a size. One that cannot begin ends, but not inside the call. */
+    g.fail = true;
+    p->drag_start(g.a, NULL, 0, NULL, 0, 0, 0, 0);
+    CHECK(g.begins == 2 && g.items.count == 1 && g.items[0].draggingFrame.size.width == 1 && g.ends == 1);
+    soon(^{
+        CHECK(g.ends == 2);
+        /* The source window closing does not end it, AppKit does. */
+        g.fail = false;
+        hud_str folder = HUD_STR("/tmp/folder");
+        p->drag_start(g.a, &folder, 1, NULL, 0, 0, 0, 0);
+        CHECK(g.begins == 3 && g.items.count == 2);
+        p->window_close(g.a);
+        g.a = NULL;
+        CHECK(g.ends == 2);
+        end_session(g.session);
+        CHECK(g.ends == 3);
+        /* One still going when the run ends ends with it. */
+        p->drag_start(g.b, NULL, 0, NULL, 0, 0, 0, 0);
+        g.checked = true;
+        close(g.write);
+    });
+}
+
+static void drag_handler(void *context, const hal_event *e)
+{
+    CHECK(context == &g);
+    switch (e->type) {
+    case HAL_INPUT:
+        g.a = p->window_open(node, HUD_STR("hud test_macos drag a"), 300, 200, true, false);
+        g.b = p->window_open(node_b, HUD_STR("hud test_macos drag b"), 300, 200, true, false);
+        CHECK(g.a && g.b);
+        for (NSWindow *window in NSApp.windows) {
+            if ([window.title isEqualToString:@"hud test_macos drag a"])
+                g.a_ns = window;
+            if ([window.title isEqualToString:@"hud test_macos drag b"])
+                g.b_ns = window;
+        }
+        CHECK(g.a_ns && g.b_ns);
+        break;
+    case HAL_PAINT:
+        if (!g.scheduled)
+            soon(^{
+                check_drag();
+            });
+        g.scheduled = true;
+        break;
+    case HAL_DRAG_MOVE:
+    case HAL_DRAG_LEAVE:
+    case HAL_DRAG_DROP:
+        CHECK(hud_handle_equal(e->window, node_b));
+        g.moves += e->type == HAL_DRAG_MOVE;
+        g.leaves += e->type == HAL_DRAG_LEAVE;
+        g.drops += e->type == HAL_DRAG_DROP;
+        g.x = e->x;
+        g.y = e->y;
+        g.own = e->own;
+        g.copy = e->copy;
+        g.path_count = e->path_count;
+        p->window_cursor(g.b, e->type == HAL_DRAG_MOVE ? g.answer : HAL_CURSOR_ARROW);
+        break;
+    case HAL_DRAG_ENDED:
+        CHECK(hud_handle_equal(e->window, g.ends < 3 ? node : node_b));
+        g.ends++;
+        break;
+    case HAL_INPUT_ENDED:
+        g.ended = true;
+        p->stop();
+        break;
+    default:
+        break;
+    }
+}
+
+static void test_drag(void)
+{
+    macos_drag_begin = fake_begin;
+    FILE *in = pipe_input(&g.write);
+    put(g.write, "x");
+    CHECK(p->run(in, drag_handler, NULL, &g));
+    CHECK(g.ended && g.checked && g.ends == 4);
+    p->window_close(g.b);
     fclose(in);
 }
 
@@ -932,6 +1158,7 @@ int main(void)
         test_wake();
         test_files();
         test_transparent();
+        test_drag();
     }
     return 0;
 }

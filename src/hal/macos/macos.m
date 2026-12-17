@@ -23,7 +23,9 @@
     float scale;
     bool maximized;    /* as last reported */
     hal_cursor cursor; /* over the content */
-    bool files;        /* files from another program are over it */
+    /* What a drag over it is: files from another program, or the drag of
+       this process that was handed to AppKit. */
+    enum { OVER_NOTHING, OVER_FILES, OVER_OWN } over;
     NSTimer *timer;    /* a wake after some time */
     CADisplayLink *link; /* a wake at the display's next frame, paused when none is asked for */
 }
@@ -41,6 +43,14 @@
 @interface HudQuit : NSObject <NSApplicationDelegate>
 @end
 
+/* The source of the drag handed to AppKit (architecture 7.9). */
+@interface HudDragSource : NSObject <NSDraggingSource>
+@end
+
+/* The type of the item that marks a drag as hud's, so that one without
+   files still has an item, and hud's windows take it. */
+static NSPasteboardType const hud_drag_type = @"hud.drag";
+
 /* The one platform of the process: the main thread's, while run runs. */
 static struct {
     hal_handler handler;
@@ -57,6 +67,14 @@ static struct {
 
 static dispatch_semaphore_t handled; /* signalled when the main thread is done with the buffer */
 static HudQuit *quit;
+
+/* The drag handed to AppKit, from drag_start until it ends. */
+static struct {
+    bool active;
+    hud_handle node; /* the window it came from */
+    id session;
+    HudDragSource *source;
+} handed;
 
 static void deliver(hal_event event)
 {
@@ -77,6 +95,23 @@ static void later(void (^block)(void))
             block();
     });
     CFRunLoopWakeUp(CFRunLoopGetMain());
+}
+
+/* Delivers the end of the drag handed to AppKit, once, and not inside a
+   call. */
+static void end_drag(void)
+{
+    if (!handed.active)
+        return;
+    if (platform.busy) {
+        later(^{
+            end_drag();
+        });
+        return;
+    }
+    handed.active = false;
+    handed.session = nil;
+    deliver((hal_event){.type = HAL_DRAG_ENDED, .window = handed.node, .time = NSProcessInfo.processInfo.systemUptime});
 }
 
 /* Delivers a window event now, or later if that would be inside a call.
@@ -159,24 +194,57 @@ static NSArray<NSURL *> *file_urls(id<NSDraggingInfo> info)
                                                   options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
 }
 
-/* Delivers files moving over the view, or leaving it, and answers AppKit
-   with the cursor the handler then asks for: a copy, never a move, as a
-   source told it moved may delete the files. Only files are taken, and
-   only if the source lets them be copied. */
-static NSDragOperation files_moved(HudView *view, hal_event_type type, id<NSDraggingInfo> info)
+/* Whether the drag is this process's, handed to AppKit. */
+static bool is_own(id<NSDraggingInfo> info)
+{
+    return handed.active && handed.source && info.draggingSource == handed.source;
+}
+
+/* Delivers a drag over the view: files, at once, as a drop does, or the
+   drag of this process. Inside the process the source offers a move too,
+   and AppKit takes that away while Option is held, which makes it a copy. */
+static void drag_notify(HudView *view, hal_event_type type, id<NSDraggingInfo> info, bool own, const hud_str *paths,
+                        size_t count)
+{
+    NSPoint at = [view convertPoint:info.draggingLocation fromView:nil];
+    deliver((hal_event){.type = type,
+                        .window = view->node,
+                        .x = (float)at.x,
+                        .y = (float)at.y,
+                        .time = NSProcessInfo.processInfo.systemUptime,
+                        .copy = own && !(info.draggingSourceOperationMask & NSDragOperationMove),
+                        .own = own,
+                        .paths = paths,
+                        .path_count = count});
+}
+
+/* Delivers a drag moving over the view, or leaving it, and answers AppKit
+   with the cursor the handler then asks for. For files that is a copy,
+   never a move, as a source told it moved may delete the files. Only files
+   are taken, and only if the source lets them be copied. This process's
+   drag is taken whatever it carries. */
+static NSDragOperation drag_moved(HudView *view, hal_event_type type, id<NSDraggingInfo> info)
 {
     /* The handler may close the window, which lets the view go. */
     __attribute__((objc_precise_lifetime)) HudView *held = view;
     (void)held;
-    if (type == HAL_FILES_MOVE && !view->files)
-        view->files = (info.draggingSourceOperationMask & NSDragOperationCopy) && file_urls(info).count > 0;
-    if (!view->files || platform.busy)
+    if (type == HAL_DRAG_MOVE && view->over == OVER_NOTHING)
+        view->over = is_own(info) ? OVER_OWN
+                     : (info.draggingSourceOperationMask & NSDragOperationCopy) && file_urls(info).count > 0
+                         ? OVER_FILES
+                         : OVER_NOTHING;
+    if (view->over == OVER_NOTHING || platform.busy || !view->open)
         return NSDragOperationNone;
-    if (type == HAL_FILES_LEAVE)
-        view->files = false;
-    notify(view, type, [view convertPoint:info.draggingLocation fromView:nil], 0, false);
-    return view->open && (view->cursor == HAL_CURSOR_COPY || view->cursor == HAL_CURSOR_MOVE) ? NSDragOperationCopy
-                                                                                                : NSDragOperationNone;
+    bool own = view->over == OVER_OWN;
+    if (type == HAL_DRAG_LEAVE)
+        view->over = OVER_NOTHING;
+    drag_notify(view, type, info, own, NULL, 0);
+    if (!view->open)
+        return NSDragOperationNone;
+    if (own && view->cursor == HAL_CURSOR_MOVE)
+        return NSDragOperationMove;
+    return view->cursor == HAL_CURSOR_COPY || (!own && view->cursor == HAL_CURSOR_MOVE) ? NSDragOperationCopy
+                                                                                          : NSDragOperationNone;
 }
 
 /* What a double click on a title bar does, by the user's setting. */
@@ -328,33 +396,39 @@ static void double_click(NSWindow *window)
 
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info
 {
-    files = false;
-    return files_moved(self, HAL_FILES_MOVE, info);
+    over = OVER_NOTHING;
+    return drag_moved(self, HAL_DRAG_MOVE, info);
 }
 
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info
 {
-    return files_moved(self, HAL_FILES_MOVE, info);
+    return drag_moved(self, HAL_DRAG_MOVE, info);
 }
 
 - (void)draggingExited:(id<NSDraggingInfo>)info
 {
-    files_moved(self, HAL_FILES_LEAVE, info);
+    drag_moved(self, HAL_DRAG_LEAVE, info);
 }
 
 /* As after a drop that was refused. */
 - (void)draggingEnded:(id<NSDraggingInfo>)info
 {
-    files_moved(self, HAL_FILES_LEAVE, info);
+    drag_moved(self, HAL_DRAG_LEAVE, info);
 }
 
-/* AppKit asks only after the last move was answered with a copy. The paths
-   are each file's own name on disk. A drop without any is a leave. */
+/* AppKit asks only after the last move was answered with a copy or a move.
+   The paths are each file's own name on disk. A drop of files without any
+   is a leave. */
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)info
 {
-    if (!files || platform.busy || !open)
+    if (over == OVER_NOTHING || platform.busy || !open)
         return NO;
-    files = false;
+    bool own = over == OVER_OWN;
+    over = OVER_NOTHING;
+    if (own) {
+        drag_notify(self, HAL_DRAG_DROP, info, true, NULL, 0);
+        return YES;
+    }
     NSArray<NSURL *> *urls = file_urls(info);
     hud_str *paths = hud_realloc(NULL, urls.count ? urls.count : 1, sizeof *paths);
     size_t count = 0;
@@ -363,14 +437,7 @@ static void double_click(NSWindow *window)
         if (path)
             paths[count++] = (hud_str){path, strlen(path)};
     }
-    NSPoint at = [self convertPoint:info.draggingLocation fromView:nil];
-    deliver((hal_event){.type = count ? HAL_FILES_DROP : HAL_FILES_LEAVE,
-                        .window = node,
-                        .x = (float)at.x,
-                        .y = (float)at.y,
-                        .time = NSProcessInfo.processInfo.systemUptime,
-                        .paths = paths,
-                        .path_count = count});
+    drag_notify(self, count ? HAL_DRAG_DROP : HAL_DRAG_LEAVE, info, false, paths, count);
     free(paths);
     return count > 0;
 }
@@ -503,6 +570,8 @@ static bool run(FILE *in, hal_handler handler, hal_hit hit, void *context)
 
         if (started)
             [NSApp run];
+        /* A drag of the run's ends with it, as far as the handler knows. */
+        end_drag();
 
         /* The reader may be waiting for the buffer, or in select. */
         atomic_store(&platform.stopping, true);
@@ -589,7 +658,7 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
                                                                NSTrackingActiveAlways | NSTrackingInVisibleRect
                                                          owner:view
                                                       userInfo:nil]];
-    [view registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
+    [view registerForDraggedTypes:@[ NSPasteboardTypeFileURL, hud_drag_type ]];
     window.contentView = view;
     window.delegate = view;
     [window makeFirstResponder:view];
@@ -688,11 +757,103 @@ static void window_cursor(hal_window *window, hal_cursor cursor)
 {
     HudView *view = (__bridge HudView *)window;
     view->cursor = cursor;
-    /* While files are dragged over it, AppKit shows its own. */
-    if (view->files)
+    /* While a drag is over it, AppKit shows its own. */
+    if (view->over != OVER_NOTHING)
         return;
     [view.window invalidateCursorRectsForView:view];
     [cursor_for(cursor) set];
+}
+
+@implementation HudDragSource
+
+/* Other programs are offered only a copy. */
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session
+    sourceOperationMaskForDraggingContext:(NSDraggingContext)context
+{
+    (void)session;
+    return context == NSDraggingContextOutsideApplication ? NSDragOperationCopy
+                                                          : NSDragOperationCopy | NSDragOperationMove;
+}
+
+- (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)point operation:(NSDragOperation)operation
+{
+    (void)point, (void)operation;
+    if (handed.active && session == handed.session)
+        end_drag();
+}
+
+@end
+
+static id begin_drag(NSView *view, NSArray<NSDraggingItem *> *items, NSEvent *event, id<NSDraggingSource> source)
+{
+    return [view beginDraggingSessionWithItems:items event:event source:source];
+}
+
+id (*macos_drag_begin)(NSView *view, NSArray<NSDraggingItem *> *items, NSEvent *event,
+                       id<NSDraggingSource> source) = begin_drag;
+
+/* AppKit runs the drag from the pointer's place now, after the call. The
+   picture goes with the first item, the mark, and the files follow it. */
+static void drag_start(hal_window *window, const hud_str *paths, size_t path_count, const uint32_t *pixels, int width,
+                       int height, int x, int y)
+{
+    platform.busy++;
+    HudView *view = (__bridge HudView *)window;
+    view->pressed = false; /* its press is the drag's now */
+    handed.active = true;
+    handed.node = view->node;
+    if (!handed.source)
+        handed.source = [[HudDragSource alloc] init];
+
+    NSWindow *ns = view.window;
+    NSPoint in_window = [ns convertPointFromScreen:NSEvent.mouseLocation];
+    NSPoint at = [view convertPoint:in_window fromView:nil];
+    NSEvent *event = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged
+                                        location:in_window
+                                   modifierFlags:NSEvent.modifierFlags
+                                       timestamp:NSProcessInfo.processInfo.systemUptime
+                                    windowNumber:ns.windowNumber
+                                         context:nil
+                                     eventNumber:0
+                                      clickCount:1
+                                        pressure:1];
+    double scale = view->scale > 0 ? view->scale : 1;
+    /* AppKit refuses a frame without a size, so without a picture it is a
+       point's, showing nothing. */
+    NSRect frame = NSMakeRect(at.x, at.y, 1, 1);
+    NSImage *image = nil;
+    if (width > 0 && height > 0) {
+        frame = NSMakeRect(at.x - x / scale, at.y - y / scale, width / scale, height / scale);
+        size_t size = (size_t)width * (size_t)height * sizeof *pixels;
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGDataProviderRef data =
+            CGDataProviderCreateWithCFData((__bridge CFDataRef)[NSData dataWithBytes:pixels length:size]);
+        CGImageRef picture = CGImageCreate((size_t)width, (size_t)height, 8, 32, (size_t)width * sizeof *pixels, space,
+                                           kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaPremultipliedFirst,
+                                           data, NULL, false, kCGRenderingIntentDefault);
+        image = [[NSImage alloc] initWithCGImage:picture size:frame.size];
+        CGImageRelease(picture);
+        CGDataProviderRelease(data);
+        CGColorSpaceRelease(space);
+    }
+
+    NSPasteboardItem *mark = [[NSPasteboardItem alloc] init];
+    [mark setString:@"" forType:hud_drag_type];
+    NSDraggingItem *first = [[NSDraggingItem alloc] initWithPasteboardWriter:mark];
+    [first setDraggingFrame:frame contents:image];
+    NSMutableArray<NSDraggingItem *> *items = [NSMutableArray arrayWithObject:first];
+    for (size_t i = 0; i < path_count; i++) {
+        NSString *path = [[NSString alloc] initWithBytes:paths[i].data length:paths[i].len encoding:NSUTF8StringEncoding];
+        if (!path)
+            continue;
+        NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:[NSURL fileURLWithPath:path]];
+        [item setDraggingFrame:frame contents:nil];
+        [items addObject:item];
+    }
+    handed.session = macos_drag_begin(view, items, event, handed.source);
+    if (!handed.session)
+        end_drag(); /* later, as this is inside a call */
+    platform.busy--;
 }
 
 const hal_platform macos_platform = {
@@ -705,6 +866,7 @@ const hal_platform macos_platform = {
     .window_control = window_control,
     .window_cursor = window_cursor,
     .window_wake = window_wake,
+    .drag_start = drag_start,
     .reduce_motion = reduce_motion,
     /* The system's buttons lie 9 to 69 from the content's left, so as much
        space again follows them. */

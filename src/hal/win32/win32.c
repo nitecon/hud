@@ -6,6 +6,7 @@
 #include <io.h>
 #include <ole2.h>
 #include <shellapi.h>
+#include <shlobj.h>
 
 #include "win32.h"
 
@@ -17,8 +18,8 @@
    if the copy key was held, and the pointer position in pixels as for
    WM_MOUSEMOVE. WM_HUD_FRAME comes once the display has shown a frame.
    WM_HUD_PAINT asks a transparent window for a paint, as it gets no useful
-   WM_PAINT. */
-enum { WM_HUD_INPUT = WM_APP, WM_HUD_INPUT_ENDED, WM_HUD_LATER, WM_HUD_FRAME, WM_HUD_PAINT };
+   WM_PAINT. WM_HUD_DRAG runs the drag that drag_start handed over. */
+enum { WM_HUD_INPUT = WM_APP, WM_HUD_INPUT_ENDED, WM_HUD_LATER, WM_HUD_FRAME, WM_HUD_PAINT, WM_HUD_DRAG };
 enum { LATER_COPY = 0x100 };
 
 /* The timer of a wake after some time. */
@@ -45,6 +46,17 @@ struct hal_window {
     drop_target *drop; /* registered with OLE, or NULL */
 };
 
+/* The drag handed to the system, from drag_start until it ends: the window
+   it came from, what it offers, its picture and the pointer in that, and
+   the window of this process it is over, whose cursor shows. */
+typedef struct {
+    hud_handle window;
+    IDataObject *data;
+    HWND picture;
+    int x, y;
+    hal_window *over;
+} drag_state;
+
 /* The one platform of the process: the main thread's, while run runs. */
 typedef struct {
     hal_handler handler;
@@ -57,6 +69,8 @@ typedef struct {
     HANDLE pacer;   /* waits for the display's frames while frame_wanted is set */
     HANDLE frame_wanted;
     volatile LONG stopping;
+    bool quit; /* stop was called */
+    drag_state drag;
     char buffer[4096];
 } platform_state;
 
@@ -108,14 +122,16 @@ static void send(hal_window *w, hal_event_type type, LPARAM lparam, bool copy)
     deliver(event);
 }
 
-/* Files dragged in from another program, through OLE (architecture 7.9).
-   OLE may hold the target after the window has gone, so it is counted and
-   forgets the window when that closes. */
+/* Drags over a window, through OLE (architecture 7.9): files from another
+   program, or this process's own drag. OLE may hold the target after the
+   window has gone, so it is counted and forgets the window when that
+   closes. */
 struct drop_target {
     IDropTarget target; /* first, so that OLE's pointer is the whole */
     LONG refs;
     hal_window *window; /* NULL once closed */
-    bool files;         /* what is over the window is files */
+    bool takes;         /* what is over the window is files, or this process's own drag */
+    bool own;           /* it is this process's own drag */
 };
 
 static drop_target *drop_of(IDropTarget *target)
@@ -149,46 +165,89 @@ static ULONG STDMETHODCALLTYPE drop_release(IDropTarget *target)
 
 static const FORMATETC hdrop_format = {CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
 
-/* Whether the cursor the window last asked for lets files be dropped. */
+/* The format that marks this process's own drag, holding its process ID, so
+   that another hud process's drag counts only by its files. */
+static FORMATETC own_format(void)
+{
+    static UINT format;
+    if (!format)
+        format = RegisterClipboardFormatW(L"hud drag");
+    return (FORMATETC){(CLIPFORMAT)format, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+}
+
+/* Whether the data is this process's own drag. */
+static bool is_own(IDataObject *data)
+{
+    FORMATETC format = own_format();
+    STGMEDIUM medium;
+    if (!format.cfFormat || IDataObject_GetData(data, &format, &medium) != S_OK)
+        return false;
+    bool own = false;
+    if (medium.tymed == TYMED_HGLOBAL && GlobalSize(medium.hGlobal) >= sizeof(DWORD)) {
+        const DWORD *id = GlobalLock(medium.hGlobal);
+        own = id && *id == GetCurrentProcessId();
+        GlobalUnlock(medium.hGlobal);
+    }
+    ReleaseStgMedium(&medium);
+    return own;
+}
+
+/* Whether the cursor the window last asked for lets the drag be dropped. */
 static bool allows_drop(const hal_window *w)
 {
     return w->shape == HAL_CURSOR_COPY || w->shape == HAL_CURSOR_MOVE;
 }
 
-/* Delivers files moving to the screen point, or leaving, and answers OLE
-   with the cursor the handler then asks for: a copy, never a move, as a
-   source told it moved may delete the files. The target is held meanwhile,
-   as the handler may close the window. */
-static DWORD files_event(drop_target *d, hal_event_type type, POINTL point)
+/* A drag event at the screen point. The copy key counts only for this
+   process's own drag. keys are as OLE gives them. */
+static hal_event drag_at(const hal_window *w, hal_event_type type, POINTL point, bool own, DWORD keys)
 {
-    hal_window *w = d->window;
-    if (!w || !d->files || platform.busy)
-        return DROPEFFECT_NONE;
     POINT p = {point.x, point.y};
     ScreenToClient(w->hwnd, &p);
-    send(w, type, MAKELPARAM(p.x, p.y), false);
+    /* The middle of the pixel. */
+    return (hal_event){.type = type,
+                       .window = w->node,
+                       .time = now(),
+                       .x = ((float)p.x + 0.5f) / w->scale,
+                       .y = ((float)p.y + 0.5f) / w->scale,
+                       .own = own,
+                       .copy = own && (keys & MK_CONTROL)};
+}
+
+/* Delivers the drag moving to the screen point, or leaving, and answers
+   OLE with the cursor the handler then asks for: a copy, never a move, as
+   a source told it moved may delete the files, and this process's own drag
+   offers only a copy. The target is held meanwhile, as the handler may
+   close the window. */
+static DWORD drag_event(drop_target *d, hal_event_type type, POINTL point, DWORD keys)
+{
+    hal_window *w = d->window;
+    if (!w || !d->takes || platform.busy)
+        return DROPEFFECT_NONE;
+    platform.drag.over = d->own && type == HAL_DRAG_MOVE ? w : NULL;
+    deliver(drag_at(w, type, point, d->own, keys));
     return d->window && allows_drop(d->window) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
 }
 
-/* Only files are taken, and only if the source lets them be copied. */
+/* This process's own drag is taken, and files only if the source lets them
+   be copied. */
 static HRESULT STDMETHODCALLTYPE drop_enter(IDropTarget *target, IDataObject *data, DWORD keys, POINTL point,
                                             DWORD *effect)
 {
-    (void)keys;
     drop_target *d = drop_of(target);
     FORMATETC format = hdrop_format;
     IDropTarget_AddRef(target);
-    d->files = (*effect & DROPEFFECT_COPY) && IDataObject_QueryGetData(data, &format) == S_OK;
-    *effect = files_event(d, HAL_FILES_MOVE, point);
+    d->own = is_own(data);
+    d->takes = d->own || ((*effect & DROPEFFECT_COPY) && IDataObject_QueryGetData(data, &format) == S_OK);
+    *effect = drag_event(d, HAL_DRAG_MOVE, point, keys);
     IDropTarget_Release(target);
     return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE drop_over(IDropTarget *target, DWORD keys, POINTL point, DWORD *effect)
 {
-    (void)keys;
     IDropTarget_AddRef(target);
-    *effect = files_event(drop_of(target), HAL_FILES_MOVE, point);
+    *effect = drag_event(drop_of(target), HAL_DRAG_MOVE, point, keys);
     IDropTarget_Release(target);
     return S_OK;
 }
@@ -197,8 +256,8 @@ static HRESULT STDMETHODCALLTYPE drop_leave(IDropTarget *target)
 {
     drop_target *d = drop_of(target);
     IDropTarget_AddRef(target);
-    files_event(d, HAL_FILES_LEAVE, (POINTL){0, 0});
-    d->files = false;
+    drag_event(d, HAL_DRAG_LEAVE, (POINTL){0, 0}, 0);
+    d->takes = d->own = false;
     IDropTarget_Release(target);
     return S_OK;
 }
@@ -235,20 +294,25 @@ static hud_str *drop_paths(HDROP drop, size_t *count, char **text)
     return paths;
 }
 
-/* Delivers the paths, or a leave if there are none, and answers OLE as for
-   the last move. */
+/* Delivers this process's own drop, or the paths of files, or a leave if
+   there are none, and answers OLE as for the last move. */
 static HRESULT STDMETHODCALLTYPE drop_drop(IDropTarget *target, IDataObject *data, DWORD keys, POINTL point,
                                            DWORD *effect)
 {
-    (void)keys;
     drop_target *d = drop_of(target);
     hal_window *w = d->window;
-    bool files = d->files;
-    d->files = false;
+    bool takes = d->takes, own = d->own;
+    d->takes = d->own = false;
+    platform.drag.over = NULL;
     *effect = DROPEFFECT_NONE;
-    if (!w || !files || platform.busy)
+    if (!w || !takes || platform.busy)
         return S_OK;
     bool allowed = allows_drop(w);
+    if (own) {
+        deliver(drag_at(w, HAL_DRAG_DROP, point, true, keys));
+        *effect = allowed ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+        return S_OK;
+    }
 
     FORMATETC format = hdrop_format;
     STGMEDIUM medium;
@@ -260,15 +324,9 @@ static HRESULT STDMETHODCALLTYPE drop_drop(IDropTarget *target, IDataObject *dat
             paths = drop_paths((HDROP)medium.hGlobal, &count, &text);
         ReleaseStgMedium(&medium);
     }
-    POINT p = {point.x, point.y};
-    ScreenToClient(w->hwnd, &p);
-    hal_event event = {.type = count ? HAL_FILES_DROP : HAL_FILES_LEAVE,
-                       .window = w->node,
-                       .time = now(),
-                       .x = ((float)p.x + 0.5f) / w->scale,
-                       .y = ((float)p.y + 0.5f) / w->scale,
-                       .paths = paths,
-                       .path_count = count};
+    hal_event event = drag_at(w, count ? HAL_DRAG_DROP : HAL_DRAG_LEAVE, point, false, keys);
+    event.paths = paths;
+    event.path_count = count;
     deliver(event);
     free(paths);
     free(text);
@@ -279,7 +337,7 @@ static HRESULT STDMETHODCALLTYPE drop_drop(IDropTarget *target, IDataObject *dat
 static IDropTargetVtbl drop_methods = {drop_query, drop_add_ref, drop_release, drop_enter, drop_over, drop_leave,
                                        drop_drop};
 
-/* Lets files be dropped on the window, if OLE can be used on this thread. */
+/* Lets drags be dropped on the window, if OLE can be used on this thread. */
 static void register_drop(hal_window *w)
 {
     static HRESULT ole = E_FAIL;
@@ -301,6 +359,8 @@ static void revoke_drop(hal_window *w)
     if (!w->drop)
         return;
     RevokeDragDrop(w->hwnd);
+    if (platform.drag.over == w)
+        platform.drag.over = NULL;
     w->drop->window = NULL;
     IDropTarget_Release(&w->drop->target);
     w->drop = NULL;
@@ -320,6 +380,8 @@ static BOOL CALLBACK paint_frame(HWND hwnd, LPARAM unused)
     return TRUE;
 }
 
+static void run_drag(void);
+
 static LRESULT input_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 {
     switch (message) {
@@ -332,6 +394,9 @@ static LRESULT input_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
         return 0;
     case WM_HUD_FRAME:
         EnumThreadWindows(GetCurrentThreadId(), paint_frame, 0);
+        return 0;
+    case WM_HUD_DRAG:
+        run_drag();
         return 0;
     }
     return DefWindowProcW(hwnd, message, wparam, lparam);
@@ -667,6 +732,7 @@ static bool run(FILE *in, hal_handler handler, hal_hit hit, void *context)
 
 static void stop(void)
 {
+    platform.quit = true;
     PostQuitMessage(0);
 }
 
@@ -762,26 +828,36 @@ static bool reduce_motion(void)
     return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) && !animate;
 }
 
-/* Shows the pixels of a transparent window, which Windows keeps and blends
-   with what is beneath it, premultiplied as they are. Pixels of another size
-   are left out, as they would resize the window, and a resize, with a paint
-   after it, is on its way. */
-static void present_layered(hal_window *w, const BITMAPINFO *info, const uint32_t *pixels, int width, int height)
+/* Rows from the top, 32 bits a pixel. */
+static BITMAPINFO bitmap_info(int width, int height)
 {
-    RECT r;
-    if (!GetClientRect(w->hwnd, &r) || r.right != width || r.bottom != height)
-        return;
+    return (BITMAPINFO){.bmiHeader = {
+                            .biSize = sizeof(BITMAPINFOHEADER),
+                            .biWidth = width,
+                            .biHeight = -height,
+                            .biPlanes = 1,
+                            .biBitCount = 32,
+                            .biCompression = BI_RGB,
+                        }};
+}
+
+/* Shows the pixels on a layered window, which Windows keeps and blends with
+   what is beneath it, premultiplied as they are. at is where it goes on the
+   screen, or NULL where it is. */
+static void update_layered(HWND hwnd, POINT *at, const uint32_t *pixels, int width, int height)
+{
+    BITMAPINFO info = bitmap_info(width, height);
     HDC screen = GetDC(NULL);
     HDC dc = CreateCompatibleDC(screen);
     void *bits = NULL;
-    HBITMAP bitmap = dc ? CreateDIBSection(dc, info, DIB_RGB_COLORS, &bits, NULL, 0) : NULL;
+    HBITMAP bitmap = dc ? CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0) : NULL;
     if (bitmap) {
         memcpy(bits, pixels, (size_t)width * (size_t)height * sizeof *pixels);
         HGDIOBJ old = SelectObject(dc, bitmap);
         SIZE size = {width, height};
         POINT origin = {0, 0};
         BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-        UpdateLayeredWindow(w->hwnd, screen, NULL, &size, dc, &origin, 0, &blend, ULW_ALPHA);
+        UpdateLayeredWindow(hwnd, screen, at, &size, dc, &origin, 0, &blend, ULW_ALPHA);
         SelectObject(dc, old);
         DeleteObject(bitmap);
     }
@@ -790,20 +866,17 @@ static void present_layered(hal_window *w, const BITMAPINFO *info, const uint32_
     ReleaseDC(NULL, screen);
 }
 
+/* Pixels of another size than a transparent window's are left out, as they
+   would resize it, and a resize, with a paint after it, is on its way. */
 static void window_present(hal_window *w, const uint32_t *pixels, int width, int height)
 {
-    BITMAPINFO info = {.bmiHeader = {
-                           .biSize = sizeof info.bmiHeader,
-                           .biWidth = width,
-                           .biHeight = -height, /* rows from the top */
-                           .biPlanes = 1,
-                           .biBitCount = 32,
-                           .biCompression = BI_RGB,
-                       }};
+    RECT r;
     if (w->transparent) {
-        present_layered(w, &info, pixels, width, height);
+        if (GetClientRect(w->hwnd, &r) && r.right == width && r.bottom == height)
+            update_layered(w->hwnd, NULL, pixels, width, height);
         return;
     }
+    BITMAPINFO info = bitmap_info(width, height);
     HDC dc = GetDC(w->hwnd);
     SetDIBitsToDevice(dc, 0, 0, (DWORD)width, (DWORD)height, 0, 0, 0, (UINT)height, pixels, &info,
                       DIB_RGB_COLORS);
@@ -833,14 +906,179 @@ static void window_cursor(hal_window *w, hal_cursor cursor)
     };
     w->cursor = LoadCursorW(NULL, shapes[cursor]);
     w->shape = cursor;
-    /* While files are dragged over it, OLE shows its own. */
-    if (w->drop && w->drop->files)
+    /* While a drag is over it, OLE shows its own, or the drag's source does. */
+    if (w->drop && w->drop->takes)
         return;
     POINT p;
     if (GetCapture() == w->hwnd ||
         (GetCursorPos(&p) && WindowFromPoint(p) == w->hwnd &&
          SendMessageW(w->hwnd, WM_NCHITTEST, 0, MAKELPARAM(p.x, p.y)) == HTCLIENT))
         SetCursor(w->cursor);
+}
+
+/* Drags handed to the system (architecture 7.9) */
+
+/* Gives the data a copy of the bytes, as an HGLOBAL in the format. */
+static bool set_global(IDataObject *data, FORMATETC format, const void *bytes, size_t size)
+{
+    HGLOBAL global = GlobalAlloc(GHND, size);
+    void *at = global ? GlobalLock(global) : NULL;
+    if (at) {
+        memcpy(at, bytes, size);
+        GlobalUnlock(global);
+        STGMEDIUM medium = {.tymed = TYMED_HGLOBAL, .hGlobal = global};
+        if (SUCCEEDED(IDataObject_SetData(data, &format, &medium, TRUE)))
+            return true;
+    }
+    if (global)
+        GlobalFree(global);
+    return false;
+}
+
+/* Gives the data the paths as files, as Explorer takes them. */
+static bool set_files(IDataObject *data, const hud_str *paths, size_t count)
+{
+    size_t chars = 1; /* the list ends with an empty one */
+    for (size_t i = 0; i < count; i++)
+        chars += (size_t)MultiByteToWideChar(CP_UTF8, 0, paths[i].data, (int)paths[i].len, NULL, 0) + 1;
+    size_t size = sizeof(DROPFILES) + chars * sizeof(wchar_t);
+    DROPFILES *files = hud_realloc(NULL, size, 1);
+    memset(files, 0, size);
+    files->pFiles = sizeof *files;
+    files->fWide = TRUE;
+    wchar_t *at = (wchar_t *)(files + 1);
+    for (size_t i = 0; i < count; i++) {
+        int len = MultiByteToWideChar(CP_UTF8, 0, paths[i].data, (int)paths[i].len, at,
+                                      (int)(chars - (size_t)(at - (wchar_t *)(files + 1))));
+        at += len + 1;
+    }
+    bool set = set_global(data, hdrop_format, files, size);
+    free(files);
+    return set;
+}
+
+/* What the drag offers: the mark of this process, and the files. NULL if
+   that cannot be made. */
+static IDataObject *drag_data(const hud_str *paths, size_t count)
+{
+    IDataObject *data = NULL;
+    if (FAILED(SHCreateDataObject(NULL, 0, NULL, NULL, &IID_IDataObject, (void **)&data)))
+        return NULL;
+    DWORD id = GetCurrentProcessId();
+    if (!set_global(data, own_format(), &id, sizeof id) || (count && !set_files(data, paths, count))) {
+        IDataObject_Release(data);
+        return NULL;
+    }
+    return data;
+}
+
+/* Puts the picture where the pointer is. */
+static void move_picture(void)
+{
+    POINT p;
+    if (platform.drag.picture && GetCursorPos(&p))
+        SetWindowPos(platform.drag.picture, HWND_TOPMOST, p.x - platform.drag.x, p.y - platform.drag.y, 0, 0,
+                     SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+/* A layered window that clicks, and so OLE, pass through, above all others. */
+static HWND drag_picture(const uint32_t *pixels, int width, int height)
+{
+    HWND hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                                class_name, L"", WS_POPUP, 0, 0, width, height, NULL, NULL, GetModuleHandleW(NULL),
+                                NULL);
+    if (hwnd) {
+        update_layered(hwnd, NULL, pixels, width, height);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+    return hwnd;
+}
+
+static HRESULT STDMETHODCALLTYPE source_query(IDropSource *source, REFIID id, void **object)
+{
+    if (!IsEqualIID(id, &IID_IUnknown) && !IsEqualIID(id, &IID_IDropSource)) {
+        *object = NULL;
+        return E_NOINTERFACE;
+    }
+    *object = source;
+    return S_OK;
+}
+
+/* There is one, which lasts as long as the process. */
+static ULONG STDMETHODCALLTYPE source_add_ref(IDropSource *source)
+{
+    (void)source;
+    return 2;
+}
+
+static ULONG STDMETHODCALLTYPE source_release(IDropSource *source)
+{
+    (void)source;
+    return 1;
+}
+
+/* The drag goes on while the button is held. Escape, or stop, cancels it. */
+static HRESULT STDMETHODCALLTYPE source_continue(IDropSource *source, BOOL escape, DWORD keys)
+{
+    (void)source;
+    if (escape || platform.quit)
+        return DRAGDROP_S_CANCEL;
+    return keys & MK_LBUTTON ? S_OK : DRAGDROP_S_DROP;
+}
+
+/* Moves the picture with the pointer. Over a window of this process the
+   cursor is the one it asked for, as during a drag within it, and
+   elsewhere the system's. */
+static HRESULT STDMETHODCALLTYPE source_feedback(IDropSource *source, DWORD effect)
+{
+    (void)source, (void)effect;
+    move_picture();
+    if (!platform.drag.over)
+        return DRAGDROP_S_USEDEFAULTCURSORS;
+    SetCursor(platform.drag.over->cursor);
+    return S_OK;
+}
+
+static IDropSourceVtbl source_methods = {source_query, source_add_ref, source_release, source_continue,
+                                         source_feedback};
+static IDropSource drop_source = {&source_methods};
+
+static long do_drag(void *data, void *source, unsigned long allowed, unsigned long *effect)
+{
+    return DoDragDrop(data, source, allowed, effect);
+}
+
+long (*win32_drag_loop)(void *data, void *source, unsigned long allowed, unsigned long *effect) = do_drag;
+
+/* Keeps a copy of what the drag offers and its picture, and runs it once
+   the handler has returned. */
+static void drag_start(hal_window *w, const hud_str *paths, size_t path_count, const uint32_t *pixels, int width,
+                       int height, int x, int y)
+{
+    platform.drag = (drag_state){.window = w->node, .data = drag_data(paths, path_count), .x = x, .y = y};
+    if (width > 0 && height > 0)
+        platform.drag.picture = drag_picture(pixels, width, height);
+    move_picture();
+    PostMessageW(platform.input, WM_HUD_DRAG, 0, 0);
+}
+
+/* Runs the drag until it ends, offering only a copy, and tells the
+   handler. Meanwhile OLE's loop passes on the messages that keep input,
+   wakes, paints and stop working. A stop that ends it is passed on. */
+static void run_drag(void)
+{
+    DWORD effect = DROPEFFECT_NONE;
+    if (platform.drag.data && !platform.quit)
+        win32_drag_loop(platform.drag.data, &drop_source, DROPEFFECT_COPY, &effect);
+    if (platform.drag.data)
+        IDataObject_Release(platform.drag.data);
+    if (platform.drag.picture)
+        DestroyWindow(platform.drag.picture);
+    hud_handle window = platform.drag.window;
+    platform.drag = (drag_state){0};
+    deliver((hal_event){.type = HAL_DRAG_ENDED, .window = window, .time = now()});
+    if (platform.quit)
+        PostQuitMessage(0);
 }
 
 const hal_platform win32_platform = {
@@ -853,5 +1091,6 @@ const hal_platform win32_platform = {
     .window_control = window_control,
     .window_cursor = window_cursor,
     .window_wake = window_wake,
+    .drag_start = drag_start,
     .reduce_motion = reduce_motion,
 };

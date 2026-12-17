@@ -83,6 +83,7 @@ static bool is_position(hud_value v)
 
 #define POSITION "must be a number from -1000000 to 1000000"
 #define COLOR "must be a color, \"#RRGGBB\" or \"#RRGGBBAA\""
+#define PATH "must be an absolute path"
 
 /* The names of the hud_area, hud_open_as and hud_open_on values, in order. */
 static const hud_str area_names[] = {
@@ -164,38 +165,68 @@ static bool check_kind(hud_session *s, hud_value value, bool target)
     return true;
 }
 
-/* Sets the kinds a node accepts from the host: a list, or null to remove
-   it. They are kept as one string, each followed by a NUL byte. The path
-   names it. */
-static bool set_kinds(hud_session *s, hud_handle node, const protocol_json *json)
+/* Whether the path is absolute in the system's own form: from a drive or a
+   share on Windows, and from the root elsewhere. */
+static bool is_absolute(hud_str path)
 {
+#ifdef _WIN32
+    char drive = path.len >= 3 ? path.data[0] : 0;
+    if (((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')) && path.data[1] == ':' &&
+        (path.data[2] == '\\' || path.data[2] == '/'))
+        return true;
+    return path.len >= 3 && path.data[0] == '\\' && path.data[1] == '\\';
+#else
+    return path.len && path.data[0] == '/';
+#endif
+}
+
+/* Checks a path of a file to drag to another program. The path names it. */
+static bool check_path(hud_session *s, hud_value value)
+{
+    if (!session_is_string(value) || !is_absolute(value.as.string))
+        return session_fail(s, PATH);
+    if (memchr(value.as.string.data, 0, value.as.string.len))
+        return session_fail(s, "must not contain a NUL character");
+    return true;
+}
+
+/* Sets a list from the host: the kinds a node accepts, or the paths of the
+   files it drags, or removes it for null. They are kept as one string, each
+   followed by a NUL byte. The path names it. */
+static bool set_list(hud_session *s, hud_handle node, const hud_property *property, const protocol_json *json)
+{
+    bool paths = property->kind == HUD_PROPERTY_PATHS;
     if (protocol_kind_of(json) == PROTOCOL_SCALAR && protocol_scalar(json).type == HUD_VALUE_NONE) {
-        store_set(s->store, node, HUD_KEY_DROP, hud_none());
+        store_set(s->store, node, (uint16_t)property->key, hud_none());
         return true;
     }
-    if (protocol_kind_of(json) != PROTOCOL_ARRAY)
-        return session_fail(s, "must be a list of kinds, or null");
     protocol_iterator items = protocol_iterate(json);
+    if (protocol_kind_of(json) != PROTOCOL_ARRAY || (paths && !items.remaining))
+        return session_fail(s, paths ? "must be a list of one or more absolute paths, or null"
+                                     : "must be a list of kinds, or null");
     hud_str key;
     const protocol_json *item;
-    char *kinds = NULL;
+    char *list = NULL;
     size_t len = 0;
     bool ok = true;
     for (size_t i = 0; ok && protocol_next(&items, &key, &item); i++) {
         size_t mark = session_path_index(s, i);
-        hud_value kind = protocol_scalar(item);
-        ok = protocol_kind_of(item) == PROTOCOL_SCALAR ? check_kind(s, kind, true) : session_fail(s, SESSION_NAME);
+        hud_value value = protocol_scalar(item);
+        if (protocol_kind_of(item) != PROTOCOL_SCALAR)
+            ok = session_fail(s, paths ? PATH : SESSION_NAME);
+        else
+            ok = paths ? check_path(s, value) : check_kind(s, value, true);
         if (ok) {
-            kinds = hud_realloc(kinds, len + kind.as.string.len + 1, 1);
-            memcpy(kinds + len, kind.as.string.data, kind.as.string.len);
-            len += kind.as.string.len;
-            kinds[len++] = 0;
+            list = hud_realloc(list, len + value.as.string.len + 1, 1);
+            memcpy(list + len, value.as.string.data, value.as.string.len);
+            len += value.as.string.len;
+            list[len++] = 0;
         }
         session_path_pop(s, mark);
     }
     if (ok)
-        store_set(s->store, node, HUD_KEY_DROP, hud_string((hud_str){kinds ? kinds : "", len}));
-    free(kinds);
+        store_set(s->store, node, (uint16_t)property->key, hud_string((hud_str){list ? list : "", len}));
+    free(list);
     return ok;
 }
 
@@ -224,8 +255,8 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
     /* A drop event names its source and target by ID. */
     if ((property->key == HUD_KEY_DRAG || property->key == HUD_KEY_DROP) && !is_null && !store_id(s->store, node).len)
         return session_fail(s, "needs the node to have an id");
-    if (property->kind == HUD_PROPERTY_KINDS)
-        return set_kinds(s, node, json);
+    if (property->kind == HUD_PROPERTY_KINDS || property->kind == HUD_PROPERTY_PATHS)
+        return set_list(s, node, property, json);
     if (!is_null) {
         switch (property->kind) {
         case HUD_PROPERTY_BOOL:
@@ -276,6 +307,7 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
             break;
         case HUD_PROPERTY_SHADOW:
         case HUD_PROPERTY_KINDS:
+        case HUD_PROPERTY_PATHS:
             break; /* set above */
         }
     }

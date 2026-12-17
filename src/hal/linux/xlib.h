@@ -40,6 +40,21 @@ typedef struct {
     Cursor cursor;
 } XSetWindowAttributes;
 
+typedef struct {
+    int x, y, width, height, border_width, depth;
+    Visual *visual;
+    Window root;
+    int window_class, bit_gravity, win_gravity, backing_store;
+    unsigned long backing_planes, backing_pixel;
+    Bool save_under;
+    Colormap colormap;
+    Bool map_installed;
+    int map_state;
+    long all_event_masks, your_event_mask, do_not_propagate_mask;
+    Bool override_redirect;
+    void *screen;
+} XWindowAttributes;
+
 typedef struct _XImage {
     int width, height, xoffset, format;
     char *data;
@@ -128,6 +143,14 @@ typedef struct {
     Time time;
 } XSelectionEvent;
 
+/* Its window is the owner. */
+typedef struct {
+    XLIB_EVENT_HEADER;
+    Window requestor;
+    Atom selection, target, property;
+    Time time;
+} XSelectionRequestEvent;
+
 typedef struct {
     XLIB_EVENT_HEADER;
     Atom message_type;
@@ -149,6 +172,7 @@ typedef union {
     XConfigureEvent xconfigure;
     XPropertyEvent xproperty;
     XSelectionEvent xselection;
+    XSelectionRequestEvent xselectionrequest;
     XClientMessageEvent xclient;
     long pad[24];
 } XEvent;
@@ -176,6 +200,7 @@ enum {
     MapNotify = 19,
     ConfigureNotify = 22,
     PropertyNotify = 28,
+    SelectionRequest = 30,
     SelectionNotify = 31,
     ClientMessage = 33,
     /* Crossing modes */
@@ -186,6 +211,7 @@ enum {
     XA_ATOM = 4,
     XA_CARDINAL = 6,
     XA_STRING = 31,
+    XA_WINDOW = 33,
     XA_WM_CLASS = 67,
     /* Others */
     ControlMask = 1 << 2,
@@ -201,6 +227,7 @@ enum {
     ZPixmap = 2,
     LSBFirst = 0,
     AllocNone = 0,
+    IsViewable = 2,
 };
 
 enum {
@@ -217,6 +244,7 @@ enum {
     CWBackPixmap = 1L << 0,
     CWBorderPixel = 1L << 3,
     CWBitGravity = 1L << 4,
+    CWOverrideRedirect = 1L << 9,
     CWEventMask = 1L << 11,
     CWColormap = 1L << 13,
 };

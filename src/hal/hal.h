@@ -26,11 +26,16 @@ typedef enum {
     HAL_CAPTURE_LOST,    /* a press ended without the button going up */
     HAL_CLOSE_REQUESTED, /* the user asked to close the window */
     HAL_ESCAPE,          /* the user pressed Escape in the window */
-    /* Files dragged in from another program (architecture 7.9). The backend
-       refuses anything else itself. */
-    HAL_FILES_MOVE,      /* x, y: they are over the window */
-    HAL_FILES_LEAVE,     /* they left the window, the drag was cancelled, or a drop gave no paths */
-    HAL_FILES_DROP       /* x, y, paths: they were dropped, which ends their drag as leaving does */
+    /* A drag over the window from the system (architecture 7.9): files from
+       another program, or the drag this process handed over with
+       drag_start, which own marks. The backend refuses anything else
+       itself. */
+    HAL_DRAG_MOVE,       /* x, y, own, copy: it is over the window */
+    HAL_DRAG_LEAVE,      /* it left the window, was cancelled, or a drop of files gave no paths */
+    HAL_DRAG_DROP,       /* x, y, own, copy, and paths unless own: it was dropped, which ends it over
+                            the window as leaving does */
+    HAL_DRAG_ENDED       /* the drag drag_start handed over ended, however it did; window is the one it
+                            was handed over from, which may have closed since */
 } hal_event_type;
 
 typedef struct {
@@ -42,9 +47,11 @@ typedef struct {
     float scale;       /* device pixels per logical unit */
     float x, y;        /* in logical units, from the content's top left */
     double time;       /* of a window event, in seconds, all from one steady clock; only differences count */
-    bool copy;         /* of a pointer event: the copy key, Option on macOS and Ctrl elsewhere, is held */
+    bool copy;         /* of a pointer or drag event: the copy key, Option on macOS and Ctrl elsewhere, is
+                          held; always false for files from another program */
+    bool own;          /* of a drag event: it is this process's own drag, from drag_start */
     bool maximized;
-    /* Of HAL_FILES_DROP: at least one absolute path, in UTF-8 and the
+    /* Of HAL_DRAG_DROP of files: at least one absolute path, in UTF-8 and the
        system's own form, of a file or folder. Valid during the handler. */
     const hud_str *paths;
     size_t path_count;
@@ -112,15 +119,30 @@ typedef struct hal_platform {
     void (*window_control)(hal_window *window, hal_control control);
     /* Shows the cursor over the content, from now on and also while a
        button is held, until changed. The window's own resize edges keep
-       their cursors. While files from another program are over the window,
-       the system shows its own, and the last one asked for tells it whether
-       they can be dropped there: HAL_CURSOR_COPY or HAL_CURSOR_MOVE for yes.
-       The system is then always told they would be copied. */
+       their cursors. While a drag from the system is over the window, the
+       system shows its own, and the last one asked for tells it whether the
+       drag can be dropped there: HAL_CURSOR_COPY or HAL_CURSOR_MOVE for yes.
+       Another program is then always told its files would be copied. */
     void (*window_cursor)(hal_window *window, hal_cursor cursor);
     /* Asks for HAL_PAINT after this many seconds, or at the display's next
        frame for 0, also while the system moves or resizes the window. It
        replaces a wake of the window asked for before and not yet come. */
     void (*window_wake)(hal_window *window, double seconds);
+
+    /* Hands the drag under way in the window, whose primary button is held,
+       to the system, which runs it until HAL_DRAG_ENDED, also over this
+       process's own windows, where it arrives as drag events marked own.
+       Other programs are offered the files at these absolute paths, in UTF-8
+       and the system's own form, as a copy and never a move, or nothing if
+       there are none. The picture, shown at the pointer, is width x height
+       pixels as window_present takes them, with alpha, at the window's
+       scale, with the pointer at x, y from its top left, which may be outside
+       it. It may be empty. Everything is
+       copied. HAL_DRAG_ENDED always follows, also if the drag cannot start
+       or the window closes meanwhile, and drag_start is not called again
+       before it. */
+    void (*drag_start)(hal_window *window, const hud_str *paths, size_t path_count, const uint32_t *pixels,
+                       int width, int height, int x, int y);
 
     /* Whether the user asked the system for less animation, now. */
     bool (*reduce_motion)(void);

@@ -74,6 +74,7 @@ typedef enum {
     HUD_KEY_DRAG,         /* a kind */
     HUD_KEY_DROP,         /* kinds, each followed by a NUL byte */
     HUD_KEY_DRAG_LABEL, HUD_KEY_DROP_BETWEEN,
+    HUD_KEY_DRAG_FILES,   /* paths, each followed by a NUL byte */
     HUD_KEY_OPEN_SIZE, HUD_KEY_OPEN, HUD_KEY_OPEN_AS, HUD_KEY_OPEN_ON, /* for a child of a dock */
     HUD_KEY_ON_OPEN_CHANGED,
     /* Internal: never set or read by the host. */
@@ -104,6 +105,7 @@ typedef enum {
     HUD_PROPERTY_OPACITY,   /* a number from 0 to 1 */
     HUD_PROPERTY_KIND,      /* a kind of drag: a non-empty string without NUL, not starting with "hud." */
     HUD_PROPERTY_KINDS,     /* a list of kinds, which may also have HUD_KIND_FILES, kept as under HUD_KEY_DROP */
+    HUD_PROPERTY_PATHS,     /* a list of one or more absolute paths without NUL, kept as kinds are */
     HUD_PROPERTY_AREA,      /* a hud_area, given by name */
     HUD_PROPERTY_OPEN_AS,   /* a hud_open_as, given by name */
     HUD_PROPERTY_OPEN_ON,   /* a hud_open_on, given by name */
@@ -225,7 +227,7 @@ typedef struct {
 } hud_clip;
 
 /* Finds a property of this type, including those every type has (width,
-   height, grow, margin, opacity, drag, drop and drag_label, area,
+   height, grow, margin, opacity, drag, drop, drag_label and drag_files, area,
    resizable, min, max, open_size, open, open_as and open_on, which only a
    child of a dock may have, and x and y, which only a child of a canvas
    may have).

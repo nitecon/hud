@@ -7,6 +7,7 @@
 #include "widgets.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 /* How a dragged source is drawn: in its place, and its copy at the pointer. */
 #define DRAGGED_OPACITY 0.4f
@@ -29,18 +30,26 @@ static size_t index_of(const hud_placed *placed, size_t count, hud_handle node)
     return i;
 }
 
+/* The source of what is dragged in the window: none for files from
+   another program. */
+static hud_handle drag_source(const app *a, const app_window *w)
+{
+    if (w->over == OVER_OWN)
+        return a->handed ? a->handed_source : HUD_NO_HANDLE;
+    return w->over == OVER_FILES ? HUD_NO_HANDLE : w->source;
+}
+
 hud_str app_drag_kind(app *a, const app_window *w)
 {
-    if (w->files)
+    if (w->over == OVER_FILES)
         return HUD_STR(HUD_KIND_FILES);
-    const hud_value *kind = store_get(a->store, w->source, HUD_KEY_DRAG);
+    const hud_value *kind = store_get(a->store, drag_source(a, w), HUD_KEY_DRAG);
     return kind && kind->type == HUD_VALUE_STRING ? kind->as.string : (hud_str){"", 0};
 }
 
 app_drop app_drop_at(app *a, const app_window *w, const hud_placed *placed, size_t count)
 {
-    /* Files have no source here. */
-    hud_handle source = w->files ? HUD_NO_HANDLE : w->source;
+    hud_handle source = drag_source(a, w);
     app_drop d = {.target = input_drop_target(a->store, placed, count, w->x, w->y, app_drag_kind(a, w), source)};
     d.index = index_of(placed, count, d.target);
     const hud_value *between = store_get(a->store, d.target, HUD_KEY_DROP_BETWEEN);
@@ -77,18 +86,36 @@ static bool paint_nodes(app *a, const hud_placed *placed, size_t from, size_t to
     return complete;
 }
 
+/* Paints above everything the source's copy, or its label, for the pointer
+   at x, y. Returns false if the text atlas filled up. */
+static bool paint_dragged(app *a, const app_window *w, const hud_placed *placed, size_t count, size_t source, float x,
+                          float y)
+{
+    const hud_value *label = store_get(a->store, w->source, HUD_KEY_DRAG_LABEL);
+    if (label && label->type == HUD_VALUE_STRING) {
+        paint_lift(a->paint, count, 0, 0);
+        return primitives_draw_drag_label(a->paint, a->text, x, y, label->as.string);
+    }
+    paint_lift(a->paint, source, x - w->press_x, y - w->press_y);
+    return paint_nodes(a, placed, source, layout_end(a->layout, source), source, COPY_OPACITY);
+}
+
 /* Paints the window, with its drag if one is under way: the source faded in
    its place, the mark of where it would be dropped, and above everything
-   its copy, or its label, at the pointer. Files from another program get
-   only the mark, as the system draws them. Returns false if the text atlas
-   filled up. */
+   its copy, or its label, at the pointer. A drag from the system over the
+   window gets only the mark, as the system draws what is dragged, and the
+   source of the drag handed over stays faded. Returns false if the text
+   atlas filled up. */
 static bool paint_window(app *a, const app_window *w, const hud_placed *placed, size_t count, float scale)
 {
     paint_begin(a->paint, scale);
-    bool files = w && w->files;
-    size_t source = w && w->drag == DRAG_DRAGGING && !files ? index_of(placed, count, w->source) : count;
+    bool dragging = w && w->drag == DRAG_DRAGGING;
+    size_t source = dragging ? index_of(placed, count, w->source)
+                    : w && a->handed ? index_of(placed, count, a->handed_source)
+                                     : count;
     bool complete = paint_nodes(a, placed, 0, count, source, DRAGGED_OPACITY);
-    if (source == count && !files)
+    bool over = w && w->over != OVER_NOTHING;
+    if (!over && !(dragging && source < count))
         return complete;
 
     app_drop drop = app_drop_at(a, w, placed, count);
@@ -96,16 +123,9 @@ static bool paint_window(app *a, const app_window *w, const hud_placed *placed, 
         primitives_draw_drop_line(a->paint, placed, drop.index, drop.line);
     else if (drop.index < count)
         primitives_draw_drop_target(a->store, a->paint, placed, drop.index);
-    if (files)
+    if (over)
         return complete;
-
-    const hud_value *label = store_get(a->store, w->source, HUD_KEY_DRAG_LABEL);
-    if (label && label->type == HUD_VALUE_STRING) {
-        paint_lift(a->paint, count, 0, 0);
-        return primitives_draw_drag_label(a->paint, a->text, w->x, w->y, label->as.string) && complete;
-    }
-    paint_lift(a->paint, source, w->x - w->press_x, w->y - w->press_y);
-    return paint_nodes(a, placed, source, layout_end(a->layout, source), source, COPY_OPACITY) && complete;
+    return paint_dragged(a, w, placed, count, source, w->x, w->y) && complete;
 }
 
 uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height, bool final,
@@ -133,6 +153,50 @@ uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height
     for (size_t i = 0; i < pixel_count; i++)
         pixels[i] = background;
     software_draw(pixels, width, height, list, count, clips, atlas.pixels, atlas.width);
+    return pixels;
+}
+
+uint32_t *app_drag_picture(app *a, const app_window *w, int *width, int *height, int *x, int *y)
+{
+    size_t count;
+    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, false, &count);
+    size_t source = index_of(placed, count, w->source);
+    int full_width = source < count ? w->width : 0, full_height = source < count ? w->height : 0;
+    /* As app_draw does when the atlas fills up. */
+    for (int tries = 0; tries < 2 && full_width > 0; tries++) {
+        paint_begin(a->paint, w->scale);
+        if (paint_dragged(a, w, placed, count, source, w->press_x, w->press_y))
+            break;
+        text_clear_atlas(a->text);
+    }
+    size_t list_count, clip_count;
+    const hud_draw *list = paint_list(a->paint, &list_count);
+    const hud_clip *clips = paint_clips(a->paint, &clip_count);
+    text_atlas atlas = text_get_atlas(a->text);
+    size_t pixel_count = (size_t)full_width * (size_t)full_height;
+    uint32_t *pixels = hud_realloc(NULL, pixel_count ? pixel_count : 1, sizeof *pixels);
+    for (size_t i = 0; i < pixel_count; i++)
+        pixels[i] = 0;
+    if (pixel_count)
+        software_draw(pixels, full_width, full_height, list, list_count, clips, atlas.pixels, atlas.width);
+
+    /* Cut to the pixels that show. */
+    int left = full_width, top = full_height, right = 0, bottom = 0;
+    for (int py = 0; py < full_height; py++)
+        for (int px = 0; px < full_width; px++)
+            if (pixels[(size_t)py * (size_t)full_width + (size_t)px] >> 24) {
+                left = px < left ? px : left;
+                right = px + 1 > right ? px + 1 : right;
+                top = py < top ? py : top;
+                bottom = py + 1;
+            }
+    *width = right > left ? right - left : 0;
+    *height = right > left ? bottom - top : 0;
+    for (int py = 0; py < *height; py++)
+        memmove(pixels + (size_t)py * (size_t)*width, pixels + (size_t)(top + py) * (size_t)full_width + (size_t)left,
+                (size_t)*width * sizeof *pixels);
+    *x = (int)(w->press_x * w->scale) - left;
+    *y = (int)(w->press_y * w->scale) - top;
     return pixels;
 }
 

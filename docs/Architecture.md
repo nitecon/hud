@@ -551,6 +551,7 @@ Dragging has a source, a target and a **kind**, a name the host makes up, such a
 | `"drag": "file"` | any node | The user can drag it, as this kind |
 | `"drop": ["file"]` | any node | These kinds can be dropped on it |
 | `"drop_between": true` | `row`, `column`, `list` | A drop lands between two children rather than on the whole |
+| `"drag_files": ["/home/ann/Notes.txt"]` | a node with `drag` | Other programs it is dropped on get these files |
 
 **hud runs the drag and the host decides the result.** hud draws a faded copy of the source beside the pointer, highlights the target under it or shows a line where the drop would land, scrolls areas near their edges, and shows whether a drop is possible. On release the target gets one event, and nothing in the view moves until the host patches it:
 
@@ -579,7 +580,19 @@ Dragging has a source, a target and a **kind**, a name the host makes up, such a
 - `action` is always `copy`. hud tells the other program that the files were copied, never moved, because a program told that its files moved may delete them. Moving them is up to the host.
 - On Linux this works under X11. A list of files too long for the other program to send in one piece is refused.
 
-Dragging between two hud windows, and dragging files out to another program, for which the source would have `drag_files`, a list of paths, are not built yet. They would use the same OS mechanism.
+**Between windows, and out to other programs.** When a drag leaves its window, hud hands it to the OS, which carries it on until the button is released or Escape is pressed. Over any window of the same hud, also its own, it drops as within one window. The event goes to the target's window, and names the source's window as `source_window` when that is another:
+
+```json
+{"jsonrpc":"2.0","method":"event","params":{
+  "window":"notes","revision":46,"node":"todo","type":"drop",
+  "kind":"card","source":"card-3","source_window":"main","before":"card-7","action":"move"}}
+```
+
+- IDs are only unique within a window, so `source` is the source's ID in `source_window`. A move between windows, also onto a `drop_between` target, is for the host to carry out: it removes the source from one window and inserts it in the other.
+- While the drag is outside its window the OS draws it, from the same faded copy or `drag_label`. The source stays faded until the drag ends.
+- Over another program, only a source with `drag_files` can be dropped, and the program gets the files, always as a copy. hud sends no event for it, as the files are the program's to handle. The paths must be absolute and in the OS's own form, and hud does not check that they exist.
+- Another hud is another program: it takes only the files.
+- On Linux this works under X11, through XDND.
 
 Names starting with `hud.` are reserved for kinds that hud defines. A source may use none of them, and a target only `hud.files`.
 

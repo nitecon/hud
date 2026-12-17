@@ -51,7 +51,8 @@ hud_str session_resized(hud_session *session, hud_handle node, float width, floa
 hud_str session_open_changed(hud_session *session, hud_handle node, bool open);
 
 /* The source, a node with drag, was dropped on the target, which accepts
-   its kind: copied, or else moved. With between, the target is a row or
+   its kind: copied, or else moved. The source may be in another window,
+   which the event then names as well. With between, the target is a row or
    column with drop_between, and the drop lands before the child before, or
    at the end for HUD_NO_HANDLE; a child without an ID is named by the next
    one that has one. Nothing if either node is gone. */

@@ -524,6 +524,7 @@ typedef struct {
     IDataObject object;
     const wchar_t *files; /* each ended by a NUL, and the list by another; NULL for text only */
     size_t size;          /* of files, in bytes */
+    DWORD process;        /* if not 0, it is marked as a hud process's drag */
 } data;
 
 static HRESULT STDMETHODCALLTYPE data_query(IDataObject *object, REFIID id, void **out)
@@ -549,17 +550,32 @@ static ULONG STDMETHODCALLTYPE data_release(IDataObject *object)
     return 1;
 }
 
-static bool offers(const data *d, const FORMATETC *format)
+/* The format of hud's mark. */
+static CLIPFORMAT hud_format(void)
 {
-    return d->files && format->cfFormat == CF_HDROP && (format->tymed & TYMED_HGLOBAL);
+    return (CLIPFORMAT)RegisterClipboardFormatW(L"hud drag");
 }
 
-/* A new DROPFILES each time, as the caller releases it. */
+static bool offers(const data *d, const FORMATETC *format)
+{
+    return (format->tymed & TYMED_HGLOBAL) &&
+           ((d->files && format->cfFormat == CF_HDROP) || (d->process && format->cfFormat == hud_format()));
+}
+
+/* A new DROPFILES, or mark, each time, as the caller releases it. */
 static HRESULT STDMETHODCALLTYPE data_get(IDataObject *object, FORMATETC *format, STGMEDIUM *medium)
 {
     const data *d = (const data *)object;
     if (!offers(d, format))
         return DV_E_FORMATETC;
+    if (format->cfFormat == hud_format()) {
+        HGLOBAL mark = GlobalAlloc(GHND, sizeof d->process);
+        CHECK(mark);
+        memcpy(GlobalLock(mark), &d->process, sizeof d->process);
+        GlobalUnlock(mark);
+        *medium = (STGMEDIUM){.tymed = TYMED_HGLOBAL, .hGlobal = mark};
+        return S_OK;
+    }
     HGLOBAL global = GlobalAlloc(GHND, sizeof(DROPFILES) + d->size);
     CHECK(global);
     DROPFILES *drop = GlobalLock(global);
@@ -654,25 +670,40 @@ static POINTL screen_point(int x, int y)
     return (POINTL){at.x, at.y};
 }
 
-static DWORD enter(IDropTarget *target, data *d, DWORD allowed, int x, int y)
+static DWORD enter_object(IDropTarget *target, IDataObject *object, DWORD allowed, DWORD keys, POINTL at)
 {
     DWORD effect = allowed;
-    CHECK(IDropTarget_DragEnter(target, &d->object, MK_LBUTTON, screen_point(x, y), &effect) == S_OK);
+    CHECK(IDropTarget_DragEnter(target, object, keys, at, &effect) == S_OK);
     return effect;
+}
+
+static DWORD over_at(IDropTarget *target, DWORD keys, POINTL at)
+{
+    DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+    CHECK(IDropTarget_DragOver(target, keys, at, &effect) == S_OK);
+    return effect;
+}
+
+static DWORD drop_object(IDropTarget *target, IDataObject *object, DWORD keys, POINTL at)
+{
+    DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+    CHECK(IDropTarget_Drop(target, object, keys, at, &effect) == S_OK);
+    return effect;
+}
+
+static DWORD enter(IDropTarget *target, data *d, DWORD allowed, int x, int y)
+{
+    return enter_object(target, &d->object, allowed, MK_LBUTTON, screen_point(x, y));
 }
 
 static DWORD over(IDropTarget *target, int x, int y)
 {
-    DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
-    CHECK(IDropTarget_DragOver(target, MK_LBUTTON, screen_point(x, y), &effect) == S_OK);
-    return effect;
+    return over_at(target, MK_LBUTTON, screen_point(x, y));
 }
 
 static DWORD drop(IDropTarget *target, data *d, int x, int y)
 {
-    DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
-    CHECK(IDropTarget_Drop(target, &d->object, 0, screen_point(x, y), &effect) == S_OK);
-    return effect;
+    return drop_object(target, &d->object, 0, screen_point(x, y));
 }
 
 static void CALLBACK check_files(HWND hwnd, UINT message, UINT_PTR id, DWORD time)
@@ -785,7 +816,7 @@ static void files_handler(void *context, const hal_event *e)
             SetTimer(NULL, 0, 10, check_files);
         f.scale = e->scale;
         break;
-    case HAL_FILES_MOVE:
+    case HAL_DRAG_MOVE:
         f.moves++;
         f.x = e->x;
         f.y = e->y;
@@ -793,11 +824,11 @@ static void files_handler(void *context, const hal_event *e)
         if (f.close_on_move)
             p->window_close(f.window);
         break;
-    case HAL_FILES_LEAVE:
+    case HAL_DRAG_LEAVE:
         f.leaves++;
         p->window_cursor(f.window, HAL_CURSOR_ARROW);
         break;
-    case HAL_FILES_DROP: {
+    case HAL_DRAG_DROP: {
         f.drops++;
         f.x = e->x;
         f.y = e->y;
@@ -827,6 +858,258 @@ static void test_files(void)
     put(f.write, "x");
     CHECK(p->run(in, files_handler, NULL, &f));
     CHECK(f.ended && f.moves == 7);
+    fclose(in);
+}
+
+/* Drags handed to the system. The test stands in for DoDragDrop: it drives
+   the data and source that drag_start made, and the windows' drop targets,
+   as OLE would, so no real drag takes place and nothing leaves the test's
+   own windows. A drag from window a is dropped on b and on a itself, then
+   one without files or picture is cancelled, one loses both windows on the
+   way, and one is ended by stop. */
+static struct {
+    HANDLE write;
+    hal_window *a, *b, *c;
+    HWND a_hwnd, b_hwnd;
+    float scale;
+    int resized, step, ends;
+    hal_cursor answer;
+    int moves, leaves, drops, inputs;
+    hud_handle window; /* of the last drag event */
+    bool own, copy;
+    float x, y;
+    char paths[256];
+} g;
+
+static const hud_handle a_node = {7, 1}, b_node = {8, 1}, c_node = {9, 1};
+
+/* A point of a window's content on the screen. */
+static POINTL point_in(HWND hwnd, int x, int y)
+{
+    POINT at = {x, y};
+    ClientToScreen(hwnd, &at);
+    return (POINTL){at.x, at.y};
+}
+
+/* The visible picture of the drag, or NULL. */
+static HWND find_picture(void)
+{
+    for (HWND hwnd = FindWindowExW(NULL, NULL, L"hud", NULL); hwnd; hwnd = FindWindowExW(NULL, hwnd, L"hud", NULL))
+        if ((GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) && GetWindowThreadProcessId(hwnd, NULL) ==
+                                                                          GetCurrentThreadId())
+            return hwnd;
+    return NULL;
+}
+
+/* The files the data offers, each followed by |. */
+static void offered_files(IDataObject *object, char *text, size_t size)
+{
+    FORMATETC format = {CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM medium;
+    text[0] = 0;
+    if (IDataObject_GetData(object, &format, &medium) != S_OK)
+        return;
+    HDROP files = (HDROP)medium.hGlobal;
+    size_t len = 0;
+    for (UINT i = 0, count = DragQueryFileW(files, 0xFFFFFFFF, NULL, 0); i < count; i++) {
+        wchar_t name[MAX_PATH];
+        CHECK(DragQueryFileW(files, i, name, MAX_PATH) > 0);
+        len += (size_t)WideCharToMultiByte(CP_UTF8, 0, name, -1, text + len, (int)(size - len - 1), NULL, NULL) - 1;
+        text[len++] = '|';
+        text[len] = 0;
+    }
+    ReleaseStgMedium(&medium);
+}
+
+static long fake_drag(void *object_pointer, void *source_pointer, unsigned long allowed, unsigned long *effect)
+{
+    IDataObject *object = object_pointer;
+    IDropSource *source = source_pointer;
+    CHECK(allowed == DROPEFFECT_COPY && effect);
+    /* As OLE's loop, other messages are still handled, input among them. */
+    int inputs = g.inputs;
+    put(g.write, "y");
+    MSG msg;
+    while (g.inputs == inputs && GetMessageW(&msg, NULL, 0, 0) > 0)
+        DispatchMessageW(&msg);
+    IDropTarget *a = GetPropW(g.a_hwnd, L"OleDropTargetInterface"), *b = GetPropW(g.b_hwnd, L"OleDropTargetInterface");
+    CHECK(a && b);
+    char files[256];
+    offered_files(object, files, sizeof files);
+
+    if (g.step == 1) {
+        /* Only files go to other programs, with the picture at the pointer. */
+        CHECK(strcmp(files, "C:\\My Files\\caf\xC3\xA9 100%.txt|D:\\folder|\\\\server\\share\\x y|") == 0);
+        CHECK(IDropSource_QueryContinueDrag(source, FALSE, MK_LBUTTON) == S_OK);
+        CHECK(IDropSource_QueryContinueDrag(source, FALSE, MK_LBUTTON | MK_CONTROL) == S_OK);
+        CHECK(IDropSource_QueryContinueDrag(source, FALSE, 0) == DRAGDROP_S_DROP);
+        CHECK(IDropSource_QueryContinueDrag(source, TRUE, MK_LBUTTON) == DRAGDROP_S_CANCEL);
+        HWND picture = find_picture();
+        CHECK(picture && IsWindowVisible(picture));
+        CHECK((GetWindowLongW(picture, GWL_EXSTYLE) & (WS_EX_LAYERED | WS_EX_TOPMOST)) == (WS_EX_LAYERED | WS_EX_TOPMOST));
+        POINT before, after;
+        RECT r;
+        GetCursorPos(&before);
+        CHECK(IDropSource_GiveFeedback(source, DROPEFFECT_NONE) == DRAGDROP_S_USEDEFAULTCURSORS);
+        GetCursorPos(&after);
+        CHECK(GetWindowRect(picture, &r) && r.right - r.left == 4 && r.bottom - r.top == 3);
+        CHECK((r.left == before.x - 1 && r.top == before.y - 2) || (r.left == after.x - 1 && r.top == after.y - 2));
+
+        /* Over b: its own kind of drag, whose cursor shows, moved or
+           copied as the copy key says, and always offered as a copy. */
+        g.answer = HAL_CURSOR_MOVE;
+        CHECK(enter_object(b, object, DROPEFFECT_COPY, MK_LBUTTON, point_in(g.b_hwnd, 10, 20)) == DROPEFFECT_COPY);
+        CHECK(g.moves == 1 && g.own && !g.copy && hud_handle_equal(g.window, b_node));
+        CHECK(same(g.x, 10.5f / g.scale) && same(g.y, 20.5f / g.scale));
+        CHECK(IDropSource_GiveFeedback(source, DROPEFFECT_COPY) == S_OK);
+        CHECK(GetCursor() == LoadCursorW(NULL, (const wchar_t *)IDC_ARROW));
+        g.answer = HAL_CURSOR_NOT_ALLOWED;
+        CHECK(over_at(b, MK_LBUTTON | MK_CONTROL, point_in(g.b_hwnd, 30, 40)) == DROPEFFECT_NONE);
+        CHECK(g.moves == 2 && g.own && g.copy);
+        CHECK(IDropSource_GiveFeedback(source, DROPEFFECT_NONE) == S_OK);
+        CHECK(GetCursor() == LoadCursorW(NULL, (const wchar_t *)IDC_NO));
+        g.answer = HAL_CURSOR_COPY;
+        CHECK(over_at(b, MK_LBUTTON, point_in(g.b_hwnd, 30, 40)) == DROPEFFECT_COPY);
+        CHECK(IDropTarget_DragLeave(b) == S_OK);
+        CHECK(g.leaves == 1 && IDropSource_GiveFeedback(source, DROPEFFECT_NONE) == DRAGDROP_S_USEDEFAULTCURSORS);
+        CHECK(enter_object(b, object, DROPEFFECT_COPY, MK_LBUTTON, point_in(g.b_hwnd, 10, 20)) == DROPEFFECT_COPY);
+        CHECK(drop_object(b, object, MK_CONTROL, point_in(g.b_hwnd, 50, 60)) == DROPEFFECT_COPY);
+        CHECK(g.drops == 1 && g.own && g.copy && hud_handle_equal(g.window, b_node) && g.paths[0] == 0);
+        CHECK(same(g.x, 50.5f / g.scale) && same(g.y, 60.5f / g.scale));
+
+        /* Back over a, where it came from, and dropped where it was refused. */
+        g.answer = HAL_CURSOR_MOVE;
+        CHECK(enter_object(a, object, DROPEFFECT_COPY, MK_LBUTTON, point_in(g.a_hwnd, 10, 20)) == DROPEFFECT_COPY);
+        CHECK(g.moves == 5 && g.own && hud_handle_equal(g.window, a_node));
+        CHECK(drop_object(a, object, 0, point_in(g.a_hwnd, 10, 20)) == DROPEFFECT_COPY);
+        CHECK(g.drops == 2 && g.own && !g.copy && hud_handle_equal(g.window, a_node));
+        g.answer = HAL_CURSOR_NOT_ALLOWED;
+        CHECK(enter_object(a, object, DROPEFFECT_COPY, MK_LBUTTON, point_in(g.a_hwnd, 10, 20)) == DROPEFFECT_NONE);
+        CHECK(drop_object(a, object, 0, point_in(g.a_hwnd, 10, 20)) == DROPEFFECT_NONE);
+        CHECK(g.drops == 3);
+
+        /* Another hud process's drag counts only by its files. */
+        g.answer = HAL_CURSOR_COPY;
+        data other = FILE_LIST(L"C:\\a.txt\0");
+        other.process = GetCurrentProcessId() + 1;
+        CHECK(enter(b, &other, DROPEFFECT_COPY, 10, 20) == DROPEFFECT_COPY);
+        CHECK(g.moves == 7 && !g.own);
+        CHECK(drop_object(b, &other.object, MK_CONTROL, point_in(g.b_hwnd, 10, 20)) == DROPEFFECT_COPY);
+        CHECK(g.drops == 4 && !g.own && !g.copy && strcmp(g.paths, "C:\\a.txt|") == 0);
+        data mark_only = files_with(NULL, 0);
+        mark_only.process = other.process;
+        CHECK(enter(b, &mark_only, DROPEFFECT_COPY, 10, 20) == DROPEFFECT_NONE);
+        CHECK(drop(b, &mark_only, 10, 20) == DROPEFFECT_NONE);
+        CHECK(g.moves == 7 && g.drops == 4);
+        return DRAGDROP_S_DROP;
+    }
+    if (g.step == 2) {
+        /* Without files other programs are offered nothing, and without a
+           picture none is shown. */
+        CHECK(files[0] == 0 && !find_picture());
+        CHECK(IDropSource_QueryContinueDrag(source, TRUE, MK_LBUTTON) == DRAGDROP_S_CANCEL);
+        return DRAGDROP_S_CANCEL;
+    }
+    if (g.step == 3) {
+        /* Both windows close on the way. */
+        CHECK(strcmp(files, "C:\\x|") == 0);
+        g.answer = HAL_CURSOR_COPY;
+        CHECK(enter_object(b, object, DROPEFFECT_COPY, MK_LBUTTON, point_in(g.b_hwnd, 10, 20)) == DROPEFFECT_COPY);
+        IDropTarget_AddRef(b);
+        p->window_close(g.a);
+        p->window_close(g.b);
+        CHECK(IDropSource_GiveFeedback(source, DROPEFFECT_COPY) == DRAGDROP_S_USEDEFAULTCURSORS);
+        int moves = g.moves, drops = g.drops;
+        CHECK(over_at(b, MK_LBUTTON, (POINTL){0, 0}) == DROPEFFECT_NONE);
+        CHECK(drop_object(b, object, 0, (POINTL){0, 0}) == DROPEFFECT_NONE);
+        CHECK(g.moves == moves && g.drops == drops);
+        IDropTarget_Release(b);
+        return DRAGDROP_S_DROP;
+    }
+    /* stop ends it, and run. */
+    CHECK(IDropSource_QueryContinueDrag(source, FALSE, MK_LBUTTON) == S_OK);
+    p->stop();
+    CHECK(IDropSource_QueryContinueDrag(source, FALSE, MK_LBUTTON) == DRAGDROP_S_CANCEL);
+    return DRAGDROP_S_CANCEL;
+}
+
+static void drag_handler(void *context, const hal_event *e)
+{
+    static const uint32_t pixels[12] = {0x80800000, 0x80800000, 0x80800000, 0x80800000, 0x80800000, 0x80800000,
+                                        0x80800000, 0x80800000, 0x80800000, 0x80800000, 0x80800000, 0x80800000};
+    static const hud_str paths[] = {
+        {"C:\\My Files\\caf\xC3\xA9 100%.txt", 26}, {"D:\\folder", 9}, {"\\\\server\\share\\x y", 18}};
+    CHECK(context == &g);
+    switch (e->type) {
+    case HAL_INPUT:
+        g.inputs++;
+        if (g.inputs > 1)
+            break;
+        g.a = p->window_open(a_node, HUD_STR("hud test_win32 drag a"), 200, 100, true, false);
+        g.b = p->window_open(b_node, HUD_STR("hud test_win32 drag b"), 200, 100, true, false);
+        g.a_hwnd = FindWindowW(L"hud", L"hud test_win32 drag a");
+        g.b_hwnd = FindWindowW(L"hud", L"hud test_win32 drag b");
+        CHECK(g.a && g.b && g.a_hwnd && g.b_hwnd);
+        break;
+    case HAL_RESIZED:
+        g.scale = e->scale;
+        if (++g.resized == 2) {
+            g.step = 1;
+            p->drag_start(g.a, paths, 3, pixels, 4, 3, 1, 2);
+            CHECK(g.ends == 0); /* not inside the call */
+        }
+        break;
+    case HAL_DRAG_MOVE:
+    case HAL_DRAG_LEAVE:
+    case HAL_DRAG_DROP: {
+        g.window = e->window;
+        g.own = e->own;
+        g.copy = e->copy;
+        g.x = e->x;
+        g.y = e->y;
+        g.moves += e->type == HAL_DRAG_MOVE;
+        g.leaves += e->type == HAL_DRAG_LEAVE;
+        g.drops += e->type == HAL_DRAG_DROP;
+        size_t len = 0;
+        for (size_t i = 0; i < e->path_count; i++)
+            len += (size_t)snprintf(g.paths + len, sizeof g.paths - len, "%.*s|", (int)e->paths[i].len, e->paths[i].data);
+        g.paths[len] = 0;
+        p->window_cursor(hud_handle_equal(e->window, a_node) ? g.a : g.b,
+                         e->type == HAL_DRAG_MOVE ? g.answer : HAL_CURSOR_ARROW);
+        break;
+    }
+    case HAL_DRAG_ENDED:
+        g.ends++;
+        CHECK(g.ends == g.step && hud_handle_equal(e->window, g.step == 4 ? c_node : a_node));
+        CHECK(!find_picture());
+        g.step++;
+        if (g.step == 2) {
+            p->drag_start(g.a, NULL, 0, NULL, 0, 0, 0, 0);
+        } else if (g.step == 3) {
+            static const hud_str one = {"C:\\x", 4};
+            p->drag_start(g.a, &one, 1, pixels, 4, 3, 0, 0);
+        } else if (g.step == 4) {
+            /* From a window that has not been shown yet. */
+            g.c = p->window_open(c_node, HUD_STR("hud test_win32 drag c"), 200, 100, true, false);
+            g.a_hwnd = g.b_hwnd = FindWindowW(L"hud", L"hud test_win32 drag c");
+            CHECK(g.c && g.a_hwnd);
+            p->drag_start(g.c, NULL, 0, pixels, 4, 3, 0, 0);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static void test_drag(void)
+{
+    win32_drag_loop = fake_drag;
+    FILE *in = pipe_input(&g.write);
+    put(g.write, "x");
+    CHECK(p->run(in, drag_handler, NULL, &g));
+    CHECK(g.ends == 4 && g.step == 5 && g.inputs == 5);
+    p->window_close(g.c);
+    CloseHandle(g.write);
     fclose(in);
 }
 
@@ -1040,6 +1323,7 @@ int main(void)
     test_no_title_bar();
     test_wake();
     test_files();
+    test_drag();
     test_transparent();
     return 0;
 }

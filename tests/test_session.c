@@ -131,9 +131,14 @@ static hud_handle node(const char *window_name, const char *id)
     return store_find(store, window(window_name), (hud_str){id, strlen(id)});
 }
 
+static const hud_value *value_in(const char *window_name, const char *id, hud_key key)
+{
+    return store_get(store, node(window_name, id), (uint16_t)key);
+}
+
 static const hud_value *value(const char *id, hud_key key)
 {
-    return store_get(store, node("main", id), (uint16_t)key);
+    return value_in("main", id, key);
 }
 
 /* The IDs of a node's children, separated by commas. */
@@ -1500,6 +1505,51 @@ static void test_drag_and_drop(void)
     EVENT(session_drop_files(session, node("main", "c"), false, unnamed, paths, 1), line);
     EVENT(session_drop_files(session, list, false, HUD_NO_HANDLE, paths, 0), "");
     EVENT(session_drop_files(session, HUD_NO_HANDLE, false, HUD_NO_HANDLE, paths, 1), "");
+
+    /* A source from another window, which has IDs of its own, and the
+       files it drags to other programs: one or more absolute paths in the
+       system's own form. */
+#ifdef _WIN32
+#define ABSOLUTE "C:\\\\a b\\\\caf\xC3\xA9 100%"
+#define SHARE "\\\\\\\\server\\\\x"
+#define STORED "C:\\a b\\caf\xC3\xA9 100%\0\\\\server\\x"
+#define RELATIVE "/tmp/x"
+#else
+#define ABSOLUTE "/a b/caf\xC3\xA9 100%"
+#define SHARE "/"
+#define STORED "/a b/caf\xC3\xA9 100%\0/"
+#define RELATIVE "C:\\\\x"
+#endif
+    OK("window.open", "{'window':'other','title':'Other','width':100,'height':100}", "{'revision':4}");
+    OK("view.set", "{'window':'other','root':{'type':'row','children':[{'type':'panel','id':'a','drag':'card',"
+                   "'drag_files':['" ABSOLUTE "','" SHARE "']}]}}", "{'revision':8}");
+    const hud_value *files = value_in("other", "a", HUD_KEY_DRAG_FILES);
+    CHECK(files && files->type == HUD_VALUE_STRING && files->as.string.len == sizeof STORED &&
+          memcmp(files->as.string.data, STORED, sizeof STORED) == 0);
+#define FILES_FAIL(files, at, message) \
+    FAIL("view.patch", "{'window':'other','ops':[{'op':'set','node':'a','props':{'drag_files':" files "}}]}", \
+         "ops[0].props.drag_files" at ": " message)
+    FILES_FAIL("[]", "", "must be a list of one or more absolute paths, or null");
+    FILES_FAIL("'" ABSOLUTE "'", "", "must be a list of one or more absolute paths, or null");
+    FILES_FAIL("['" ABSOLUTE "','x']", "[1]", "must be an absolute path");
+    FILES_FAIL("['" RELATIVE "']", "[0]", "must be an absolute path");
+    FILES_FAIL("['']", "[0]", "must be an absolute path");
+    FILES_FAIL("[1]", "[0]", "must be an absolute path");
+    FILES_FAIL("[['" ABSOLUTE "']]", "[0]", "must be an absolute path");
+    FILES_FAIL("['" ABSOLUTE "\\u0000']", "[0]", "must not contain a NUL character");
+#ifdef _WIN32
+    FILES_FAIL("['\\\\x']", "[0]", "must be an absolute path");
+    FILES_FAIL("['C:x']", "[0]", "must be an absolute path");
+#endif
+    /* A failed list leaves the one before, and null removes it. */
+    CHECK(value_in("other", "a", HUD_KEY_DRAG_FILES)->as.string.len == sizeof STORED);
+    OK("view.patch", "{'window':'other','ops':[{'op':'set','node':'a','props':{'drag_files':null}}]}",
+       "{'revision':9}");
+    CHECK(!value_in("other", "a", HUD_KEY_DRAG_FILES));
+    snprintf(line, sizeof line,
+             "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':%d,'node':'list','type':'drop',"
+             "'kind':'card','source':'a','source_window':'other','before':'c','action':'move'}}", (int)revision);
+    EVENT(session_drop(session, list, node("other", "a"), true, unnamed, false), line);
 
     /* Nothing if either is gone, or the source no longer drags. */
     OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'drag':null}}]}", "{'revision':25}");
