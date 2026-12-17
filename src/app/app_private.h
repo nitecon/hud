@@ -11,6 +11,14 @@
 #include "store.h"
 #include "text.h"
 
+/* The size last sent in a resized event for a node, in logical units. */
+typedef struct {
+    hud_handle node;
+    float width, height;
+    bool dragged; /* the last was sent while a handle was held */
+    bool seen;    /* in the paint being checked */
+} app_resized;
+
 /* A window shown on screen. */
 typedef struct {
     hud_handle node;
@@ -18,6 +26,18 @@ typedef struct {
     uint64_t revision; /* when a paint was last asked for */
     int width, height; /* in pixels; 0 until the platform reports them */
     float scale;
+    hal_cursor cursor; /* the last one asked for */
+    /* The section whose handle the user holds, the axis it moves along, and
+       how far past its line it was grabbed. dragged: its size changed. */
+    hud_handle held;
+    int axis;
+    float offset;
+    bool dragged;
+    /* The handle last pressed, and when, for a double click. */
+    hud_handle pressed;
+    double pressed_at;
+    app_resized *resized; /* for each node that asks for resized */
+    size_t resized_count, resized_capacity;
 } app_window;
 
 typedef struct {
@@ -46,8 +66,11 @@ const char *app_receive(app *a, hud_str bytes);
 const char *app_send(app *a, hud_str line);
 
 /* Draws the window at this scale onto a white image of width x height pixels,
-   0xAARRGGBB, to be released with free(). */
-uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height);
+   0xAARRGGBB, to be released with free(). Sets *placed and *count to the
+   window's nodes as layout_arrange placed them, valid until it is next
+   called. */
+uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height, const hud_placed **placed,
+                   size_t *count);
 
 /* app_platform.c */
 

@@ -35,6 +35,7 @@ typedef struct {
     int width, height;
     float scale;       /* device pixels per logical unit */
     float x, y;        /* in logical units, from the content's top left */
+    double time;       /* of a pointer event, in seconds, from the OS's event; only differences count */
     bool maximized;
 } hal_event;
 
@@ -57,6 +58,13 @@ typedef enum {
     HAL_MINIMIZE,
     HAL_TOGGLE_MAXIMIZE /* maximizes, or restores a maximized window */
 } hal_control;
+
+/* The pointer's shape over a window's content. */
+typedef enum {
+    HAL_CURSOR_ARROW,
+    HAL_CURSOR_RESIZE_X, /* resizes along x: left and right */
+    HAL_CURSOR_RESIZE_Y
+} hal_cursor;
 
 typedef struct hal_platform {
     /* Reads the input on its own, delivering what arrives, and runs the event
@@ -82,6 +90,10 @@ typedef struct hal_platform {
     /* Does what a window button does. A change of size is reported later
        with HAL_RESIZED. */
     void (*window_control)(hal_window *window, hal_control control);
+    /* Shows the cursor over the content, from now on and also while a
+       button is held, until changed. The window's own resize edges keep
+       their cursors. */
+    void (*window_cursor)(hal_window *window, hal_cursor cursor);
 
     /* 0 if hud draws a window's buttons. Otherwise the system draws them on a
        window without a title bar, at the content's top left, within this

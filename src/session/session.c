@@ -130,6 +130,7 @@ static bool view_set(hud_session *s, const protocol_json *params)
 
     while (store_exists(s->store, store_first_child(s->store, window)))
         store_delete(s->store, store_first_child(s->store, window));
+    store_set(s->store, window, HUD_KEY_RESIZED_ASKED, hud_none());
 
     const protocol_json *root = session_enter(s, params, "root", &mark);
     bool ok = root ? session_create_node(s, root, window, window, HUD_NO_HANDLE, true) : session_fail(s, "required");
@@ -165,6 +166,47 @@ static bool view_patch(hud_session *s, const protocol_json *params)
     return ok;
 }
 
+/* A size, to a thousandth, so a float shows as it was meant. */
+static hud_value size_value(float size)
+{
+    return hud_number((double)(int64_t)((double)size * 1000 + 0.5) / 1000);
+}
+
+/* Writes "nodes" with the state of each node in the window that has an ID
+   and state newer than since: the user's size of an edge section, as
+   "size". Nothing if there is none. */
+static void write_nodes(hud_session *s, hud_handle window, uint64_t since)
+{
+    bool any = false;
+    hud_handle node = store_first_child(s->store, window);
+    while (store_exists(s->store, node)) {
+        const hud_value *size = store_get(s->store, node, HUD_KEY_USER_SIZE);
+        const hud_value *area = store_get(s->store, node, HUD_KEY_AREA);
+        if (size && area && area->as.number != (double)HUD_AREA_CENTER && store_id(s->store, node).len &&
+            store_value_revision(s->store, node, HUD_KEY_USER_SIZE) > since) {
+            if (!any) {
+                protocol_key(s->writer, HUD_STR("nodes"));
+                protocol_begin_object(s->writer);
+                any = true;
+            }
+            protocol_key(s->writer, store_id(s->store, node));
+            protocol_begin_object(s->writer);
+            protocol_key(s->writer, HUD_STR("size"));
+            protocol_value(s->writer, size_value((float)size->as.number));
+            protocol_end_object(s->writer);
+        }
+        /* The next node in the tree, depth first. */
+        hud_handle next = store_first_child(s->store, node);
+        while (!store_exists(s->store, next) && !hud_handle_equal(node, window)) {
+            next = store_next_sibling(s->store, node);
+            node = store_parent(s->store, node);
+        }
+        node = next;
+    }
+    if (any)
+        protocol_end_object(s->writer);
+}
+
 static bool state_get(hud_session *s, const protocol_json *params)
 {
     static const char *const members[] = {"window", "since", NULL};
@@ -194,6 +236,7 @@ static bool state_get(hud_session *s, const protocol_json *params)
         }
     }
     protocol_end_object(s->writer);
+    write_nodes(s, window, (uint64_t)since.as.number);
     protocol_end_object(s->writer);
     return true;
 }
@@ -384,10 +427,15 @@ static void begin_event(hud_session *s, hud_handle window)
     protocol_value(s->writer, hud_number((double)store_revision(s->store, window)));
 }
 
-static hud_str finish_event(hud_session *s, hud_str type)
+static void write_type(hud_session *s, hud_str type)
 {
     protocol_key(s->writer, HUD_STR("type"));
     protocol_value(s->writer, hud_string(type));
+}
+
+static hud_str finish_event(hud_session *s, hud_str type)
+{
+    write_type(s, type);
     protocol_end_object(s->writer);
     return protocol_finish(s->writer);
 }
@@ -401,6 +449,25 @@ hud_str session_click(hud_session *s, hud_handle node)
     protocol_key(s->writer, HUD_STR("node"));
     protocol_value(s->writer, hud_string(store_id(s->store, node)));
     return finish_event(s, HUD_STR("click"));
+}
+
+hud_str session_resized(hud_session *s, hud_handle node, float width, float height, bool dragging)
+{
+    const hud_value *on = store_get(s->store, node, HUD_KEY_ON_RESIZED);
+    if (!on || !on->as.boolean)
+        return (hud_str){"", 0};
+    begin_event(s, store_root(s->store, node));
+    protocol_key(s->writer, HUD_STR("node"));
+    protocol_value(s->writer, hud_string(store_id(s->store, node)));
+    write_type(s, HUD_STR("resized"));
+    protocol_key(s->writer, HUD_STR("width"));
+    protocol_value(s->writer, size_value(width));
+    protocol_key(s->writer, HUD_STR("height"));
+    protocol_value(s->writer, size_value(height));
+    protocol_key(s->writer, HUD_STR("dragging"));
+    protocol_value(s->writer, hud_bool(dragging));
+    protocol_end_object(s->writer);
+    return protocol_finish(s->writer);
 }
 
 hud_str session_close_requested(hud_session *s, hud_handle window)

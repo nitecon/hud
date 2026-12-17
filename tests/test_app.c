@@ -85,6 +85,16 @@ static void test_conversation(void)
               "{'jsonrpc':'2.0','id':4,'result':{'revision':5,'window':{'width':480,'height':320}}}\n");
 }
 
+static void test_headless_resized(void)
+{
+    /* Without painting, nothing is sent. */
+    CHECK_RUN(INIT OPEN
+              "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'row','id':'r','on':['resized']}}}\n"
+              "{'jsonrpc':'2.0','id':4,'method':'window.snapshot','params':{'window':'nope'}}\n",
+              INIT_REPLY OPEN_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':7}}\n"
+              "{'jsonrpc':'2.0','id':4,'error':{'code':-32602,'message':'window: unknown window \\'nope\\''}}\n");
+}
+
 static void test_lines_are_answered_in_order(void)
 {
     /* Several lines in one chunk, and one error between valid lines. */
@@ -324,6 +334,7 @@ typedef struct {
     float scale;
     bool maximized;
     float x, y;        /* pointer events, and hit */
+    double time;       /* pointer events */
     bool failed;       /* HAL_INPUT_ENDED */
     bool hit;          /* instead of an event, asks hit at x, y and checks it gives part */
     hal_part part;
@@ -337,6 +348,8 @@ struct hal_window {
     int closed_at; /* the step it was closed in */
     int minimized, maximize_toggles; /* window_control calls */
     int repaints, presents;
+    hal_cursor cursor;
+    int cursors; /* window_cursor calls */
     int image_width, image_height;
     uint32_t *image; /* a copy of the last one presented */
 };
@@ -364,7 +377,7 @@ static bool fake_run(FILE *in, hal_handler handler, hal_hit hit, void *context)
             continue;
         }
         hal_event e = {.type = s->type, .failed = s->failed, .width = s->width, .height = s->height,
-                       .scale = s->scale, .maximized = s->maximized, .x = s->x, .y = s->y};
+                       .scale = s->scale, .maximized = s->maximized, .x = s->x, .y = s->y, .time = s->time};
         if (s->type == HAL_INPUT) {
             snprintf(text, sizeof text, "%s", s->input);
             unquote(text);
@@ -429,7 +442,15 @@ static void fake_control(hal_window *w, hal_control control)
         w->maximize_toggles++;
 }
 
-static const hal_platform fake = {fake_run, fake_stop, fake_open, fake_close, fake_repaint, fake_present, fake_control, 0};
+static void fake_cursor(hal_window *w, hal_cursor cursor)
+{
+    CHECK(w->open);
+    w->cursor = cursor;
+    w->cursors++;
+}
+
+static const hal_platform fake = {fake_run,    fake_stop,    fake_open,   fake_close, fake_repaint,
+                                  fake_present, fake_control, fake_cursor, 0};
 
 /* Runs the script with the platform and leaves what app wrote in output. */
 static int run_fake_on(const hal_platform *platform, const step *steps, size_t count)
@@ -731,6 +752,127 @@ static void test_platform_system_buttons(void)
     CHECK(w->title_bar && w->image[11 * 480 + 406] == 0xFF000000);
 }
 
+/* A side section "side", 100 wide and at most 200, whose handle is at x
+   100.5, beside a panel with a button "ok" 50 by 20 in its padding. Both
+   sections ask for resized. */
+#define SIDE_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'dock','children':[" \
+                  "{'type':'box','id':'side','area':'left','width':100,'max':200,'resizable':true,'on':['resized']}," \
+                  "{'type':'panel','id':'body','on':['resized'],'children':[" \
+                  "{'type':'button','id':'ok','on':['click'],'width':50,'height':20}]}]}}}\n"
+#define TIMED(kind, px, py, t) {.type = kind, .window = 0, .x = px, .y = py, .time = t}
+
+static void test_platform_handle(void)
+{
+    static const step steps[] = {
+        INPUT(INIT OPEN SIDE_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        ON(HAL_PAINT, 0), /* the first sizes are only kept */
+        AT(HAL_POINTER_MOVE, 0, 50, 50),
+        AT(HAL_POINTER_MOVE, 0, 101.5f, 100), /* over the handle */
+        TIMED(HAL_POINTER_DOWN, 101.5f, 100, 1),
+        AT(HAL_POINTER_MOVE, 0, 151.5f, 100),
+        AT(HAL_POINTER_MOVE, 0, 161.5f, 100),
+        ON(HAL_PAINT, 0), /* one event each, with the latest size */
+        /* Beyond its max, onto the button, and released there: no click. */
+        AT(HAL_POINTER_MOVE, 0, 230, 20),
+        ON(HAL_PAINT, 0),
+        ON(HAL_PAINT, 0), /* nothing changed */
+        AT(HAL_POINTER_UP, 0, 230, 20),
+        ON(HAL_PAINT, 0), /* the last, though the size is the same */
+        ON(HAL_PAINT, 0),
+        INPUT(STATE(4)),
+        CLICK(230, 20), /* the button still works */
+        ENDED,
+    };
+    #define RESIZED(rev, id, w, h, dragging) "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':" #rev \
+        ",'node':'" id "','type':'resized','width':" #w ",'height':" #h ",'dragging':" #dragging "}}\n"
+    CHECK(RUN_SCRIPT(steps, INIT_REPLY OPEN_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':18}}\n"
+                            RESIZED(22, "side", 160, 320, true) RESIZED(22, "body", 319, 320, true)
+                            RESIZED(23, "side", 200, 320, true) RESIZED(23, "body", 279, 320, true)
+                            RESIZED(24, "side", 200, 320, false) RESIZED(24, "body", 279, 320, false)
+                            "{'jsonrpc':'2.0','id':4,'result':{'revision':24,'window':{'width':480,'height':320},"
+                            "'nodes':{'side':{'size':200}}}}\n"
+                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':27,'node':'ok','type':'click'}}\n") == 0);
+    /* The cursor showed the handle from hovering it until the release. */
+    hal_window *w = &fake_windows[0];
+    CHECK(w->cursors == 2 && w->cursor == HAL_CURSOR_ARROW && w->presents == 6);
+
+    /* Losing the capture ends a drag, keeping the size. Two presses within
+       0.4 seconds, without a drag after the first, restore the host's size,
+       and the second does not drag. */
+    static const step twice[] = {
+        INPUT(INIT OPEN SIDE_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        AT(HAL_POINTER_MOVE, 0, 101.5f, 100),
+        TIMED(HAL_POINTER_DOWN, 101.5f, 100, 1),
+        AT(HAL_POINTER_MOVE, 0, 121.5f, 100),
+        ON(HAL_CAPTURE_LOST, 0),
+        AT(HAL_POINTER_MOVE, 0, 140, 100),
+        INPUT(STATE(4)),
+        TIMED(HAL_POINTER_DOWN, 121.5f, 100, 2),
+        TIMED(HAL_POINTER_UP, 121.5f, 100, 2.1),
+        TIMED(HAL_POINTER_DOWN, 121.5f, 100, 2.3),
+        AT(HAL_POINTER_MOVE, 0, 150, 100),
+        TIMED(HAL_POINTER_UP, 150, 100, 2.35),
+        INPUT(STATE(5)),
+        /* With a drag after the first, the second press drags again. */
+        TIMED(HAL_POINTER_DOWN, 101, 100, 3),
+        AT(HAL_POINTER_MOVE, 0, 111, 100),
+        TIMED(HAL_POINTER_UP, 111, 100, 3.1),
+        TIMED(HAL_POINTER_DOWN, 111, 100, 3.2),
+        AT(HAL_POINTER_MOVE, 0, 116, 100),
+        TIMED(HAL_POINTER_UP, 116, 100, 3.3),
+        INPUT(STATE(6)),
+        /* Too slow. */
+        TIMED(HAL_POINTER_DOWN, 115.5f, 100, 5),
+        TIMED(HAL_POINTER_UP, 115.5f, 100, 5.1),
+        TIMED(HAL_POINTER_DOWN, 115.5f, 100, 5.6),
+        TIMED(HAL_POINTER_UP, 115.5f, 100, 5.7),
+        INPUT(STATE(7)),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(twice, INIT_REPLY OPEN_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':18}}\n"
+                            "{'jsonrpc':'2.0','id':4,'result':{'revision':22,'window':{'width':480,'height':320},"
+                            "'nodes':{'side':{'size':120}}}}\n"
+                            "{'jsonrpc':'2.0','id':5,'result':{'revision':28,'window':{'width':480,'height':320}}}\n"
+                            "{'jsonrpc':'2.0','id':6,'result':{'revision':35,'window':{'width':480,'height':320},"
+                            "'nodes':{'side':{'size':115}}}}\n"
+                            "{'jsonrpc':'2.0','id':7,'result':{'revision':39,'window':{'width':480,'height':320},"
+                            "'nodes':{'side':{'size':115}}}}\n") == 0);
+    CHECK(fake_windows[0].cursor == HAL_CURSOR_RESIZE_X);
+}
+
+/* A header that moves the window and has a handle at its bottom, 32.5. */
+#define HEAD_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'dock','children':[" \
+                  "{'type':'panel','id':'head','area':'top','height':32,'resizable':true,'drag_window':true,'on':['resized']}," \
+                  "{'type':'panel','id':'body','on':['resized']}]}}}\n"
+
+static void test_platform_handle_header(void)
+{
+    static const step steps[] = {
+        INPUT(INIT BAR_OPEN HEAD_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        ON(HAL_PAINT, 0),
+        /* The handle is content, though the header moves the window. */
+        HIT(10, 10, HAL_PART_DRAG),
+        HIT(10, 29, HAL_PART_CONTENT),
+        HIT(10, 36, HAL_PART_CONTENT),
+        AT(HAL_POINTER_MOVE, 0, 10, 33),
+        AT(HAL_POINTER_DOWN, 0, 10, 33),
+        AT(HAL_POINTER_MOVE, 0, 10, 53),
+        AT(HAL_POINTER_UP, 0, 10, 53),
+        /* The window is resized after the drag: events without dragging. */
+        {.type = HAL_RESIZED, .window = 0, .width = 600, .height = 400, .scale = 1},
+        ON(HAL_PAINT, 0),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(steps, INIT_REPLY "{'jsonrpc':'2.0','id':2,'result':{'revision':5}}\n"
+                            "{'jsonrpc':'2.0','id':3,'result':{'revision':15}}\n"
+                            RESIZED(21, "head", 600, 52, false) RESIZED(21, "body", 600, 347, false)) == 0);
+    hal_window *w = &fake_windows[0];
+    CHECK(w->cursors == 1 && w->cursor == HAL_CURSOR_RESIZE_Y);
+}
+
 static void test_platform_windows(void)
 {
     static const step steps[] = {
@@ -784,6 +926,7 @@ static void test_platform_failures(void)
 int main(void)
 {
     test_conversation();
+    test_headless_resized();
     test_lines_are_answered_in_order();
     test_long_line();
     test_no_reply();
@@ -799,6 +942,8 @@ int main(void)
     test_platform_depth();
     test_platform_title_bar();
     test_platform_system_buttons();
+    test_platform_handle();
+    test_platform_handle_header();
     test_platform_windows();
     test_platform_failures();
     for (int i = 0; i < fake_window_count; i++)

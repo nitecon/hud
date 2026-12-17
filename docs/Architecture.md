@@ -500,11 +500,11 @@ Transparent windows ([§7.5](#75-surfaces-sections-and-depth)) use the same part
 A `dock` section along an edge with `"resizable": true` has a **handle** on its inner side. Dragging the handle moves the edge: the section grows and whatever is on the other side makes room, or the reverse. Between two neighbours in the centre, the handle of the first one moves the line between them.
 
 - **The handle** is the divider itself, so it takes no extra space. It can be grabbed a few units to either side, shows a resize cursor, and is highlighted while hovered or dragged. A section with a gap, margin or elevation, which has no divider, still has a handle along its edge.
-- **Limits:** `min` and `max` bound a section's size in the direction it is resized. A handle stops when either side reaches its limit. Without a `min` a section stops at 0.
+- **Limits:** `min` and `max` bound a section's size in the direction it is resized, and `min` wins if they conflict. A handle stops when either side reaches its limit. Without a `min` a section stops at 0. For sections in the centre they limit only the handle, as these share whatever space the window leaves.
 - **When the window is resized**, edge sections keep their size and the centre takes the difference. Neighbours in the centre keep their proportions.
 - **Double-clicking** a handle restores the size the host gave.
 
-hud moves the handle and arranges the content itself on every frame, so dragging is smooth however busy the host is. The new size belongs to the interaction state: `state.get` returns it, patches to other properties leave it alone, and setting the section's `width` or `height` replaces it.
+hud moves the handle and arranges the content itself on every frame, so dragging is smooth however busy the host is. The new size belongs to the interaction state: `state.get` returns it as `size` under the section's ID (not for sections in the centre, which have a share rather than a size), patches to other properties leave it alone, and setting the section's `width` or `height` replaces it.
 
 **The `resized` event.** Any node can ask for it with `"on": ["resized"]`. It is sent when the node's size changes for any reason: a handle, a section that opens, the window, or a patch.
 
@@ -514,7 +514,7 @@ hud moves the handle and arranges the content itself on every frame, so dragging
   "width":240,"height":560,"dragging":true}}
 ```
 
-It is sent at most once per frame, with only the latest size. `dragging` is true while a handle is held, and one last event with false follows when it is released. A host that only saves the size can wait for that one.
+It is sent at most once per frame, with only the latest size. `dragging` is true while a handle is held, and one last event with false follows when it is released. The size a node first has is not reported. A host that only saves the size can wait for that one.
 
 There is no separate type for a pair of resizable areas, because a `dock` inside a `dock` does the same.
 

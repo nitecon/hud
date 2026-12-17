@@ -50,6 +50,12 @@ void primitives_draw_cutting_box(const struct hud_store *store, struct hud_paint
 /* Draws a divider line filling the rectangle, in the divider's default color. */
 void primitives_draw_line(struct hud_paint *paint, hud_rect rect);
 
+/* Draws the highlight of a section's handle, hovered or dragged, over the
+   line given without thickness: 3 units thick, centred on it, in the accent
+   color. It is cut as node `index` of the placed list is, from
+   layout_arrange. */
+void primitives_draw_highlight(struct hud_paint *paint, const hud_placed *placed, size_t index, hud_rect line);
+
 /* Draws the rectangle filled with the color, each edge on the nearest whole
    pixel: a highlight, or a stroke of a symbol. */
 void primitives_draw_rect(struct hud_paint *paint, hud_rect rect, uint32_t color);

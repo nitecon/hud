@@ -4,6 +4,7 @@
 #include "store.h"
 #include "widgets.h"
 
+#include <float.h>
 #include <stdlib.h>
 
 static const hud_type *const types[] = {
@@ -42,6 +43,9 @@ static const bool at_start[] = {false, true, false, true, false};
 
 #define LINE_AT(side) (1u << (side))
 
+/* How far to either side of its line a handle can be grabbed. */
+#define GRAB 4
+
 /* Working data for one node. Axis 0 is horizontal, axis 1 vertical. */
 typedef struct {
     size_t parent;   /* index in the list, or NO_PARENT for the window's children */
@@ -65,6 +69,12 @@ typedef struct {
     float lead;      /* a row: what its first children take, with their gaps */
     float start;     /* a row: where the next of its first children goes */
     float pos[2], size[2];
+    /* A child of a dock. user is an edge section's size from its handle, or
+       -1, and a centre section's share of the centre, 1 by default. */
+    bool resizable, active; /* active: its handle is hovered or pressed */
+    float low, high, user; /* its min and max */
+    float share;        /* a centre section's width, with its margin and lines */
+    size_t next_centre; /* the centre section after it, or NO_PARENT */
     /* A dock. Its content is max(centre + add, least) on each axis, which
        its edge sections build up from the centre outwards. */
     bool previous_flush; /* the last centre section listed can meet the next */
@@ -72,6 +82,8 @@ typedef struct {
     float add[2], least[2], before[2]; /* before: what the top and left sections take */
     float free_pos[2], free_size[2];   /* the space left by the edge sections placed so far */
     float centre_pos[2], centre_size[2];
+    float weights, centre_min; /* the sum of its centre sections' shares, and of their mins */
+    size_t last_centre;
 } item;
 
 /* A child, by what it is drawn in order of. */
@@ -86,6 +98,11 @@ struct hud_layout {
     size_t count, capacity;
     float line;   /* how thick lines are, in logical units */
     bool raised;  /* some node has an elevation above 0 */
+    bool active;  /* some handle is hovered or pressed */
+    /* The handle highlighted, drawn after the node at highlight_after, or
+       NO_PARENT for none. */
+    size_t highlight, highlight_after;
+    hud_rect highlight_line;
     /* For putting the list in drawing order, when anything is raised. */
     item *spare_items;
     hud_placed *spare_placed;
@@ -117,6 +134,11 @@ void layout_free(hud_layout *layout)
 static float max_of(float a, float b)
 {
     return a > b ? a : b;
+}
+
+static float min_of(float a, float b)
+{
+    return a < b ? a : b;
 }
 
 static float number(const hud_store *store, hud_handle node, uint16_t key, float fallback)
@@ -161,6 +183,34 @@ static void list_in_dock(item *dock, item *it)
     dock->centres++;
 }
 
+/* Reads what a child of a dock has for its handle: whether it has one, its
+   limits, the user's size, and whether the handle is hovered or pressed. A
+   min above the max wins. */
+static void read_section(hud_layout *layout, const hud_store *store, hud_handle node, size_t parent, size_t index)
+{
+    item *dock = &layout->items[parent], *it = &layout->items[index];
+    const hud_value *resizable = store_get(store, node, HUD_KEY_RESIZABLE);
+    it->resizable = resizable && resizable->type == HUD_VALUE_BOOL && resizable->as.boolean;
+    it->active = it->resizable && store_get(store, node, HUD_KEY_HANDLE_STATE);
+    it->low = number(store, node, HUD_KEY_MIN, 0);
+    it->high = max_of(number(store, node, HUD_KEY_MAX, FLT_MAX), it->low);
+    it->user = number(store, node, HUD_KEY_USER_SIZE, -1);
+    if (it->active)
+        layout->active = true;
+    if (it->area != HUD_AREA_CENTER) {
+        if (it->user >= 0)
+            it->set[axis_of[it->area]] = it->user;
+        return;
+    }
+    if (it->user < 0)
+        it->user = 1;
+    dock->weights += it->user;
+    dock->centre_min += it->low;
+    if (dock->centres > 1)
+        layout->items[dock->last_centre].next_centre = index;
+    dock->last_centre = index;
+}
+
 /* Adds the node to the end of the list, reading what measuring needs. */
 static void add(hud_layout *layout, const hud_store *store, struct text_engine *engine, uint16_t button,
                 hud_handle node, size_t parent, size_t index)
@@ -188,6 +238,7 @@ static void add(hud_layout *layout, const hud_store *store, struct text_engine *
         .grow = number(store, node, HUD_KEY_GROW, 0),
         .margin = number(store, node, HUD_KEY_MARGIN, 0),
         .set = {number(store, node, HUD_KEY_WIDTH, -1), number(store, node, HUD_KEY_HEIGHT, -1)},
+        .next_centre = NO_PARENT,
     };
     /* Its own content, such as text, is measured here, once, as if it were
        the largest of its children. */
@@ -211,8 +262,10 @@ static void add(hud_layout *layout, const hud_store *store, struct text_engine *
     if (!p)
         return;
     placed->clip = p->cuts ? parent : layout->placed[parent].clip;
-    if (p->dock)
+    if (p->dock) {
         list_in_dock(p, it);
+        read_section(layout, store, node, parent, index);
+    }
     /* It keeps its own width, so the others start after it. */
     if (p->direction == 0 && !p->centre && widgets_at_start(store, node)) {
         it->first = true;
@@ -272,14 +325,18 @@ static void measure(hud_layout *layout, size_t count)
         item *p = it->parent == NO_PARENT ? NULL : &layout->items[it->parent];
 
         float centre[2] = {it->centres ? it->sum[0] + it->gap * (float)(it->centres - 1) : 0, it->max[1]};
+        /* An edge section is kept within its limits along its axis. */
+        int limited = p && p->dock ? axis_of[it->area] : -1;
         for (int a = 0; a < 2; a++) {
             it->content[a] = it->max[a];
             if (it->direction == a && it->children)
                 it->content[a] = it->sum[a] + it->gap * (float)(it->children - 1);
             if (it->dock)
                 it->content[a] = max_of(centre[a] + it->add[a], it->least[a]);
-            it->natural[a] = (it->set[a] >= 0 ? it->set[a] : 2 * it->padding + it->content[a]) + 2 * it->margin +
-                             lines_along(it->lines, a, layout->line);
+            float own = it->set[a] >= 0 ? it->set[a] : 2 * it->padding + it->content[a];
+            if (a == limited)
+                own = max_of(it->low, min_of(own, it->high));
+            it->natural[a] = own + 2 * it->margin + lines_along(it->lines, a, layout->line);
         }
         if (!p)
             continue;
@@ -301,11 +358,13 @@ static void measure(hud_layout *layout, size_t count)
 
 /* Where a child of a dock goes, with its margin and lines: edge sections take
    space from the edges in order, and centre sections share what is left
-   evenly, side by side. */
-static void slot_in_dock(item *dock, const item *it, float pos[2], float size[2])
+   side by side, by their shares, or evenly if those add up to none. */
+static void slot_in_dock(item *dock, item *it, float pos[2], float size[2])
 {
     if (it->area == HUD_AREA_CENTER) {
-        float share = max_of(0, dock->centre_size[0] - dock->gap * (float)(dock->centres - 1)) / (float)dock->centres;
+        float space = max_of(0, dock->centre_size[0] - dock->gap * (float)(dock->centres - 1));
+        float share = dock->weights > 0 ? space * it->user / dock->weights : space / (float)dock->centres;
+        it->share = share;
         pos[0] = dock->cursor;
         size[0] = share;
         dock->cursor += share + dock->gap;
@@ -462,6 +521,8 @@ static void order_by_elevation(hud_layout *layout, size_t count)
         hud_placed *p = &layout->spare_placed[k];
         if (it->parent != NO_PARENT)
             it->parent = where[it->parent];
+        if (it->next_centre != NO_PARENT)
+            it->next_centre = where[it->next_centre];
         if (p->clip != HUD_NO_CLIP)
             p->clip = where[p->clip];
     }
@@ -469,6 +530,165 @@ static void order_by_elevation(hud_layout *layout, size_t count)
     layout->placed = layout->spare_placed;
     layout->spare_items = items;
     layout->spare_placed = placed;
+}
+
+/* Handles */
+
+/* Where the handle of node i of the last arrange is: the axis it moves
+   along, where its line is on that axis, and the line, without thickness,
+   along the side it runs. An edge section's line is in the middle of its
+   divider, or at its edge without one, and a centre section's is midway to
+   the next. Returns false if it has none. */
+static bool handle_of(const hud_layout *layout, size_t i, int *axis, float *at, hud_rect *line)
+{
+    const item *it = &layout->items[i];
+    if (!it->resizable || it->parent == NO_PARENT || !layout->items[it->parent].dock)
+        return false;
+    hud_rect r = layout->placed[i].rect;
+    if (it->area == HUD_AREA_CENTER) {
+        if (it->next_centre == NO_PARENT)
+            return false;
+        *axis = 0;
+        *at = (r.x + r.width + layout->placed[it->next_centre].rect.x) / 2;
+    } else {
+        int d = axis_of[it->area];
+        float pos = d ? r.y : r.x, size = d ? r.height : r.width, divider = it->lines ? layout->line / 2 : 0;
+        *axis = d;
+        *at = at_start[it->area] ? pos + size + divider : pos - divider;
+    }
+    *line = *axis == 0 ? (hud_rect){*at, r.y, 0, r.height} : (hud_rect){r.x, *at, r.width, 0};
+    return true;
+}
+
+static bool inside(hud_rect r, float x, float y)
+{
+    return x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
+}
+
+/* Whether something covers the handle of section i at x, y: the topmost
+   node there, within what cuts it, is not in the section's dock, or is in
+   something raised within the dock other than the section. */
+static bool covered(const hud_layout *layout, size_t i, float x, float y)
+{
+    size_t top = layout->count;
+    for (size_t k = layout->count; k-- > 0 && top == layout->count;) {
+        size_t clip = k;
+        while (clip != HUD_NO_CLIP && inside(layout->placed[clip].rect, x, y))
+            clip = layout->placed[clip].clip;
+        if (clip == HUD_NO_CLIP)
+            top = k;
+    }
+    size_t dock = layout->items[i].parent;
+    for (size_t k = top; k != dock; k = layout->items[k].parent)
+        if (k >= layout->count || (k != i && layout->items[k].elevation > 0))
+            return true;
+    return false;
+}
+
+/* The index of the node in the last arrange, or NO_PARENT. */
+static size_t index_of(const hud_layout *layout, hud_handle node)
+{
+    for (size_t i = 0; i < layout->count; i++)
+        if (hud_handle_equal(layout->placed[i].node, node))
+            return i;
+    return NO_PARENT;
+}
+
+/* The value within lo and hi, which are first widened to include 0, so a
+   section beyond a limit can always move back towards it. */
+static float limit(float value, float lo, float hi)
+{
+    return max_of(min_of(lo, 0), min_of(value, max_of(hi, 0)));
+}
+
+hud_handle layout_handle_at(const hud_layout *layout, float x, float y, int *axis, float *offset)
+{
+    size_t found = NO_PARENT;
+    for (size_t i = 0; i < layout->count; i++) {
+        int a;
+        float at;
+        hud_rect line;
+        if (!handle_of(layout, i, &a, &at, &line))
+            continue;
+        float along = a ? y : x, across = a ? x : y, start = a ? line.x : line.y;
+        float length = a ? line.width : line.height;
+        if (along - at >= -GRAB && along - at <= GRAB && across >= start && across < start + length &&
+            !covered(layout, i, x, y)) {
+            found = i;
+            *axis = a;
+            *offset = along - at;
+        }
+    }
+    return found == NO_PARENT ? HUD_NO_HANDLE : layout->placed[found].node;
+}
+
+bool layout_drag(const hud_layout *layout, hud_store *store, hud_handle section, float at)
+{
+    size_t i = index_of(layout, section);
+    int axis;
+    float line_at;
+    hud_rect line;
+    if (i == NO_PARENT || !handle_of(layout, i, &axis, &line_at, &line))
+        return false;
+    const item *it = &layout->items[i], *dock = &layout->items[it->parent];
+    float move = at - line_at;
+    if (it->area == HUD_AREA_CENTER) {
+        /* The line between two centre sections moves, and the others keep
+           their shares. */
+        const item *next = &layout->items[it->next_centre];
+        float a = layout->placed[i].rect.width, b = layout->placed[it->next_centre].rect.width;
+        move = limit(move, max_of(it->low - a, b - next->high), min_of(it->high - a, b - next->low));
+        float pair = it->user + next->user, shares = it->share + next->share;
+        if (move == 0 || !(pair > 0) || !(shares > 0))
+            return false;
+        store_set(store, section, HUD_KEY_USER_SIZE, hud_number(pair * (it->share + move) / shares));
+        store_set(store, layout->placed[it->next_centre].node, HUD_KEY_USER_SIZE,
+                  hud_number(pair * (next->share - move) / shares));
+        return true;
+    }
+    /* An edge section grows into the centre, and stops at the centre's min. */
+    float size = axis ? layout->placed[i].rect.height : layout->placed[i].rect.width;
+    if (!at_start[it->area])
+        move = -move;
+    float room = dock->centre_size[axis] - (axis == 0 ? dock->centre_min : 0);
+    move = limit(move, it->low - size, min_of(it->high - size, room));
+    if (move == 0)
+        return false;
+    store_set(store, section, HUD_KEY_USER_SIZE, hud_number(size + move));
+    return true;
+}
+
+void layout_restore(const hud_layout *layout, hud_store *store, hud_handle section)
+{
+    size_t i = index_of(layout, section);
+    if (i == NO_PARENT)
+        return;
+    store_set(store, section, HUD_KEY_USER_SIZE, hud_none());
+    if (layout->items[i].area != HUD_AREA_CENTER || layout->items[i].parent == NO_PARENT)
+        return;
+    for (size_t k = 0; k < layout->count; k++)
+        if (layout->items[k].parent == layout->items[i].parent && layout->items[k].area == HUD_AREA_CENTER)
+            store_set(store, layout->placed[k].node, HUD_KEY_USER_SIZE, hud_none());
+}
+
+/* Finds the handle to highlight, hovered or pressed, and the last node
+   within its dock, after which it is drawn. */
+static void find_highlight(hud_layout *layout, size_t count)
+{
+    layout->highlight = layout->highlight_after = NO_PARENT;
+    int axis;
+    float at;
+    for (size_t i = 0; layout->active && i < count; i++) {
+        if (!layout->items[i].active || !handle_of(layout, i, &axis, &at, &layout->highlight_line))
+            continue;
+        size_t dock = layout->items[i].parent, end = dock;
+        /* In the list, everything within a node follows it. */
+        while (end + 1 < count && layout->items[end + 1].parent != NO_PARENT && layout->items[end + 1].parent >= dock)
+            end++;
+        layout->highlight = i;
+        layout->highlight_after = end;
+        return;
+    }
 }
 
 const hud_placed *layout_arrange(hud_layout *layout, const hud_store *store, struct text_engine *engine,
@@ -482,6 +702,7 @@ const hud_placed *layout_arrange(hud_layout *layout, const hud_store *store, str
     float pixels = (float)(int)(scale + 0.5f);
     layout->line = scale > 0 ? (pixels >= 1 ? pixels : 1) / scale : 1;
     layout->raised = false;
+    layout->active = false;
 
     /* Sections are part of the window, so they reach its edges by default. */
     bool sections = store_type(store, store_first_child(store, window)) == layout_dock_type.id;
@@ -494,6 +715,7 @@ const hud_placed *layout_arrange(hud_layout *layout, const hud_store *store, str
     place(layout, *count, pos, size);
     if (layout->raised)
         order_by_elevation(layout, *count);
+    find_highlight(layout, *count);
     return layout->placed;
 }
 
@@ -529,4 +751,10 @@ void layout_draw(const hud_layout *layout, const hud_store *store, struct hud_pa
         draw_lines(paint, it->lines, layout->placed[index].rect, layout->line);
     if (it->cuts)
         primitives_draw_cutting_box(store, paint, layout->placed[index]);
+}
+
+void layout_draw_after(const hud_layout *layout, struct hud_paint *paint, size_t index)
+{
+    if (index == layout->highlight_after && index < layout->count)
+        primitives_draw_highlight(paint, layout->placed, layout->highlight, layout->highlight_line);
 }

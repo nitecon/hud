@@ -42,6 +42,10 @@ hud_str session_snapshot_reply(hud_session *session, const uint8_t *png, size_t 
 /* A click on the node, if it asked for click events. */
 hud_str session_click(hud_session *session, hud_handle node);
 
+/* The node's size changed, in logical units, if it asked for resized events.
+   dragging is true while the user holds a section's handle. */
+hud_str session_resized(hud_session *session, hud_handle node, float width, float height, bool dragging);
+
 /* The user asked to close the window. hud leaves it open: the host decides. */
 hud_str session_close_requested(hud_session *session, hud_handle window);
 

@@ -169,6 +169,13 @@ static void on_paint(void)
     CHECK(shown(t.ns, t.scale, t.width - 1, t.height - 1) == 0xFF336699);
     if (t.paints > 1)
         return;
+    /* The cursor asked for is shown, and put back at once. */
+    p->window_cursor(t.window, HAL_CURSOR_RESIZE_X);
+    CHECK(NSCursor.currentCursor == NSCursor.columnResizeCursor);
+    p->window_cursor(t.window, HAL_CURSOR_RESIZE_Y);
+    CHECK(NSCursor.currentCursor == NSCursor.rowResizeCursor);
+    p->window_cursor(t.window, HAL_CURSOR_ARROW);
+    CHECK(NSCursor.currentCursor == NSCursor.arrowCursor);
     /* The pointer, once the window is drawn, then the close button and Quit. */
     mouse(NSEventTypeMouseMoved, 10, 20);
     mouse(NSEventTypeLeftMouseDown, 10, 20);
@@ -204,6 +211,7 @@ static void handler(void *context, const hal_event *e)
         t.downs++;
         if (t.downs == 1) {
             CHECK(t.moved && same(e->x, 10) && same(e->y, 20));
+            CHECK(e->time > 0 && e->time <= now() && now() - e->time < 5); /* the NSEvent's */
             t.pressed = true;
         } else if (t.downs == 2) {
             CHECK(t.close_requests == 2 && same(e->x, 5) && same(e->y, 5));

@@ -1168,6 +1168,97 @@ static void test_events(void)
     end();
 }
 
+/* Resizable sections: their properties, the user's size and the resized event. */
+static void test_resizable(void)
+{
+    begin_main();
+    OK("view.set",
+       "{'window':'main','root':{'type':'dock','children':["
+       "{'type':'panel','id':'side','area':'left','width':200,'resizable':true,'min':100,'max':400,'on':['resized']},"
+       "{'type':'box','id':'top','area':'top','height':30,'resizable':false},"
+       "{'type':'box','id':'body','min':50},{'type':'column','id':'col','children':[{'type':'box','id':'inner'}]}]}}",
+       "{'revision':21}");
+    CHECK(hud_value_equal(*value("side", HUD_KEY_RESIZABLE), hud_bool(true)));
+    CHECK(hud_value_equal(*value("side", HUD_KEY_MIN), hud_number(100)));
+    CHECK(hud_value_equal(*value("side", HUD_KEY_MAX), hud_number(400)));
+    CHECK(hud_value_equal(*value("top", HUD_KEY_RESIZABLE), hud_bool(false)));
+    CHECK(hud_value_equal(*value("side", HUD_KEY_ON_RESIZED), hud_bool(true)));
+    CHECK(store_get(store, window("main"), HUD_KEY_RESIZED_ASKED));
+
+    /* Only a child of a dock has them, wherever they are given. */
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'col','node':{'type':'box','resizable':true}}]}",
+         "ops[0].node.resizable: needs the parent to be a dock");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'col','node':{'type':'box','min':1}}]}",
+         "ops[0].node.min: needs the parent to be a dock");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'inner','props':{'resizable':true}}]}",
+         "ops[0].props.resizable: needs the parent to be a dock");
+    FAIL("view.set", "{'window':'main','root':{'type':'dock','max':10}}", "root.max: needs the parent to be a dock");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'top','parent':'col'}]}",
+         "ops[0].parent: must be a dock, as the node has an area");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'body','parent':'col'}]}",
+         "ops[0].parent: must be a dock, as the node has resizable, min or max");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'side','props':{'resizable':1}}]}",
+         "ops[0].props.resizable: must be true or false");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'side','props':{'min':-1}}]}",
+         "ops[0].props.min: must be a number from 0 to 1000000");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'side','props':{'max':'1'}}]}",
+         "ops[0].props.max: must be a number from 0 to 1000000");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'col','node':{'type':'box','on':['resized']}}]}",
+         "ops[0].node.on: needs the node to have an id");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'col','node':{'type':'box','id':'x','on':['resize']}}]}",
+         "ops[0].node.on[0]: box has no event 'resize'");
+    /* A column without them moves anywhere, and null removes them. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'body','props':{'min':null}},"
+                     "{'op':'move','node':'body','parent':'col'}]}", "{'revision':23}");
+
+    /* The user's size is state: state.get returns it, other properties
+       leave it, and setting the size it replaces removes it. */
+    store_set(store, node("main", "side"), HUD_KEY_USER_SIZE, hud_number(250.4f));
+    store_set(store, node("main", "top"), HUD_KEY_USER_SIZE, hud_number(40));
+    uint64_t revision = store_revision(store, window("main"));
+    char result[256];
+    snprintf(result, sizeof result, "{'revision':%d,'window':{},'nodes':{'side':{'size':250.4},'top':{'size':40}}}",
+             (int)revision);
+    OK("state.get", "{'window':'main','since':5}", result);
+    snprintf(result, sizeof result, "{'revision':%d,'window':{},'nodes':{'top':{'size':40}}}", (int)revision);
+    char since[64];
+    snprintf(since, sizeof since, "{'window':'main','since':%d}", (int)revision - 1);
+    OK("state.get", since, result);
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'side','props':{'height':10,'margin':2}},"
+                     "{'op':'set','node':'top','props':{'width':10}}]}", "{'revision':28}");
+    CHECK(value("side", HUD_KEY_USER_SIZE) && value("top", HUD_KEY_USER_SIZE));
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'side','props':{'width':null}},"
+                     "{'op':'set','node':'top','props':{'height':35}}]}", "{'revision':32}");
+    CHECK(!value("side", HUD_KEY_USER_SIZE) && !value("top", HUD_KEY_USER_SIZE));
+    OK("state.get", "{'window':'main','since':5}", "{'revision':32,'window':{}}");
+    /* A centre section's share is not a size. */
+    store_set(store, node("main", "col"), HUD_KEY_USER_SIZE, hud_number(1.5));
+    store_set(store, node("main", "top"), HUD_KEY_USER_SIZE, hud_number(40));
+    store_set(store, node("main", "top"), HUD_KEY_AREA, hud_none());
+    OK("state.get", "{'window':'main','since':5}", "{'revision':35,'window':{}}");
+
+    /* The event names the node, with its size to a thousandth. */
+    EVENT(session_resized(session, node("main", "side"), 240.4f, 1.0f / 3, true),
+          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':35,'node':'side','type':'resized',"
+          "'width':240.4,'height':0.333,'dragging':true}}");
+    EVENT(session_resized(session, node("main", "side"), 240, 560, false),
+          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':35,'node':'side','type':'resized',"
+          "'width':240,'height':560,'dragging':false}}");
+    EVENT(session_resized(session, node("main", "top"), 1, 1, false), "");
+    EVENT(session_resized(session, HUD_NO_HANDLE, 1, 1, false), "");
+
+    /* A new view forgets that the window asked for it, unless it asks too. */
+    OK("view.set", "{'window':'main','root':{'type':'row','id':'r','on':['resized']}}", "{'revision':40}");
+    CHECK(store_get(store, window("main"), HUD_KEY_RESIZED_ASKED));
+    OK("view.set", "{'window':'main','root':{'type':'row'}}", "{'revision':43}");
+    CHECK(!store_get(store, window("main"), HUD_KEY_RESIZED_ASKED));
+    /* A failed view leaves it as it was. */
+    FAIL("view.set", "{'window':'main','root':{'type':'row','id':'r','on':['resized'],'x':1}}",
+         "root.x: needs the parent to be a canvas");
+    CHECK(!store_get(store, window("main"), HUD_KEY_RESIZED_ASKED));
+    end();
+}
+
 int main(void)
 {
     test_example();
@@ -1188,5 +1279,6 @@ int main(void)
     test_windows_share_ids();
     test_hostile_text();
     test_events();
+    test_resizable();
     return 0;
 }

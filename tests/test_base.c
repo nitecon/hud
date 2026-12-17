@@ -43,6 +43,14 @@ int main(void)
     property = hud_find_property(&bare, HUD_STR("y"));
     CHECK(property && property->key == HUD_KEY_Y && property->kind == HUD_PROPERTY_POSITION);
     CHECK(!hud_find_property(&bare, HUD_STR("elevation")) && !hud_find_property(&bare, HUD_STR("shadow")));
+    /* Resizing a section, for a child of a dock. */
+    property = hud_find_property(&bare, HUD_STR("resizable"));
+    CHECK(property && property->key == HUD_KEY_RESIZABLE && property->kind == HUD_PROPERTY_BOOL);
+    property = hud_find_property(&bare, HUD_STR("min"));
+    CHECK(property && property->key == HUD_KEY_MIN && property->kind == HUD_PROPERTY_SIZE);
+    property = hud_find_property(&bare, HUD_STR("max"));
+    CHECK(property && property->key == HUD_KEY_MAX && property->kind == HUD_PROPERTY_SIZE);
+    CHECK(!hud_find_property(&bare, HUD_STR("minimum")));
     /* A shadow's keys follow its color's. */
     CHECK(HUD_KEY_SHADOW_X == HUD_KEY_SHADOW + 1 && HUD_KEY_SHADOW_Y == HUD_KEY_SHADOW + 2 &&
           HUD_KEY_SHADOW_BLUR == HUD_KEY_SHADOW + 3 && HUD_MAX_ELEVATION == 24);
@@ -58,6 +66,10 @@ int main(void)
     CHECK(!hud_find_event(&full, HUD_STR("hover")));
     CHECK(!hud_find_event(&full, HUD_STR("")));
     CHECK(!hud_find_event(&bare, HUD_STR("click")));
+    /* Every type has resized. */
+    event = hud_find_event(&bare, HUD_STR("resized"));
+    CHECK(event && event->key == HUD_KEY_ON_RESIZED && hud_find_event(&full, HUD_STR("resized")) == event);
+    CHECK(!hud_find_event(&bare, HUD_STR("resize")));
 
     int *numbers = hud_realloc(NULL, 2, sizeof *numbers);
     numbers[1] = 7;

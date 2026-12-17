@@ -56,6 +56,12 @@ static bool is_dock(const hud_store *store, hud_handle node)
     return store_type(store, node) == layout_type(HUD_STR("dock"))->id;
 }
 
+/* Keys only a child of a dock may have. */
+static bool for_dock_child(uint16_t key)
+{
+    return key == HUD_KEY_AREA || key == HUD_KEY_RESIZABLE || key == HUD_KEY_MIN || key == HUD_KEY_MAX;
+}
+
 static bool is_canvas(const hud_store *store, hud_handle node)
 {
     return store_type(store, node) == layout_type(HUD_STR("canvas"))->id;
@@ -145,7 +151,7 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
         session_add(s, type->name);
         return false;
     }
-    if (property->key == HUD_KEY_AREA && !is_dock(s->store, store_parent(s->store, node)))
+    if (for_dock_child((uint16_t)property->key) && !is_dock(s->store, store_parent(s->store, node)))
         return session_fail(s, "needs the parent to be a dock");
     if ((property->key == HUD_KEY_X || property->key == HUD_KEY_Y) && !is_canvas(s->store, store_parent(s->store, node)))
         return session_fail(s, "needs the parent to be a canvas");
@@ -191,6 +197,11 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
         }
     }
     store_set(s->store, node, (uint16_t)property->key, value);
+    /* Setting the size a section is resized along replaces the user's. */
+    const hud_value *area = store_get(s->store, node, HUD_KEY_AREA);
+    bool vertical = area && (area->as.number == (double)HUD_AREA_TOP || area->as.number == (double)HUD_AREA_BOTTOM);
+    if (property->key == (vertical ? HUD_KEY_HEIGHT : HUD_KEY_WIDTH))
+        store_set(s->store, node, HUD_KEY_USER_SIZE, hud_none());
     return true;
 }
 
@@ -211,6 +222,8 @@ static bool set_events(hud_session *s, const hud_type *type, hud_handle node, co
 
         if (event) {
             store_set(s->store, node, (uint16_t)event->key, hud_bool(true));
+            if (event->key == HUD_KEY_ON_RESIZED)
+                store_set(s->store, store_root(s->store, node), HUD_KEY_RESIZED_ASKED, hud_bool(true));
         } else if (!session_is_string(name)) {
             ok = session_fail(s, "must be a string");
         } else {
@@ -375,6 +388,12 @@ bool session_apply_op(hud_session *s, const protocol_json *op, hud_handle window
         if (store_get(s->store, node, HUD_KEY_AREA) && !is_dock(s->store, parent)) {
             session_path_key(s, HUD_STR("parent"));
             return session_fail(s, "must be a dock, as the node has an area");
+        }
+        if ((store_get(s->store, node, HUD_KEY_RESIZABLE) || store_get(s->store, node, HUD_KEY_MIN) ||
+             store_get(s->store, node, HUD_KEY_MAX)) &&
+            !is_dock(s->store, parent)) {
+            session_path_key(s, HUD_STR("parent"));
+            return session_fail(s, "must be a dock, as the node has resizable, min or max");
         }
         if ((store_get(s->store, node, HUD_KEY_X) || store_get(s->store, node, HUD_KEY_Y)) &&
             !is_canvas(s->store, parent)) {

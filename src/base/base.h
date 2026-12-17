@@ -67,11 +67,17 @@ typedef enum {
     HUD_KEY_TITLE_BAR, /* a window's: false when it has none, otherwise not set */
     HUD_KEY_DRAG_WINDOW,
     HUD_KEY_TEXT, HUD_KEY_SIZE, HUD_KEY_COLOR,
+    HUD_KEY_RESIZABLE, HUD_KEY_MIN, HUD_KEY_MAX, /* for a child of a dock */
+    HUD_KEY_ON_RESIZED,
     /* Internal: never set or read by the host. */
     HUD_KEY_WIDGET_STATE, /* kept by input */
     HUD_KEY_WIDGET_PART,  /* kept by widgets: the part of a widget hovered or pressed */
     HUD_KEY_MAXIMIZED,    /* kept by app: true on a maximized window, otherwise not set */
-    HUD_KEY_SYSTEM_BUTTONS /* kept by app: on a window whose buttons the system draws, the width they take */
+    HUD_KEY_SYSTEM_BUTTONS, /* kept by app: on a window whose buttons the system draws, the width they take */
+    HUD_KEY_HANDLE_STATE, /* kept by input: a section's handle, as HUD_KEY_WIDGET_STATE; no value means normal */
+    HUD_KEY_USER_SIZE,    /* kept by layout: an edge section's size from its handle, or a centre section's
+                             share of the centre, against 1 for those without one */
+    HUD_KEY_RESIZED_ASKED /* kept by session: on a window, true once a node in it asked for resized */
 } hud_key;
 
 /* Keeps sizes well within what a float can add up. */
@@ -188,12 +194,13 @@ typedef struct {
 } hud_clip;
 
 /* Finds a property of this type, including those every type has (width,
-   height, grow, margin, area, which only a child of a dock may have, and x
-   and y, which only a child of a canvas may have).
+   height, grow, margin, area, resizable, min and max, which only a child of
+   a dock may have, and x and y, which only a child of a canvas may have).
    NULL if there is none. */
 const hud_property *hud_find_property(const hud_type *type, hud_str name);
 
-/* Finds an event of this type. NULL if there is none. */
+/* Finds an event of this type, including resized, which every type has.
+   NULL if there is none. */
 const hud_event *hud_find_event(const hud_type *type, hud_str name);
 
 #endif

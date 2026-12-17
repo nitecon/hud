@@ -68,6 +68,9 @@ static const hud_property common_properties[] = {
     {HUD_STR("grow"), HUD_KEY_GROW, HUD_PROPERTY_SIZE},
     {HUD_STR("margin"), HUD_KEY_MARGIN, HUD_PROPERTY_SIZE},
     {HUD_STR("area"), HUD_KEY_AREA, HUD_PROPERTY_AREA}, /* for a child of a dock */
+    {HUD_STR("resizable"), HUD_KEY_RESIZABLE, HUD_PROPERTY_BOOL}, /* for a child of a dock */
+    {HUD_STR("min"), HUD_KEY_MIN, HUD_PROPERTY_SIZE},
+    {HUD_STR("max"), HUD_KEY_MAX, HUD_PROPERTY_SIZE},
     {HUD_STR("x"), HUD_KEY_X, HUD_PROPERTY_POSITION},   /* for a child of a canvas */
     {HUD_STR("y"), HUD_KEY_Y, HUD_PROPERTY_POSITION},
 };
@@ -83,8 +86,16 @@ const hud_property *hud_find_property(const hud_type *type, hud_str name)
     return NULL;
 }
 
+/* The events every type has. */
+static const hud_event common_events[] = {
+    {HUD_STR("resized"), HUD_KEY_ON_RESIZED},
+};
+
 const hud_event *hud_find_event(const hud_type *type, hud_str name)
 {
+    for (size_t i = 0; i < sizeof common_events / sizeof *common_events; i++)
+        if (hud_str_equal(common_events[i].name, name))
+            return &common_events[i];
     for (size_t i = 0; i < type->event_count; i++)
         if (hud_str_equal(type->events[i].name, name))
             return &type->events[i];

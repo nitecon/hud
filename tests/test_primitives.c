@@ -394,6 +394,22 @@ static void test_draw_cutting_box(void)
     CHECK(clip_count == 1 && c->rect.y == 4 && c->rect.height == 80 && c->radius == 10);
 }
 
+/* A handle's highlight is a band 3 units thick, centred on its line. */
+static void test_draw_highlight(void)
+{
+    size_t count;
+    const hud_draw *d;
+    hud_placed placed = {HUD_NO_HANDLE, {0, 0, 100, 100}, HUD_NO_CLIP};
+
+    paint_begin(p, 2);
+    primitives_draw_highlight(p, &placed, 0, (hud_rect){10, 0, 0, 20});
+    primitives_draw_highlight(p, &placed, 0, (hud_rect){0, 10, 20, 0});
+    d = paint_list(p, &count);
+    CHECK(count == 2 && d[0].color == 0x2563EBCC && d[1].color == 0x2563EBCC);
+    CHECK(d[0].rect.x == 17 && d[0].rect.y == 0 && d[0].rect.width == 6 && d[0].rect.height == 40);
+    CHECK(d[1].rect.x == 0 && d[1].rect.y == 17 && d[1].rect.width == 40 && d[1].rect.height == 6);
+}
+
 /* Draws the node with primitives_draw_box at scale 2 and returns the list. */
 static const hud_draw *draw_box(hud_handle node, size_t *count)
 {
@@ -515,6 +531,7 @@ int main(void)
     test_draw_heading();
     test_draw_divider();
     test_draw_cutting_box();
+    test_draw_highlight();
     test_draw_shadow();
     test_draw_cutting_shadow();
     text_free(engine);

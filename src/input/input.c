@@ -8,16 +8,39 @@ static bool is_widget(const hud_store *store, hud_handle node)
     return type >= HUD_WIDGET_TYPES && type < HUD_PRIMITIVE_TYPES;
 }
 
-/* Moves the widget through its machine. Returns false, changing nothing, if
-   the event is not allowed in its state. */
-static bool step(hud_store *store, hud_handle widget, int event)
+static int state_of(const hud_store *store, hud_handle node, uint16_t key)
 {
-    const hud_value *value = store_get(store, widget, HUD_KEY_WIDGET_STATE);
+    const hud_value *value = store_get(store, node, key);
+    return value ? (int)value->as.number : WIDGET_NORMAL;
+}
+
+/* Moves the node's state, kept under key, through the widget machine.
+   Returns false, changing nothing, if the event is not allowed in its state. */
+static bool step(hud_store *store, hud_handle node, uint16_t key, int event)
+{
     int next;
-    if (!state_next(&state_widget, value ? (int)value->as.number : WIDGET_NORMAL, event, &next))
+    if (!state_next(&state_widget, state_of(store, node, key), event, &next))
         return false;
-    store_set(store, widget, HUD_KEY_WIDGET_STATE, next == WIDGET_NORMAL ? hud_none() : hud_number(next));
+    store_set(store, node, key, next == WIDGET_NORMAL ? hud_none() : hud_number(next));
     return true;
+}
+
+/* Applies a pointer event to the state kept under key, for the node the
+   event goes to or another. Returns true if it was pressed and released
+   over. */
+static bool follow(hud_store *store, hud_handle node, uint16_t key, bool target, input_pointer event)
+{
+    if (target) {
+        step(store, node, key, WIDGET_ENTER);
+        if (event == INPUT_PRESS)
+            step(store, node, key, WIDGET_PRESS);
+        return event == INPUT_RELEASE && step(store, node, key, WIDGET_RELEASE);
+    }
+    if (event != INPUT_CANCEL)
+        step(store, node, key, WIDGET_LEAVE);
+    if (event == INPUT_RELEASE || event == INPUT_CANCEL)
+        step(store, node, key, WIDGET_CANCEL);
+    return false;
 }
 
 static bool inside(hud_rect r, float x, float y)
@@ -86,31 +109,40 @@ hud_handle input_hit(const hud_store *store, const hud_placed *placed, size_t co
 }
 
 hud_handle input_pointer_event(hud_store *store, const hud_placed *placed, size_t count, input_pointer event,
-                               float x, float y)
+                               float x, float y, hud_handle handle, hud_handle *active)
 {
-    bool has_position = event == INPUT_MOVE || event == INPUT_PRESS || event == INPUT_RELEASE;
-    hud_handle target = has_position ? find(store, placed, count, x, y, false) : HUD_NO_HANDLE;
-    hud_handle clicked = HUD_NO_HANDLE;
-
+    /* What is pressed decides where the event may go. */
+    hud_handle held = HUD_NO_HANDLE;
+    bool widget_held = false;
     for (size_t i = 0; i < count; i++) {
         hud_handle node = placed[i].node;
+        if (state_of(store, node, HUD_KEY_HANDLE_STATE) == WIDGET_PRESSED)
+            held = node;
+        if (is_widget(store, node) && state_of(store, node, HUD_KEY_WIDGET_STATE) == WIDGET_PRESSED)
+            widget_held = true;
+    }
+    bool has_position = event == INPUT_MOVE || event == INPUT_PRESS || event == INPUT_RELEASE;
+    if (!has_position || widget_held || (store_exists(store, held) && !hud_handle_equal(handle, held)))
+        handle = HUD_NO_HANDLE;
+    hud_handle target = has_position && !store_exists(store, held) && !store_exists(store, handle)
+                            ? find(store, placed, count, x, y, false)
+                            : HUD_NO_HANDLE;
+    hud_handle clicked = HUD_NO_HANDLE;
+
+    *active = HUD_NO_HANDLE;
+    for (size_t i = 0; i < count; i++) {
+        hud_handle node = placed[i].node;
+        bool on_handle = hud_handle_equal(node, handle);
+        if (on_handle || store_get(store, node, HUD_KEY_HANDLE_STATE))
+            follow(store, node, HUD_KEY_HANDLE_STATE, on_handle, event);
+        if (store_get(store, node, HUD_KEY_HANDLE_STATE))
+            *active = node;
         if (!is_widget(store, node))
             continue;
         const hud_value *disabled = store_get(store, node, HUD_KEY_DISABLED);
-        step(store, node, disabled && disabled->as.boolean ? WIDGET_DISABLE : WIDGET_ENABLE);
-
-        if (hud_handle_equal(node, target)) {
-            step(store, node, WIDGET_ENTER);
-            if (event == INPUT_PRESS)
-                step(store, node, WIDGET_PRESS);
-            if (event == INPUT_RELEASE && step(store, node, WIDGET_RELEASE))
-                clicked = node;
-        } else {
-            if (event != INPUT_CANCEL)
-                step(store, node, WIDGET_LEAVE);
-            if (event == INPUT_RELEASE || event == INPUT_CANCEL)
-                step(store, node, WIDGET_CANCEL);
-        }
+        step(store, node, HUD_KEY_WIDGET_STATE, disabled && disabled->as.boolean ? WIDGET_DISABLE : WIDGET_ENABLE);
+        if (follow(store, node, HUD_KEY_WIDGET_STATE, hud_handle_equal(node, target), event))
+            clicked = node;
     }
     return clicked;
 }

@@ -1100,6 +1100,247 @@ static void test_elevation_many(void)
     end();
 }
 
+/* Section handles */
+
+static void set_bool(hud_handle node, uint16_t key)
+{
+    store_set(s, node, key, hud_bool(true));
+}
+
+/* The section whose handle is at x, y, checking the axis and offset if found. */
+static bool handle_is(float x, float y, hud_handle want, int axis, float offset)
+{
+    int a = -1;
+    float o = -100;
+    hud_handle got = layout_handle_at(l, x, y, &a, &o);
+    if (!hud_handle_equal(got, want))
+        return false;
+    return hud_handle_equal(got, NONE) || (a == axis && near(o, offset));
+}
+
+static double user_size(hud_handle node)
+{
+    const hud_value *value = store_get(s, node, HUD_KEY_USER_SIZE);
+    return value ? value->as.number : -1;
+}
+
+/* Handles lie on the divider, or on the edge without one, and between two
+   centre sections. Only resizable sections have one, and a centre section
+   only if another follows it. */
+static void test_handle_positions(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 200);
+    hud_handle dock = add(w, DOCK);
+    hud_handle header = add_area(dock, BOX, HUD_AREA_TOP, -1, 20);
+    hud_handle left = add_area(dock, BOX, HUD_AREA_LEFT, 30, -1);
+    hud_handle right = add_area(dock, BOX, HUD_AREA_RIGHT, 40, -1);
+    set(right, HUD_KEY_MARGIN, 5);
+    hud_handle a = add_area(dock, BOX, HUD_AREA_CENTER, -1, -1);
+    hud_handle b = add_area(dock, BOX, HUD_AREA_CENTER, -1, -1);
+    arrange(w);
+    CHECK(handle_is(100, 20.5f, NONE, 0, 0) && handle_is(30.5f, 100, NONE, 0, 0));
+    hud_handle all[] = {header, left, right, a, b};
+    for (size_t i = 0; i < sizeof all / sizeof *all; i++)
+        set_bool(all[i], HUD_KEY_RESIZABLE);
+    arrange(w);
+    CHECK(is_at(4, a, 31, 21, 109.5f, 179) && is_at(5, b, 141.5f, 21, 108.5f, 179));
+    CHECK(handle_is(100, 20.5f, header, 1, 0));
+    CHECK(handle_is(100, 16.5f, header, 1, -4) && handle_is(100, 24.5f, header, 1, 4));
+    CHECK(handle_is(100, 25, NONE, 0, 0) && handle_is(100, 16, NONE, 0, 0));
+    CHECK(handle_is(33.5f, 100, left, 0, 3) && handle_is(30.5f, 199, left, 0, 0));
+    CHECK(handle_is(30.5f, 10, NONE, 0, 0)); /* beyond the left section's side */
+    CHECK(handle_is(30.5f, 20.5f, header, 1, 0) && handle_is(30.5f, 22, left, 0, 0)); /* the last listed wins */
+    CHECK(handle_is(255, 100, right, 0, 0) && handle_is(259, 100, right, 0, 4));
+    CHECK(handle_is(141, 100, a, 0, 0) && handle_is(137, 100, a, 0, -4));
+    CHECK(handle_is(290, 100, NONE, 0, 0));
+    end();
+}
+
+/* Something raised in the dock, other than the section, or anything outside
+   the dock over it, covers a handle. */
+static void test_handle_covered(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 200);
+    hud_handle dock = add(w, DOCK);
+    hud_handle header = add_area(dock, BOX, HUD_AREA_TOP, -1, 20);
+    set_bool(header, HUD_KEY_RESIZABLE);
+    hud_handle canvas = add(dock, CANVAS);
+    hud_handle card = add_sized(canvas, BOX, 50, 10);
+    set(card, HUD_KEY_Y, -3);
+    arrange(w);
+    CHECK(handle_is(25, 20.5f, header, 1, 0)); /* content beneath it */
+    set(card, HUD_KEY_ELEVATION, 4);
+    arrange(w);
+    CHECK(handle_is(25, 20.5f, NONE, 0, 0) && handle_is(200, 20.5f, header, 1, 0));
+    /* A raised section has its own handle. */
+    set(header, HUD_KEY_ELEVATION, 2);
+    set(header, HUD_KEY_MARGIN, 4);
+    arrange(w);
+    CHECK(handle_is(200, 24, header, 1, 0) && handle_is(200, 21, header, 1, -3));
+
+    hud_handle w2 = window_bare("w2", 300, 200);
+    hud_handle outer = add(w2, CANVAS);
+    hud_handle dock2 = add_sized(outer, DOCK, 100, 100);
+    hud_handle side = add_area(dock2, BOX, HUD_AREA_LEFT, 30, -1);
+    set_bool(side, HUD_KEY_RESIZABLE);
+    hud_handle over = add_sized(outer, BOX, 40, 20);
+    set(over, HUD_KEY_X, 20);
+    arrange(w2);
+    CHECK(handle_is(30.5f, 10, NONE, 0, 0) && handle_is(30.5f, 50, side, 0, 0));
+    CHECK(handle_is(34, 99, side, 0, 3.5f) && handle_is(30.5f, 101, NONE, 0, 0));
+    end();
+}
+
+/* Dragging an edge section's handle keeps its size within its limits, and
+   the centre above its min, but a section beyond a limit can move back. */
+static void test_handle_drag(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 200);
+    hud_handle dock = add(w, DOCK);
+    hud_handle left = add_area(dock, BOX, HUD_AREA_LEFT, 30, -1);
+    set_bool(left, HUD_KEY_RESIZABLE);
+    set(left, HUD_KEY_MIN, 20);
+    set(left, HUD_KEY_MAX, 100);
+    hud_handle body = add_area(dock, BOX, HUD_AREA_CENTER, -1, -1);
+    set(body, HUD_KEY_MIN, 150);
+    arrange(w);
+    CHECK(!layout_drag(l, s, NONE, 50) && !layout_drag(l, s, body, 50) && user_size(left) < 0);
+    CHECK(layout_drag(l, s, left, 50.5f) && user_size(left) == 50);
+    arrange(w);
+    CHECK(is_at(1, left, 0, 0, 50, 200) && is_at(2, body, 51, 0, 249, 200));
+    CHECK(!layout_drag(l, s, left, 50.5f));
+    CHECK(layout_drag(l, s, left, 250) && user_size(left) == 100); /* its max */
+    store_set(s, left, HUD_KEY_MAX, hud_none());
+    arrange(w);
+    CHECK(layout_drag(l, s, left, 250) && user_size(left) == 149); /* the centre's min */
+    arrange(w);
+    CHECK(is_at(2, body, 150, 0, 150, 200));
+    CHECK(layout_drag(l, s, left, 0) && user_size(left) == 20); /* its min */
+    arrange(w);
+
+    /* A max below the min is the min. Set in place of the user's, then. */
+    set(left, HUD_KEY_MAX, 10);
+    arrange(w);
+    CHECK(is_at(1, left, 0, 0, 20, 200));
+    store_set(s, left, HUD_KEY_MAX, hud_none());
+    store_set(s, left, HUD_KEY_USER_SIZE, hud_none());
+    set(left, HUD_KEY_MIN, 40);
+    arrange(w);
+    CHECK(is_at(1, left, 0, 0, 40, 200));
+
+    /* Smaller than everything needs, the centre gives way first. The
+       section cannot grow, but can still shrink. */
+    store_set(s, left, HUD_KEY_MIN, hud_none());
+    set(w, HUD_KEY_WIDTH, 100);
+    arrange(w);
+    CHECK(is_at(1, left, 0, 0, 30, 200) && is_at(2, body, 31, 0, 69, 200));
+    CHECK(!layout_drag(l, s, left, 40));
+    CHECK(layout_drag(l, s, left, 20.5f) && user_size(left) == 20);
+    set(w, HUD_KEY_WIDTH, 20);
+    arrange(w);
+    CHECK(is_at(1, left, 0, 0, 20, 200) && is_at(2, body, 21, 0, 0, 200));
+
+    /* On the right and at the bottom, the size grows the other way. A drag
+       restored by layout_restore goes back to the host's. */
+    hud_handle w2 = window_bare("w2", 300, 200);
+    hud_handle dock2 = add(w2, DOCK);
+    hud_handle right = add_area(dock2, BOX, HUD_AREA_RIGHT, 40, -1);
+    hud_handle bottom = add_area(dock2, BOX, HUD_AREA_BOTTOM, -1, 30);
+    set_bool(right, HUD_KEY_RESIZABLE);
+    set_bool(bottom, HUD_KEY_RESIZABLE);
+    arrange(w2);
+    CHECK(layout_drag(l, s, right, 249.5f) && user_size(right) == 50);
+    CHECK(layout_drag(l, s, bottom, 159.5f) && user_size(bottom) == 40);
+    arrange(w2);
+    CHECK(is_at(1, right, 250, 0, 50, 200) && is_at(2, bottom, 0, 160, 249, 40));
+    /* Setting the width does not replace the user's size here: the session
+       removes it. */
+    set(right, HUD_KEY_WIDTH, 70);
+    arrange(w2);
+    CHECK(is_at(1, right, 250, 0, 50, 200));
+    layout_restore(l, s, right);
+    layout_restore(l, s, NONE);
+    arrange(w2);
+    CHECK(user_size(right) < 0 && user_size(bottom) == 40 && is_at(1, right, 230, 0, 70, 200));
+    end();
+}
+
+/* The line between two centre sections moves, their shares keep their sum,
+   and the others keep theirs, also when the window is resized. */
+static void test_handle_centre(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 100);
+    hud_handle dock = add(w, DOCK);
+    hud_handle a = add_area(dock, BOX, HUD_AREA_CENTER, -1, -1);
+    hud_handle b = add_area(dock, BOX, HUD_AREA_CENTER, -1, -1);
+    hud_handle c = add_area(dock, BOX, HUD_AREA_CENTER, -1, -1);
+    set_bool(a, HUD_KEY_RESIZABLE);
+    arrange(w);
+    CHECK(is_at(1, a, 0, 0, 100, 100) && is_at(2, b, 101, 0, 99, 100) && is_at(3, c, 201, 0, 99, 100));
+    CHECK(handle_is(100.5f, 50, a, 0, 0));
+    CHECK(layout_drag(l, s, a, 120.5f));
+    CHECK(near((float)user_size(a), 1.2f) && near((float)user_size(b), 0.8f) && user_size(c) < 0);
+    arrange(w);
+    CHECK(is_near(1, a, 0, 0, 120, 100) && is_near(2, b, 121, 0, 79, 100) && is_at(3, c, 201, 0, 99, 100));
+    set(w, HUD_KEY_WIDTH, 600);
+    arrange(w);
+    CHECK(is_near(1, a, 0, 0, 240, 100) && is_near(2, b, 241, 0, 159, 100) && is_near(3, c, 401, 0, 199, 100));
+
+    /* Limits on both sides. */
+    set(a, HUD_KEY_MAX, 300);
+    set(b, HUD_KEY_MIN, 100);
+    arrange(w);
+    CHECK(layout_drag(l, s, a, 500));
+    arrange(w);
+    CHECK(is_near(1, a, 0, 0, 299, 100) && is_near(2, b, 300, 0, 100, 100));
+    set(b, HUD_KEY_MIN, 120);
+    arrange(w);
+    CHECK(!layout_drag(l, s, a, 400)); /* b is already below its min */
+    CHECK(layout_drag(l, s, a, 280.5f));
+    arrange(w);
+    CHECK(is_near(1, a, 0, 0, 280, 100));
+    CHECK(layout_drag(l, s, a, 0));
+    arrange(w);
+    CHECK(is_near(1, a, 0, 0, 0, 100) && is_near(2, b, 1, 0, 399, 100) && is_near(3, c, 401, 0, 199, 100));
+
+    /* Restoring makes every centre section share evenly again. */
+    layout_restore(l, s, a);
+    arrange(w);
+    CHECK(user_size(a) < 0 && user_size(b) < 0 && is_at(1, a, 0, 0, 200, 100));
+
+    /* The last centre section has no handle, nor one with nothing after it. */
+    set_bool(c, HUD_KEY_RESIZABLE);
+    arrange(w);
+    CHECK(handle_is(400.5f, 50, NONE, 0, 0) && !layout_drag(l, s, c, 300));
+    end();
+}
+
+/* A dock within a section has handles of its own. */
+static void test_handle_nested(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 200);
+    hud_handle dock = add(w, DOCK);
+    hud_handle inner = add_area(dock, DOCK, HUD_AREA_LEFT, 100, -1);
+    hud_handle top = add_area(inner, BOX, HUD_AREA_TOP, -1, 50);
+    add_area(inner, BOX, HUD_AREA_CENTER, -1, -1);
+    add_area(dock, BOX, HUD_AREA_CENTER, -1, -1);
+    set_bool(inner, HUD_KEY_RESIZABLE);
+    set_bool(top, HUD_KEY_RESIZABLE);
+    arrange(w);
+    CHECK(handle_is(50, 50.5f, top, 1, 0) && handle_is(100.5f, 50.5f, inner, 0, 0));
+    CHECK(layout_drag(l, s, top, 80.5f) && layout_drag(l, s, inner, 150.5f));
+    CHECK(user_size(top) == 80 && user_size(inner) == 150);
+    arrange(w);
+    CHECK(is_at(1, inner, 0, 0, 150, 200) && is_at(2, top, 0, 0, 150, 80));
+    CHECK(layout_drag(l, s, top, 300) && user_size(top) == 199);
+    end();
+}
+
 /* A raised or sunken section of a dock has no divider line. */
 static void test_dock_elevation(void)
 {
@@ -1447,6 +1688,71 @@ static void test_draw_shadow(void)
     end();
 }
 
+/* A hovered or pressed handle is highlighted after the last node in its
+   dock, cut as the section is. */
+static void test_draw_highlight(void)
+{
+    size_t n;
+    begin();
+    hud_handle w = window_bare("w", 100, 100);
+    hud_handle column = add(w, COLUMN);
+    set(column, HUD_KEY_GAP, 0);
+    hud_handle dock = add_sized(column, DOCK, -1, 50);
+    hud_handle left = add_area(dock, BOX, HUD_AREA_LEFT, 30, -1);
+    hud_handle body = add_area(dock, PANEL, HUD_AREA_CENTER, -1, -1);
+    add(body, BOX);
+    hud_handle after = add(column, PANEL);
+    set(after, HUD_KEY_BACKGROUND, 0x445566FF);
+    set(left, HUD_KEY_HANDLE_STATE, 1);
+
+    /* Not resizable: no highlight. */
+    arrange_at(w, 2);
+    paint_begin(p, 2);
+    for (size_t i = 0; i < count; i++) {
+        paint_node(p, placed, i);
+        layout_draw(l, s, p, i);
+        layout_draw_after(l, p, i);
+    }
+    paint_list(p, &n);
+    CHECK(n == 2);
+
+    set_bool(left, HUD_KEY_RESIZABLE);
+    arrange_at(w, 2);
+    paint_begin(p, 2);
+    for (size_t i = 0; i < count; i++) {
+        paint_node(p, placed, i);
+        layout_draw(l, s, p, i);
+        layout_draw_after(l, p, i);
+    }
+    const hud_draw *d = paint_list(p, &n);
+    CHECK(n == 3);
+    CHECK(is_drawn(&d[1], 58, 0, 6, 100, 0, 0x2563EBCC) && d[1].clip == 1); /* the dock's clip */
+    CHECK(d[2].color == 0x445566FF);
+    layout_draw_after(l, p, count);
+    layout_draw_after(l, p, 1000);
+    paint_list(p, &n);
+    CHECK(n == 3);
+
+    /* Without a divider, it is on the edge. */
+    set(left, HUD_KEY_MARGIN, 2);
+    arrange_at(w, 2);
+    paint_begin(p, 2);
+    for (size_t i = 0; i < count; i++) {
+        paint_node(p, placed, i);
+        layout_draw_after(l, p, i);
+    }
+    d = paint_list(p, &n);
+    CHECK(n == 1 && is_drawn(&d[0], 61, 4, 6, 92, 0, 0x2563EBCC));
+    store_set(s, left, HUD_KEY_HANDLE_STATE, hud_none());
+    arrange_at(w, 2);
+    paint_begin(p, 2);
+    for (size_t i = 0; i < count; i++)
+        layout_draw_after(l, p, i);
+    paint_list(p, &n);
+    CHECK(n == 0);
+    end();
+}
+
 int main(void)
 {
     test_types();
@@ -1479,6 +1785,11 @@ int main(void)
     test_window_buttons();
     test_system_buttons();
     test_line();
+    test_handle_positions();
+    test_handle_covered();
+    test_handle_drag();
+    test_handle_centre();
+    test_handle_nested();
 
     p = paint_new();
     test_draw();
@@ -1486,6 +1797,7 @@ int main(void)
     test_draw_dock();
     test_line_thickness();
     test_draw_shadow();
+    test_draw_highlight();
     paint_free(p);
     text_free(engine);
     layout_free(l);

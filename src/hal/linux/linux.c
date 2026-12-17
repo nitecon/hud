@@ -81,7 +81,9 @@ struct hal_window {
     bool mapped;
     bool paint;   /* a paint was asked for */
     bool pressed; /* the primary button went down here and has not come up */
-    int cursor;   /* the resize direction whose cursor is shown, or NOWHERE */
+    int edge;     /* the resize direction at the pointer, or NOWHERE */
+    hal_cursor content; /* the cursor asked for over the content */
+    Cursor shown;
     /* A press where the window moves: still held, or released as the
        possible first click of a double click. When, and where on the screen. */
     enum { NO_CLICK, HELD, CLICKED } click;
@@ -102,6 +104,7 @@ static struct {
     float scale;
     Atom atoms[ATOM_COUNT];
     Cursor cursors[8]; /* by resize direction */
+    Cursor content[3]; /* by hal_cursor; None for the arrow */
     hal_window *windows;
 } x;
 
@@ -184,6 +187,8 @@ static bool open_display(void)
     x.XInternAtoms(display, names, ATOM_COUNT, 0, x.atoms);
     for (int i = 0; i < 8; i++)
         x.cursors[i] = x.XCreateFontCursor(display, shapes[i]);
+    x.content[HAL_CURSOR_RESIZE_X] = x.XCreateFontCursor(display, 108); /* sb_h_double_arrow */
+    x.content[HAL_CURSOR_RESIZE_Y] = x.XCreateFontCursor(display, 116); /* sb_v_double_arrow */
     x.display = display;
     x.screen = screen;
     x.root = x.XRootWindow(display, screen);
@@ -198,13 +203,15 @@ static void deliver(hal_event event)
     platform.handler(platform.context, &event);
 }
 
-static void pointer(hal_window *w, hal_event_type type, int px, int py)
+/* time: the X event's, in milliseconds. */
+static void pointer(hal_window *w, hal_event_type type, int px, int py, Time time)
 {
     /* The middle of the pixel. */
     deliver((hal_event){.type = type,
                         .window = w->node,
                         .x = ((float)px + 0.5f) / x.scale,
-                        .y = ((float)py + 0.5f) / x.scale});
+                        .y = ((float)py + 0.5f) / x.scale,
+                        .time = (double)time / 1000});
 }
 
 /* Ends a press that X ended without the button coming up. */
@@ -316,7 +323,7 @@ static void press(hal_window *w, const XButtonEvent *b)
     if (direction == NOWHERE) {
         /* X grabs the pointer for this window until the button comes up. */
         w->pressed = true;
-        pointer(w, HAL_POINTER_DOWN, b->x, b->y);
+        pointer(w, HAL_POINTER_DOWN, b->x, b->y, b->time);
     } else if (twice) {
         toggle_maximized(w);
     } else if (direction == MOVE) {
@@ -329,12 +336,13 @@ static void press(hal_window *w, const XButtonEvent *b)
     }
 }
 
-/* Shows the cursor for the resize direction, or the default for NOWHERE. */
-static void show_cursor(hal_window *w, int direction)
+/* Shows the cursor of the resize edge at the pointer, or else the content's. */
+static void show_cursor(hal_window *w)
 {
-    if (direction != w->cursor)
-        x.XDefineCursor(x.display, w->id, direction == NOWHERE ? 0 : x.cursors[direction]);
-    w->cursor = direction;
+    Cursor cursor = w->edge != NOWHERE ? x.cursors[w->edge] : x.content[w->content];
+    if (cursor != w->shown)
+        x.XDefineCursor(x.display, w->id, cursor);
+    w->shown = cursor;
 }
 
 /* Delivers what an X event means at once, except sizes and paints, which
@@ -372,9 +380,11 @@ static void handle(const XEvent *e)
             hand_over(w, NET_WM_MOVERESIZE, (long[5]){w->click_x, w->click_y, MOVE, Button1, 1});
             break;
         }
-        if (!w->pressed)
-            show_cursor(w, edge(w, e->xmotion.x, e->xmotion.y));
-        pointer(w, HAL_POINTER_MOVE, e->xmotion.x, e->xmotion.y);
+        if (!w->pressed) {
+            w->edge = edge(w, e->xmotion.x, e->xmotion.y);
+            show_cursor(w);
+        }
+        pointer(w, HAL_POINTER_MOVE, e->xmotion.x, e->xmotion.y, e->xmotion.time);
         break;
     case ButtonPress:
         if (e->xbutton.button == Button1)
@@ -389,7 +399,7 @@ static void handle(const XEvent *e)
             w->click = CLICKED;
         if (e->xbutton.button == Button1 && w->pressed) {
             w->pressed = false;
-            pointer(w, HAL_POINTER_UP, e->xbutton.x, e->xbutton.y);
+            pointer(w, HAL_POINTER_UP, e->xbutton.x, e->xbutton.y, e->xbutton.time);
         }
         break;
     case LeaveNotify:
@@ -523,7 +533,7 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
                       .title_bar = title_bar,
                       .width = to_pixels(width),
                       .height = to_pixels(height),
-                      .cursor = NOWHERE};
+                      .edge = NOWHERE};
     x.windows = w;
 
     Display *d = x.display;
@@ -594,6 +604,12 @@ static void window_control(hal_window *w, hal_control control)
         toggle_maximized(w);
 }
 
+static void window_cursor(hal_window *w, hal_cursor cursor)
+{
+    w->content = cursor;
+    show_cursor(w);
+}
+
 const hal_platform linux_platform = {
     .run = run,
     .stop = stop,
@@ -602,4 +618,5 @@ const hal_platform linux_platform = {
     .window_repaint = window_repaint,
     .window_present = window_present,
     .window_control = window_control,
+    .window_cursor = window_cursor,
 };

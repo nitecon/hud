@@ -24,6 +24,7 @@ struct hal_window {
     int width, height; /* the size last reported, in pixels */
     float scale;
     bool maximized;    /* as last reported */
+    HCURSOR cursor;    /* over the client area */
 };
 
 /* The one platform of the process: the main thread's, while run runs. */
@@ -58,7 +59,8 @@ static void send(hal_window *w, hal_event_type type, LPARAM lparam)
         PostMessageW(w->hwnd, WM_HUD_LATER, (WPARAM)type, lparam);
         return;
     }
-    hal_event event = {.type = type, .window = w->node};
+    /* The time of the message being handled, in milliseconds. */
+    hal_event event = {.type = type, .window = w->node, .time = (DWORD)GetMessageTime() / 1000.0};
     if (type == HAL_RESIZED) {
         RECT r;
         float scale = (float)GetDpiForWindow(w->hwnd) / 96;
@@ -234,6 +236,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
         send(w, HAL_RESIZED, 0); /* in case only the scale changed */
         return 0;
     }
+    case WM_SETCURSOR:
+        if ((HWND)wparam != hwnd || LOWORD(lparam) != HTCLIENT)
+            break;
+        SetCursor(w->cursor);
+        return TRUE;
     case WM_ERASEBKGND:
         return 1; /* the paint covers it, so erasing would only flicker */
     case WM_PAINT:
@@ -384,7 +391,11 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
     if (hwnd) {
         UINT dpi = GetDpiForWindow(hwnd);
         w = hud_realloc(NULL, 1, sizeof *w);
-        *w = (hal_window){.hwnd = hwnd, .node = node, .title_bar = title_bar, .scale = (float)dpi / 96};
+        *w = (hal_window){.hwnd = hwnd,
+                          .node = node,
+                          .title_bar = title_bar,
+                          .scale = (float)dpi / 96,
+                          .cursor = LoadCursorW(NULL, (const wchar_t *)IDC_ARROW)};
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)w);
 
         /* The size asked for is the content, rounded as a snapshot is.
@@ -440,6 +451,19 @@ static void window_control(hal_window *w, hal_control control)
     PostMessageW(w->hwnd, WM_SYSCOMMAND, command, 0);
 }
 
+/* Shows it at once if the pointer is over the client area, or captured. */
+static void window_cursor(hal_window *w, hal_cursor cursor)
+{
+    static const wchar_t *const shapes[] = {(const wchar_t *)IDC_ARROW, (const wchar_t *)IDC_SIZEWE,
+                                            (const wchar_t *)IDC_SIZENS};
+    w->cursor = LoadCursorW(NULL, shapes[cursor]);
+    POINT p;
+    if (GetCapture() == w->hwnd ||
+        (GetCursorPos(&p) && WindowFromPoint(p) == w->hwnd &&
+         SendMessageW(w->hwnd, WM_NCHITTEST, 0, MAKELPARAM(p.x, p.y)) == HTCLIENT))
+        SetCursor(w->cursor);
+}
+
 const hal_platform win32_platform = {
     .run = run,
     .stop = stop,
@@ -448,4 +472,5 @@ const hal_platform win32_platform = {
     .window_repaint = window_repaint,
     .window_present = window_present,
     .window_control = window_control,
+    .window_cursor = window_cursor,
 };

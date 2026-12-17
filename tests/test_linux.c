@@ -365,6 +365,7 @@ static struct {
     float scale;
     bool maximized;
     int step, hits, downs, ups, leaves;
+    double down_at; /* the time of the last press */
 } n;
 
 enum { CANCEL = 11 }; /* _NET_WM_MOVERESIZE_CANCEL */
@@ -556,6 +557,11 @@ static void next_step(void)
         break;
     case 5:
         CHECK(n.hits == 7 && n.downs == 2 && n.ups == 2);
+        CHECK(n.down_at == 2.1); /* from the X event, in seconds */
+        /* The content's cursor; X has no way to read it back. */
+        p->window_cursor(n.window, HAL_CURSOR_RESIZE_X);
+        p->window_cursor(n.window, HAL_CURSOR_RESIZE_Y);
+        p->window_cursor(n.window, HAL_CURSOR_ARROW);
         p->window_control(n.window, HAL_TOGGLE_MAXIMIZE);
         expect_toggle();
         return;
@@ -640,6 +646,7 @@ static void no_title_bar_handler(void *context, const hal_event *e)
         break;
     case HAL_POINTER_DOWN:
         n.downs++;
+        n.down_at = e->time;
         break;
     case HAL_POINTER_UP:
         n.ups++;

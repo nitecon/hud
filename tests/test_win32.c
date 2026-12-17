@@ -22,6 +22,7 @@ static struct {
     float scale;
     int inputs, resizes, paints;
     ULONGLONG written_at;
+    double pressed_at;
     bool moved, pressed, released, close_requested, lost, ended;
 } t;
 
@@ -113,6 +114,17 @@ static void on_paint(void)
     CHECK(shown(t.hwnd, 5, 5) == RGB(0x33, 0x66, 0x99));
     if (t.paints > 1)
         return;
+    /* The cursor asked for is shown over the client area only, and it is
+       put back at once. */
+    p->window_cursor(t.window, HAL_CURSOR_RESIZE_X);
+    CHECK(SendMessageW(t.hwnd, WM_SETCURSOR, (WPARAM)t.hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)) == TRUE);
+    CHECK(GetCursor() == LoadCursorW(NULL, (const wchar_t *)IDC_SIZEWE));
+    p->window_cursor(t.window, HAL_CURSOR_RESIZE_Y);
+    CHECK(SendMessageW(t.hwnd, WM_SETCURSOR, (WPARAM)t.hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)) == TRUE);
+    CHECK(GetCursor() == LoadCursorW(NULL, (const wchar_t *)IDC_SIZENS));
+    p->window_cursor(t.window, HAL_CURSOR_ARROW);
+    CHECK(SendMessageW(t.hwnd, WM_SETCURSOR, (WPARAM)t.hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)) == TRUE);
+    CHECK(GetCursor() == LoadCursorW(NULL, (const wchar_t *)IDC_ARROW));
     /* The pointer, once the window is drawn. */
     PostMessageW(t.hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(10, 20));
     PostMessageW(t.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 20));
@@ -146,6 +158,9 @@ static void handler(void *context, const hal_event *e)
         if (!t.pressed) {
             CHECK(t.moved && same(e->x, 10.5f / t.scale) && same(e->y, 20.5f / t.scale));
             CHECK(GetCapture() == t.hwnd);
+            /* The time the message was posted, in seconds. */
+            CHECK(e->time == (DWORD)GetMessageTime() / 1000.0 && e->time > 0);
+            t.pressed_at = e->time;
             t.pressed = true;
         } else {
             CHECK(t.close_requested && GetCapture() == t.hwnd);
@@ -155,6 +170,7 @@ static void handler(void *context, const hal_event *e)
         break;
     case HAL_POINTER_UP:
         CHECK(t.pressed && same(e->x, 30.5f / t.scale) && same(e->y, 40.5f / t.scale));
+        CHECK(e->time >= t.pressed_at && e->time - t.pressed_at < 1);
         t.released = true;
         break;
     case HAL_CLOSE_REQUESTED:

@@ -19,21 +19,23 @@ static bool paint_nodes(app *a, const hud_placed *placed, size_t count, float sc
             complete = false;
         if (!primitives_draw(a->store, a->paint, a->text, placed[i]))
             complete = false;
+        layout_draw_after(a->layout, a->paint, i);
     }
     return complete;
 }
 
-uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height)
+uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height, const hud_placed **placed,
+                   size_t *node_count)
 {
-    size_t count;
-    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, scale, window, &count);
+    *placed = layout_arrange(a->layout, a->store, a->text, scale, window, node_count);
     /* With the atlas full, the glyphs in the list may be from before the
        clear, so the whole list is painted again into an empty atlas. Then
        what fits is shown. */
-    if (!paint_nodes(a, placed, count, scale)) {
+    if (!paint_nodes(a, *placed, *node_count, scale)) {
         text_clear_atlas(a->text);
-        paint_nodes(a, placed, count, scale);
+        paint_nodes(a, *placed, *node_count, scale);
     }
+    size_t count;
     const hud_draw *list = paint_list(a->paint, &count);
     size_t clip_count;
     const hud_clip *clips = paint_clips(a->paint, &clip_count);
@@ -51,7 +53,9 @@ uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height
    line, or an empty string if the picture cannot be encoded. */
 static hud_str snapshot_reply(app *a, session_snapshot snapshot)
 {
-    uint32_t *pixels = app_draw(a, snapshot.window, snapshot.scale, snapshot.width, snapshot.height);
+    const hud_placed *placed;
+    size_t count;
+    uint32_t *pixels = app_draw(a, snapshot.window, snapshot.scale, snapshot.width, snapshot.height, &placed, &count);
     size_t size;
     uint8_t *png = image_png(pixels, snapshot.width, snapshot.height, &size);
     hud_str reply = png ? session_snapshot_reply(a->session, png, size) : (hud_str){"", 0};

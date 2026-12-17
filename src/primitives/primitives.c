@@ -15,6 +15,8 @@ static const hud_type *const types[] = {
 #define TEXT_SIZE 14
 #define HEADING_SIZE 20
 #define LINE_COLOR 0x00000026u
+#define HIGHLIGHT 3
+#define HIGHLIGHT_COLOR 0x2563EBCCu
 
 const hud_type *primitives_type(hud_str name)
 {
@@ -153,6 +155,15 @@ void primitives_draw_cutting_box(const hud_store *store, hud_paint *paint, hud_p
 void primitives_draw_line(hud_paint *paint, hud_rect rect)
 {
     paint_line(paint, rect, LINE_COLOR);
+}
+
+void primitives_draw_highlight(hud_paint *paint, const hud_placed *placed, size_t index, hud_rect line)
+{
+    float half = HIGHLIGHT / 2.0f;
+    hud_rect r = line.width < line.height ? (hud_rect){line.x - half, line.y, HIGHLIGHT, line.height}
+                                          : (hud_rect){line.x, line.y - half, line.width, HIGHLIGHT};
+    paint_node(paint, placed, index);
+    paint_box(paint, r, 0, HIGHLIGHT_COLOR);
 }
 
 void primitives_draw_rect(hud_paint *paint, hud_rect rect, uint32_t color)

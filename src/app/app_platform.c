@@ -22,6 +22,7 @@ static const char *update_windows(app *a)
             continue;
         }
         a->platform->window_close(a->windows[i].hal);
+        free(a->windows[i].resized);
         a->windows[i] = a->windows[--a->window_count];
     }
 
@@ -55,16 +56,83 @@ static const char *update_windows(app *a)
     return NULL;
 }
 
-static void paint(app *a, const app_window *w)
+/* The window's record of the node in w->resized, or NULL. The search starts
+   at *at, where the last one was found, as the nodes come in much the same
+   order each time. */
+static app_resized *find_resized(app_window *w, hud_handle node, size_t *at)
 {
-    if (w->width <= 0 || w->height <= 0)
-        return;
-    uint32_t *pixels = app_draw(a, w->node, w->scale, w->width, w->height);
-    a->platform->window_present(w->hal, pixels, w->width, w->height);
-    free(pixels);
+    for (size_t n = 0; n < w->resized_count; n++) {
+        size_t k = (*at + n) % w->resized_count;
+        if (hud_handle_equal(w->resized[k].node, node)) {
+            *at = k + 1;
+            return &w->resized[k];
+        }
+    }
+    return NULL;
 }
 
-static const char *window_event(app *a, const hal_event *event)
+/* After a paint, sends resized for each node in the placed list that asks
+   for it and whose size differs from the last sent, or which had one while
+   a handle was held that is no longer. A node not seen before only has its
+   size kept. */
+static const char *send_resized(app *a, app_window *w, const hud_placed *placed, size_t count)
+{
+    bool asked = store_get(a->store, w->node, HUD_KEY_RESIZED_ASKED) != NULL;
+    if (!asked && !w->resized_count)
+        return NULL;
+    bool dragging = store_exists(a->store, w->held);
+    size_t at = 0;
+    for (size_t i = 0; asked && i < count; i++) {
+        const hud_value *on = store_get(a->store, placed[i].node, HUD_KEY_ON_RESIZED);
+        if (!on || !on->as.boolean)
+            continue;
+        float width = placed[i].rect.width, height = placed[i].rect.height;
+        app_resized *r = find_resized(w, placed[i].node, &at);
+        if (!r) {
+            if (w->resized_count == w->resized_capacity) {
+                w->resized_capacity = w->resized_capacity ? w->resized_capacity * 2 : 8;
+                w->resized = hud_realloc(w->resized, w->resized_capacity, sizeof *w->resized);
+            }
+            w->resized[w->resized_count++] = (app_resized){placed[i].node, width, height, false, true};
+            continue;
+        }
+        r->seen = true;
+        if (r->width == width && r->height == height && !(r->dragged && !dragging))
+            continue;
+        r->width = width;
+        r->height = height;
+        r->dragged = dragging;
+        const char *error = app_send(a, session_resized(a->session, placed[i].node, width, height, dragging));
+        if (error)
+            return error;
+    }
+    /* Nodes gone, or no longer asking, are forgotten. */
+    size_t kept = 0;
+    for (size_t k = 0; k < w->resized_count; k++)
+        if (w->resized[k].seen) {
+            w->resized[kept] = w->resized[k];
+            w->resized[kept++].seen = false;
+        }
+    w->resized_count = kept;
+    return NULL;
+}
+
+static const char *paint(app *a, app_window *w)
+{
+    if (w->width <= 0 || w->height <= 0)
+        return NULL;
+    const hud_placed *placed;
+    size_t count;
+    uint32_t *pixels = app_draw(a, w->node, w->scale, w->width, w->height, &placed, &count);
+    a->platform->window_present(w->hal, pixels, w->width, w->height);
+    free(pixels);
+    return send_resized(a, w, placed, count);
+}
+
+/* Applies a pointer event to the window's section handles and widgets. A
+   held handle is dragged. A second press on a handle within 0.4 seconds,
+   without a drag after the first, restores its size instead. */
+static const char *pointer_event(app *a, app_window *w, const hal_event *event)
 {
     static const input_pointer pointer[] = {
         [HAL_POINTER_MOVE] = INPUT_MOVE,
@@ -73,6 +141,55 @@ static const char *window_event(app *a, const hal_event *event)
         [HAL_POINTER_UP] = INPUT_RELEASE,
         [HAL_CAPTURE_LOST] = INPUT_CANCEL,
     };
+    size_t count;
+    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, &count);
+    /* Leaving and losing the capture have no position. */
+    bool at = event->type != HAL_POINTER_LEAVE && event->type != HAL_CAPTURE_LOST;
+    float x = at ? event->x : -1, y = at ? event->y : -1, offset = 0;
+    int axis = 0;
+    hud_handle handle = at ? layout_handle_at(a->layout, x, y, &axis, &offset) : HUD_NO_HANDLE;
+    if (event->type == HAL_POINTER_MOVE && store_exists(a->store, w->held) &&
+        layout_drag(a->layout, a->store, w->held, (w->axis ? y : x) - w->offset))
+        w->dragged = true;
+
+    hud_handle active;
+    hud_handle clicked =
+        input_pointer_event(a->store, placed, count, pointer[event->type], x, y, handle, &active);
+    if (event->type == HAL_POINTER_DOWN && store_exists(a->store, active)) {
+        bool twice = hud_handle_equal(active, w->pressed) && !w->dragged && event->time - w->pressed_at <= 0.4;
+        if (twice)
+            layout_restore(a->layout, a->store, active);
+        w->pressed = twice ? HUD_NO_HANDLE : active;
+        w->pressed_at = event->time;
+        w->held = twice ? HUD_NO_HANDLE : active;
+        w->axis = axis;
+        w->offset = offset;
+        w->dragged = false;
+    } else if (event->type == HAL_POINTER_UP || event->type == HAL_CAPTURE_LOST) {
+        w->held = HUD_NO_HANDLE;
+    }
+
+    /* The cursor stays while a handle is held. */
+    hal_cursor cursor = HAL_CURSOR_ARROW;
+    if (store_exists(a->store, w->held))
+        cursor = w->axis ? HAL_CURSOR_RESIZE_Y : HAL_CURSOR_RESIZE_X;
+    else if (store_exists(a->store, active))
+        cursor = axis ? HAL_CURSOR_RESIZE_Y : HAL_CURSOR_RESIZE_X;
+    if (cursor != w->cursor) {
+        w->cursor = cursor;
+        a->platform->window_cursor(w->hal, cursor);
+    }
+
+    widgets_part part = widgets_pointer(a->store, placed, count, x, y, clicked);
+    if (part == WIDGETS_MINIMIZE || part == WIDGETS_MAXIMIZE)
+        a->platform->window_control(w->hal, part == WIDGETS_MINIMIZE ? HAL_MINIMIZE : HAL_TOGGLE_MAXIMIZE);
+    if (part == WIDGETS_CLOSE)
+        return app_send(a, session_close_requested(a->session, w->node));
+    return app_send(a, session_click(a->session, clicked));
+}
+
+static const char *window_event(app *a, const hal_event *event)
+{
     app_window *w = find(a, event->window);
     if (!w)
         return NULL;
@@ -90,27 +207,15 @@ static const char *window_event(app *a, const hal_event *event)
         a->platform->window_repaint(w->hal);
         return NULL;
     case HAL_PAINT:
-        paint(a, w);
-        return NULL;
+        return paint(a, w);
     case HAL_CLOSE_REQUESTED:
         return app_send(a, session_close_requested(a->session, w->node));
     case HAL_POINTER_MOVE:
     case HAL_POINTER_LEAVE:
     case HAL_POINTER_DOWN:
     case HAL_POINTER_UP:
-    case HAL_CAPTURE_LOST: {
-        size_t count;
-        const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, &count);
-        hud_handle clicked = input_pointer_event(a->store, placed, count, pointer[event->type], event->x, event->y);
-        /* Leaving and losing the capture have no position. */
-        bool at = event->type != HAL_POINTER_LEAVE && event->type != HAL_CAPTURE_LOST;
-        widgets_part part = widgets_pointer(a->store, placed, count, at ? event->x : -1, at ? event->y : -1, clicked);
-        if (part == WIDGETS_MINIMIZE || part == WIDGETS_MAXIMIZE)
-            a->platform->window_control(w->hal, part == WIDGETS_MINIMIZE ? HAL_MINIMIZE : HAL_TOGGLE_MAXIMIZE);
-        if (part == WIDGETS_CLOSE)
-            return app_send(a, session_close_requested(a->session, w->node));
-        return app_send(a, session_click(a->session, clicked));
-    }
+    case HAL_CAPTURE_LOST:
+        return pointer_event(a, w, event);
     default:
         return NULL;
     }
@@ -138,7 +243,7 @@ static void on_event(void *context, const hal_event *event)
 }
 
 /* What the window has at x, y: a part that moves it, its maximize button, or
-   content. Changes nothing in the store. */
+   content, which a section's handle is. Changes nothing in the store. */
 static hal_part on_hit(void *context, hud_handle window, float x, float y)
 {
     app *a = context;
@@ -147,6 +252,10 @@ static hal_part on_hit(void *context, hud_handle window, float x, float y)
         return HAL_PART_CONTENT;
     size_t count;
     const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, &count);
+    int axis;
+    float offset;
+    if (store_exists(a->store, layout_handle_at(a->layout, x, y, &axis, &offset)))
+        return HAL_PART_CONTENT;
     bool drag;
     hud_handle widget = input_hit(a->store, placed, count, x, y, &drag);
     for (size_t i = 0; i < count; i++)
@@ -161,8 +270,10 @@ const char *app_run_platform(app *a, FILE *in)
     if (!a->platform->run(in, on_event, on_hit, a))
         a->error = "cannot start the platform";
     /* When the input ends, hud closes its windows and exits. */
-    for (size_t i = 0; i < a->window_count; i++)
+    for (size_t i = 0; i < a->window_count; i++) {
         a->platform->window_close(a->windows[i].hal);
+        free(a->windows[i].resized);
+    }
     free(a->windows);
     return a->error;
 }

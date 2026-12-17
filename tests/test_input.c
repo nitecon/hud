@@ -25,9 +25,23 @@ static int state_of(hud_handle node)
     return value ? (int)value->as.number : WIDGET_NORMAL;
 }
 
+static hud_handle active; /* from the last event */
+
+static int handle_state(hud_handle node)
+{
+    const hud_value *value = store_get(s, node, HUD_KEY_HANDLE_STATE);
+    return value ? (int)value->as.number : WIDGET_NORMAL;
+}
+
+/* With the handle of a section at x, y. */
+static hud_handle event_at_handle(input_pointer kind, float x, float y, hud_handle handle)
+{
+    return input_pointer_event(s, placed, count, kind, x, y, handle, &active);
+}
+
 static hud_handle event(input_pointer kind, float x, float y)
 {
-    return input_pointer_event(s, placed, count, kind, x, y);
+    return event_at_handle(kind, x, y, NONE);
 }
 
 /* A window with a row holding buttons a and b. a holds a box, c is a button
@@ -346,8 +360,67 @@ static void test_hit_cut_off(void)
     store_free(s);
 }
 
+/* The row stands for a section whose handle lies over button a, and d for
+   another. */
+static void test_handle(void)
+{
+    setup();
+    event(INPUT_MOVE, 1, 1);
+    CHECK(state_of(a) == WIDGET_HOVERED);
+    SAME(active, NONE);
+    /* A handle wins over the widget beneath it. */
+    event_at_handle(INPUT_MOVE, 1, 1, row);
+    CHECK(handle_state(row) == WIDGET_HOVERED && state_of(a) == WIDGET_NORMAL);
+    SAME(active, row);
+    CHECK(handle_state(a) == WIDGET_NORMAL && state_of(row) == WIDGET_NORMAL);
+    event_at_handle(INPUT_PRESS, 1, 1, row);
+    CHECK(handle_state(row) == WIDGET_PRESSED && state_of(a) == WIDGET_NORMAL);
+    SAME(active, row);
+    /* While it is pressed, widgets and other handles do nothing. */
+    event(INPUT_MOVE, 55, 5);
+    CHECK(handle_state(row) == WIDGET_PRESSED && state_of(b) == WIDGET_NORMAL);
+    event_at_handle(INPUT_MOVE, 55, 5, d);
+    CHECK(handle_state(d) == WIDGET_NORMAL && handle_state(row) == WIDGET_PRESSED);
+    SAME(active, row);
+    /* Released over a button: no click, and the press ends. */
+    SAME(event(INPUT_RELEASE, 55, 5), NONE);
+    CHECK(handle_state(row) == WIDGET_NORMAL && state_of(b) == WIDGET_NORMAL);
+    SAME(active, NONE);
+    event(INPUT_MOVE, 55, 5);
+    CHECK(state_of(b) == WIDGET_HOVERED);
+
+    /* Released over the handle, it stays hovered, and the button beneath is
+       not clicked. */
+    event_at_handle(INPUT_PRESS, 1, 1, row);
+    CHECK(state_of(b) == WIDGET_NORMAL);
+    SAME(event_at_handle(INPUT_RELEASE, 1, 1, row), NONE);
+    CHECK(handle_state(row) == WIDGET_HOVERED && state_of(a) == WIDGET_NORMAL);
+    SAME(active, row);
+    /* Losing the capture ends a press too. */
+    event_at_handle(INPUT_PRESS, 1, 1, row);
+    event(INPUT_CANCEL, 0, 0);
+    CHECK(handle_state(row) == WIDGET_NORMAL);
+    SAME(active, NONE);
+
+    /* While a widget is pressed, a handle does nothing, and the widget is
+       still clicked. */
+    event(INPUT_PRESS, 1, 1);
+    CHECK(state_of(a) == WIDGET_PRESSED);
+    event_at_handle(INPUT_MOVE, 1, 1, row);
+    CHECK(handle_state(row) == WIDGET_NORMAL && state_of(a) == WIDGET_PRESSED);
+    SAME(active, NONE);
+    SAME(event_at_handle(INPUT_RELEASE, 1, 1, row), a);
+    /* Leaving the window leaves the handle. */
+    event_at_handle(INPUT_MOVE, 1, 1, row);
+    event(INPUT_LEAVE, 0, 0);
+    CHECK(handle_state(row) == WIDGET_NORMAL);
+    SAME(active, NONE);
+    store_free(s);
+}
+
 int main(void)
 {
+    test_handle();
     test_hover();
     test_click();
     test_release_elsewhere();
