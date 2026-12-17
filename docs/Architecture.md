@@ -580,7 +580,7 @@ Dragging has a source, a target and a **kind**, a name the host makes up, such a
 - `action` is always `copy`. hud tells the other program that the files were copied, never moved, because a program told that its files moved may delete them. Moving them is up to the host.
 - On Linux this works under X11. A list of files too long for the other program to send in one piece is refused.
 
-**Between windows, and out to other programs.** When a drag leaves its window, hud hands it to the OS, which carries it on until the button is released or Escape is pressed. Over any window of the same hud, also its own, it drops as within one window. The event goes to the target's window, and names the source's window as `source_window` when that is another:
+**Between windows, and out to other programs.** hud hands a drag to the OS when it leaves its window, or as soon as it starts if the source has `drag_files`, and the OS carries it on until the button is released or Escape is pressed. (GNOME on Wayland passes a drag to other programs only if it is handed over while still above its own window.) Over any window of the same hud, also its own, it drops as within one window. The event goes to the target's window, and names the source's window as `source_window` when that is another:
 
 ```json
 {"jsonrpc":"2.0","method":"event","params":{
@@ -589,7 +589,7 @@ Dragging has a source, a target and a **kind**, a name the host makes up, such a
 ```
 
 - IDs are only unique within a window, so `source` is the source's ID in `source_window`. A move between windows, also onto a `drop_between` target, is for the host to carry out: it removes the source from one window and inserts it in the other.
-- While the drag is outside its window the OS draws it, from the same faded copy or `drag_label`. The source stays faded until the drag ends.
+- Once it is handed over the OS draws it, from the same faded copy or `drag_label`. The source stays faded until the drag ends.
 - Over another program, only a source with `drag_files` can be dropped, and the program gets the files, always as a copy. hud sends no event for it, as the files are the program's to handle. The paths must be absolute and in the OS's own form, and hud does not check that they exist.
 - Another hud is another program: it takes only the files.
 - On Linux this works under X11, through XDND.

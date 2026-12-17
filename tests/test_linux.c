@@ -1472,6 +1472,8 @@ static void drag_step(void)
     case 4:
         if (g.t.positions < 2)
             return;
+        /* Refused, and then taken without a new position. */
+        status(&g.t, false);
         status(&g.t, true);
         release_at(T_X + 10, T_Y + 10);
         break;
@@ -1514,11 +1516,27 @@ static void drag_step(void)
         /* From the position before it. */
         CHECK(now() - g.released_at >= 1.8 && now() - g.released_at < 4);
         CHECK(g.t.leaves == 1 && g.t.drops == 1 && g.drops == 0);
+        start(true, false);
+        pointer_to(T_X, T_Y, 0);
+        break;
+    case 10:
+        if (g.t.positions < 4)
+            return;
+        /* Taken, and then refused without a new position. */
+        CHECK(g.t.enters == 3);
+        status(&g.t, true);
+        status(&g.t, false);
+        release_at(T_X, T_Y);
+        break;
+    case 11:
+        if (g.ends < 3)
+            return;
+        CHECK(g.t.leaves == 2 && g.t.drops == 1 && g.drops == 0);
         /* Through the proxy, until Escape. */
         start(true, false);
         pointer_to(P_X, P_Y, 0);
         break;
-    case 10:
+    case 12:
         if (g.p.positions < 1)
             return;
         CHECK(g.p.enters == 1);
@@ -1526,38 +1544,38 @@ static void drag_step(void)
                                           .keycode = x.XKeysymToKeycode(x.display, XK_Escape),
                                           .same_screen = 1}});
         break;
-    case 11:
-        if (g.ends < 3)
+    case 13:
+        if (g.ends < 4)
             return;
         CHECK(g.p.leaves == 1 && g.p.drops == 0);
         /* Without files another program hears nothing. */
         start(false, true);
         pointer_to(T_X, T_Y, 0);
         break;
-    case 12:
-        CHECK(g.t.enters == 2 && g.ends == 3);
+    case 14:
+        CHECK(g.t.enters == 3 && g.ends == 4);
         pointer_to(B_X, B_Y, 0);
         release_at(B_X, B_Y);
-        break;
-    case 13:
-        if (g.ends < 4)
-            return;
-        CHECK(g.drops == 1 && !g.copy && g.moves == 2 && g.leaves == 1 && g.t.enters == 2);
-        /* The source closing in the middle ends it. */
-        start(true, false);
-        pointer_to(T_X, T_Y, 0);
-        break;
-    case 14:
-        if (g.t.positions < 4)
-            return;
-        CHECK(g.t.enters == 3);
-        p->window_close(g.a);
-        g.a = NULL;
         break;
     case 15:
         if (g.ends < 5)
             return;
-        CHECK(g.t.leaves == 2 && g.t.drops == 1);
+        CHECK(g.drops == 1 && !g.copy && g.moves == 2 && g.leaves == 1 && g.t.enters == 3);
+        /* The source closing in the middle ends it. */
+        start(true, false);
+        pointer_to(T_X, T_Y, 0);
+        break;
+    case 16:
+        if (g.t.positions < 5)
+            return;
+        CHECK(g.t.enters == 4);
+        p->window_close(g.a);
+        g.a = NULL;
+        break;
+    case 17:
+        if (g.ends < 6)
+            return;
+        CHECK(g.t.leaves == 3 && g.t.drops == 1);
         CHECK(x.XGetSelectionOwner(x.display, atom("XdndSelection")) == 0);
         p->window_close(g.b);
         g.b = NULL;
@@ -1621,7 +1639,7 @@ static void test_drag(void)
     FILE *in = pipe_input(&g.write);
     put(g.write, "x");
     CHECK(p->run(in, drag_handler, NULL, &g));
-    CHECK(g.ended && (g.step == 16 || g.step == 100));
+    CHECK(g.ended && (g.step == 18 || g.step == 100));
     if (g.a)
         p->window_close(g.a);
     if (g.b)

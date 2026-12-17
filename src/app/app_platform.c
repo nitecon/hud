@@ -446,9 +446,11 @@ static void hand_over(app *a, app_window *w)
    press on a source, though not on a handle, may begin one, which starts
    once the pointer is more than DRAG_DISTANCE from the press, cancelling
    what else the press did. A release while dragging drops it where
-   app_drop_at says, if anything there accepts it. Once the pointer leaves
-   the window's content, the drag is handed to the system, unless one
-   already is. */
+   app_drop_at says, if anything there accepts it. A drag with files is
+   handed to the system as it starts, as GNOME on Wayland only carries one
+   to other programs that begins over its own window. Any other is handed
+   over once the pointer leaves the window's content. Neither is while the
+   system already has one. */
 static const char *follow_drag(app *a, app_window *w, const hal_event *event, const hud_placed *placed,
                                size_t count, hud_handle handle)
 {
@@ -482,6 +484,8 @@ static const char *follow_drag(app *a, app_window *w, const hal_event *event, co
             hud_handle active;
             input_pointer_event(a->store, placed, count, INPUT_CANCEL, -1, -1, HUD_NO_HANDLE, &active);
             widgets_pointer(a->store, placed, count, -1, -1, HUD_NO_HANDLE);
+            if (store_get(a->store, w->source, HUD_KEY_DRAG_FILES) && !a->handed)
+                hand_over(a, w);
         }
         return NULL;
     }

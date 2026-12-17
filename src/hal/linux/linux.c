@@ -978,7 +978,10 @@ static bool drag_event(const XEvent *e)
     case ClientMessage:
         if (!drag.target || (Window)e->xclient.data.l[0] != drag.target)
             return false;
-        if (e->xclient.message_type == x.atoms[XDND_STATUS] && drag.waiting && !drag.dropped) {
+        /* Every answer counts, also one that comes without a new position,
+           as from a target that changes its mind, such as one that mutter
+           stands in for on Wayland. */
+        if (e->xclient.message_type == x.atoms[XDND_STATUS] && !drag.dropped) {
             drag.accepted = e->xclient.data.l[1] & 1;
             drag.waiting = false;
             show_drag_cursor();

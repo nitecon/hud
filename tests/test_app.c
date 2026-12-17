@@ -1429,6 +1429,31 @@ static void test_platform_hand_over(void)
     CHECK(handed.pixels[(handed.y + 40 + 10) * handed.width + handed.x + 24 + 20] == 0xFFFFFFFF);
 }
 
+/* A drag with files is handed over as it starts, still in the window, with
+   the pointer where it was pressed, and not before. */
+static void test_platform_hand_over_files(void)
+{
+    static const step steps[] = {
+        INPUT(INIT DND_OPEN DND_VIEW),
+        INPUT("{'jsonrpc':'2.0','id':4,'method':'view.patch','params':{'window':'main','ops':[{'op':'set','node':'a',"
+              "'props':{'drag_files':['" SOME_PATH "']}}]}}\n"),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        AT(HAL_POINTER_DOWN, 0, 100, 20),
+        AT(HAL_POINTER_MOVE, 0, 103, 20), /* still a click */
+        AT(HAL_POINTER_UP, 0, 103, 20),
+        AT(HAL_POINTER_DOWN, 0, 100, 20),
+        AT(HAL_POINTER_MOVE, 0, 110, 20),
+        OWN(HAL_DRAG_MOVE, 0, 100, 150),
+        OWN(HAL_DRAG_DROP, 0, 100, 150),
+        ON(HAL_DRAG_ENDED, 0),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(steps, INIT_REPLY DND_REPLY "{'jsonrpc':'2.0','id':4,'result':{'revision':78}}\n"
+                                DROP(78, "list", "a", BEFORE("e"))) == 0);
+    CHECK(handed.count == 1 && strcmp(handed.paths, SOME_PATH_VALUE "|") == 0);
+    CHECK(handed.width == 200 && handed.height == 40 && handed.x == 100 && handed.y == 20);
+}
+
 /* The drag handed over, over the other window and back over its own: the
    targets are marked as for a drag in the window, it counts only by its
    own kind, and the event names the source's window when it is another. */
@@ -1994,6 +2019,7 @@ int main(void)
     test_platform_files_drop();
     test_platform_files_press();
     test_platform_hand_over();
+    test_platform_hand_over_files();
     test_platform_own_drag();
     test_platform_own_drag_ends();
     test_platform_handle_escape();
