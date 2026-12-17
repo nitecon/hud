@@ -99,6 +99,13 @@ typedef struct {
 
 typedef struct {
     XLIB_EVENT_HEADER;
+    Atom atom;
+    Time time;
+    int state;
+} XPropertyEvent;
+
+typedef struct {
+    XLIB_EVENT_HEADER;
     Atom message_type;
     int format;
     union {
@@ -115,6 +122,7 @@ typedef union {
     XMotionEvent xmotion;
     XCrossingEvent xcrossing;
     XConfigureEvent xconfigure;
+    XPropertyEvent xproperty;
     XClientMessageEvent xclient;
     long pad[24];
 } XEvent;
@@ -140,6 +148,7 @@ enum {
     UnmapNotify = 18,
     MapNotify = 19,
     ConfigureNotify = 22,
+    PropertyNotify = 28,
     ClientMessage = 33,
     /* Crossing modes */
     NotifyNormal = 0,
@@ -151,6 +160,9 @@ enum {
     XA_WM_CLASS = 67,
     /* Others */
     Button1 = 1,
+    Button3 = 3,
+    CurrentTime = 0,
+    Success = 0,
     InputOutput = 1,
     NorthWestGravity = 1,
     PropModeReplace = 0,
@@ -166,6 +178,9 @@ enum {
     PointerMotionMask = 1L << 6,
     ExposureMask = 1L << 15,
     StructureNotifyMask = 1L << 17,
+    SubstructureNotifyMask = 1L << 19,
+    SubstructureRedirectMask = 1L << 20,
+    PropertyChangeMask = 1L << 22,
     CWBackPixmap = 1L << 0,
     CWBitGravity = 1L << 4,
     CWEventMask = 1L << 11,

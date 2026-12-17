@@ -61,6 +61,9 @@ typedef struct {
     float grow_total;     /* of the children with grow above zero */
     size_t children;
     float cursor;    /* where the next child goes along the direction, or a dock's centre */
+    bool first;      /* in a row: goes before the others, whatever the host's order */
+    float lead;      /* a row: what its first children take, with their gaps */
+    float start;     /* a row: where the next of its first children goes */
     float pos[2], size[2];
     /* A dock. Its content is max(centre + add, least) on each axis, which
        its edge sections build up from the centre outwards. */
@@ -210,6 +213,11 @@ static void add(hud_layout *layout, const hud_store *store, struct text_engine *
     placed->clip = p->cuts ? parent : layout->placed[parent].clip;
     if (p->dock)
         list_in_dock(p, it);
+    /* It keeps its own width, so the others start after it. */
+    if (p->direction == 0 && !p->centre && widgets_at_start(store, node)) {
+        it->first = true;
+        it->grow = 0;
+    }
 }
 
 /* Lists the window's nodes in pre-order, without recursion. Returns the count. */
@@ -282,6 +290,8 @@ static void measure(hud_layout *layout, size_t count)
             measure_in_dock(p, it);
             continue;
         }
+        if (it->first)
+            p->lead += it->natural[0] + p->gap;
         for (int a = 0; a < 2; a++) {
             p->sum[a] += it->natural[a];
             p->max[a] = max_of(p->max[a], it->at[a] + it->natural[a]);
@@ -342,8 +352,9 @@ static void place(hud_layout *layout, size_t count, const float area_pos[2], con
                 size[a] = it->natural[a];
                 if (it->grow > 0)
                     size[a] += max_of(0, inner - p->content[a]) * it->grow / p->grow_total;
-                pos[a] = p->cursor;
-                p->cursor += size[a] + p->gap;
+                float *at = it->first ? &p->start : &p->cursor;
+                pos[a] = *at;
+                *at += size[a] + p->gap;
             } else {
                 size[a] = it->set[a] >= 0 ? it->natural[a] : inner;
                 pos[a] = p->pos[a] + p->padding;
@@ -359,6 +370,8 @@ static void place(hud_layout *layout, size_t count, const float area_pos[2], con
             it->cursor = it->pos[d] + it->padding;
             if (it->centre && it->grow_total == 0)
                 it->cursor = it->pos[d] + (it->size[d] - it->content[d]) / 2;
+            it->start = it->cursor;
+            it->cursor += it->lead;
         }
         if (it->dock) {
             for (int a = 0; a < 2; a++) {

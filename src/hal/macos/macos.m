@@ -14,10 +14,12 @@
 @interface HudView : NSView <NSWindowDelegate> {
 @public
     hud_handle node;
+    bool title_bar;
     bool open;         /* until window_close */
     bool pressed;      /* the primary button went down here and not yet up */
     int width, height; /* the size last reported, in pixels */
     float scale;
+    bool maximized;    /* as last reported */
 }
 @end
 
@@ -28,6 +30,7 @@
 /* The one platform of the process: the main thread's, while run runs. */
 static struct {
     hal_handler handler;
+    hal_hit hit;
     void *context;
     int busy;            /* inside the handler or a table function */
     unsigned generation; /* counts runs, so work left over from one is dropped */
@@ -78,11 +81,15 @@ static void notify(HudView *view, hal_event_type type, NSPoint point)
         NSSize size = [view convertSizeToBacking:view.bounds.size];
         float scale = (float)view.window.backingScaleFactor;
         int width = (int)lround(size.width), height = (int)lround(size.height);
-        if (width == view->width && height == view->height && scale == view->scale)
+        platform.busy++; /* isZoomed may call the delegate */
+        bool maximized = view.window.zoomed;
+        platform.busy--;
+        if (width == view->width && height == view->height && scale == view->scale && maximized == view->maximized)
             return;
         view->width = event.width = width;
         view->height = event.height = height;
         view->scale = event.scale = scale;
+        view->maximized = event.maximized = maximized;
     }
     deliver(event);
 }
@@ -90,6 +97,25 @@ static void notify(HudView *view, hal_event_type type, NSPoint point)
 static NSPoint location(HudView *view, NSEvent *event)
 {
     return [view convertPoint:event.locationInWindow fromView:nil];
+}
+
+/* What the content says is under a press, in a window without a title bar. */
+static hal_part part(HudView *view, NSEvent *event)
+{
+    if (view->title_bar || platform.busy || !platform.hit)
+        return HAL_PART_CONTENT;
+    NSPoint at = location(view, event);
+    return platform.hit(platform.context, view->node, (float)at.x, (float)at.y);
+}
+
+/* What a double click on a title bar does, by the user's setting. */
+static void double_click(NSWindow *window)
+{
+    NSString *action = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
+    if ([action isEqualToString:@"Minimize"])
+        [window miniaturize:nil];
+    else if (![action isEqualToString:@"None"])
+        [window zoom:nil];
 }
 
 @implementation HudView
@@ -110,6 +136,19 @@ static NSPoint location(HudView *view, NSEvent *event)
 {
     notify(self, HAL_RESIZED, NSZeroPoint); /* in case it has not been reported yet */
     notify(self, HAL_PAINT, NSZeroPoint);
+}
+
+/* Only the content's answers move the window, also where it lies under the
+   system's title bar. */
+- (BOOL)mouseDownCanMoveWindow
+{
+    return NO;
+}
+
+/* As on a title bar, a press that moves the window also activates it. */
+- (BOOL)acceptsFirstMouse:(NSEvent *)event
+{
+    return part(self, event) == HAL_PART_DRAG;
 }
 
 - (void)setFrameSize:(NSSize)size
@@ -143,14 +182,25 @@ static NSPoint location(HudView *view, NSEvent *event)
 
 - (void)mouseDown:(NSEvent *)event
 {
-    if (pressed) /* the last press ended without its button going up here */
+    if (pressed) { /* the last press ended without its button going up here */
+        pressed = false;
         notify(self, HAL_CAPTURE_LOST, NSZeroPoint);
+    }
+    if (part(self, event) == HAL_PART_DRAG) {
+        if (event.clickCount == 2)
+            double_click(self.window);
+        else
+            [self.window performWindowDragWithEvent:event];
+        return;
+    }
     pressed = true;
     notify(self, HAL_POINTER_DOWN, location(self, event));
 }
 
 - (void)mouseUp:(NSEvent *)event
 {
+    if (!pressed) /* as after a press that moved the window */
+        return;
     pressed = false;
     notify(self, HAL_POINTER_UP, location(self, event));
 }
@@ -163,6 +213,19 @@ static NSPoint location(HudView *view, NSEvent *event)
         pressed = false;
         notify(self, HAL_CAPTURE_LOST, NSZeroPoint);
     }
+}
+
+/* Being zoomed can change without the size changing. */
+- (void)windowDidMove:(NSNotification *)notification
+{
+    (void)notification;
+    notify(self, HAL_RESIZED, NSZeroPoint);
+}
+
+- (void)windowDidResize:(NSNotification *)notification
+{
+    (void)notification;
+    notify(self, HAL_RESIZED, NSZeroPoint);
 }
 
 - (BOOL)windowShouldClose:(NSWindow *)window
@@ -230,10 +293,8 @@ static void make_menu(void)
     NSApp.mainMenu = bar;
 }
 
-/* hit is not asked yet: every window has a title bar. */
 static bool run(FILE *in, hal_handler handler, hal_hit hit, void *context)
 {
-    (void)hit;
     /* Without a window server, AppKit cannot start. */
     CFDictionaryRef session = CGSessionCopyCurrentDictionary();
     if (!session)
@@ -251,6 +312,7 @@ static bool run(FILE *in, hal_handler handler, hal_hit hit, void *context)
         }
 
         platform.handler = handler;
+        platform.hit = hit;
         platform.context = context;
         platform.busy = 0;
         atomic_store(&platform.stopping, false);
@@ -273,6 +335,7 @@ static bool run(FILE *in, hal_handler handler, hal_hit hit, void *context)
                 close(platform.wake[i]);
         platform.wake[0] = platform.wake[1] = -1;
         platform.handler = NULL;
+        platform.hit = NULL;
         platform.context = NULL;
         platform.generation++;
         handled = nil;
@@ -296,24 +359,33 @@ static void stop(void)
              atStart:YES];
 }
 
-/* title_bar is not followed yet. */
+/* Without a title bar, the window keeps the system's, transparent and
+   without its title, and the content reaches the top beneath it. So the
+   system's buttons, corners, shadow, resizing, tiling and full screen stay. */
 static hal_window *window_open(hud_handle node, hud_str title, double width, double height, bool title_bar)
 {
-    (void)title_bar;
     platform.busy++;
-    NSWindow *window = [[NSWindow alloc]
-        initWithContentRect:NSMakeRect(0, 0, width, height)
-                  styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
-                            NSWindowStyleMaskResizable
-                    backing:NSBackingStoreBuffered
-                      defer:NO];
+    NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
+                              NSWindowStyleMaskResizable;
+    if (!title_bar)
+        style |= NSWindowStyleMaskFullSizeContentView;
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
+                                                   styleMask:style
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
     window.releasedWhenClosed = NO;
+    if (!title_bar) {
+        window.titlebarAppearsTransparent = YES;
+        window.titleVisibility = NSWindowTitleHidden;
+    }
+    /* Kept without a title bar too, for the Dock and Mission Control. */
     NSString *text = [[NSString alloc] initWithBytes:title.data length:title.len encoding:NSUTF8StringEncoding];
     if (text)
         window.title = text;
 
     HudView *view = [[HudView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
     view->node = node;
+    view->title_bar = title_bar;
     view->open = true;
     view.wantsLayer = YES;
     /* Only a paint changes what is shown, and a smaller picture is never
@@ -370,13 +442,18 @@ static void window_present(hal_window *window, const uint32_t *pixels, int width
     CGColorSpaceRelease(space);
 }
 
+/* Later, as the buttons would, and not inside the caller: zooming animates. */
 static void window_control(hal_window *window, hal_control control)
 {
-    NSWindow *ns = ((__bridge HudView *)window).window;
-    if (control == HAL_MINIMIZE)
-        [ns miniaturize:nil];
-    else
-        [ns zoom:nil];
+    HudView *view = (__bridge HudView *)window;
+    later(^{
+        if (!view->open)
+            return;
+        if (control == HAL_MINIMIZE)
+            [view.window miniaturize:nil];
+        else
+            [view.window zoom:nil];
+    });
 }
 
 const hal_platform macos_platform = {
@@ -387,4 +464,7 @@ const hal_platform macos_platform = {
     .window_repaint = window_repaint,
     .window_present = window_present,
     .window_control = window_control,
+    /* The system's buttons lie 9 to 69 from the content's left, so as much
+       space again follows them. */
+    .buttons_width = 78,
 };

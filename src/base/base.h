@@ -70,7 +70,8 @@ typedef enum {
     /* Internal: never set or read by the host. */
     HUD_KEY_WIDGET_STATE, /* kept by input */
     HUD_KEY_WIDGET_PART,  /* kept by widgets: the part of a widget hovered or pressed */
-    HUD_KEY_MAXIMIZED     /* kept by app: true on a maximized window, otherwise not set */
+    HUD_KEY_MAXIMIZED,    /* kept by app: true on a maximized window, otherwise not set */
+    HUD_KEY_SYSTEM_BUTTONS /* kept by app: on a window whose buttons the system draws, the width they take */
 } hud_key;
 
 /* Keeps sizes well within what a float can add up. */

@@ -324,6 +324,37 @@ static void test_window_buttons_draw(void)
     store_delete(s, buttons_window);
 }
 
+/* Where the system draws the buttons, window_buttons only keeps their width,
+   at the start of its row. */
+static void test_system_buttons(void)
+{
+    float width, height;
+    size_t count;
+    add_buttons();
+    hud_handle button = store_create(s, buttons_window, HUD_NO_HANDLE, HUD_WIDGET_TYPES + 0, HUD_STR(""));
+    CHECK(!widgets_at_start(s, buttons) && !widgets_at_start(s, button));
+    store_set(s, buttons_window, HUD_KEY_SYSTEM_BUTTONS, hud_number(78));
+    CHECK(widgets_at_start(s, buttons) && !widgets_at_start(s, button) && !widgets_at_start(s, HUD_NO_HANDLE));
+    widgets_measure(s, buttons, &width, &height);
+    CHECK(width == 78 && height == 32);
+    widgets_measure(s, button, &width, &height);
+    CHECK(width == 0 && height == 0);
+
+    /* No parts, nothing kept and nothing drawn. */
+    CHECK(widgets_part_at(s, buttons_placed, 120, 10) == WIDGETS_NO_PART);
+    CHECK(pointer(WIDGET_PRESSED, 120, 10, false) == WIDGETS_NO_PART && kept() == 0);
+    CHECK(pointer(WIDGET_HOVERED, 120, 10, true) == WIDGETS_NO_PART && kept() == 0);
+    draw_buttons(&count);
+    CHECK(count == 0);
+
+    /* Without the key, as elsewhere. */
+    store_set(s, buttons_window, HUD_KEY_SYSTEM_BUTTONS, hud_none());
+    CHECK(!widgets_at_start(s, buttons) && widgets_part_at(s, buttons_placed, 120, 10) == WIDGETS_MINIMIZE);
+    draw_buttons(&count);
+    CHECK(count == 6);
+    store_delete(s, buttons_window);
+}
+
 int main(void)
 {
     test_types();
@@ -335,6 +366,7 @@ int main(void)
     test_window_buttons_parts();
     test_window_buttons_pointer();
     test_window_buttons_draw();
+    test_system_buttons();
     text_free(engine);
     paint_free(p);
     store_free(s);

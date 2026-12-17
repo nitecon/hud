@@ -22,9 +22,11 @@ void layout_free(hud_layout *layout); /* NULL is allowed */
    The list is in the order the nodes are drawn and clicked in: each node is
    followed by everything in it, and the children of a node by elevation,
    lowest first, with elevations below 0 counting as 0 and equal ones in the
-   host's order. They are arranged in the host's order. The result does not
-   include the window itself, and is valid until the next call. An invalid or
-   empty window gives a count of 0. Text is measured with the engine. */
+   host's order. They are arranged in the host's order, except that those
+   widgets_at_start names go first in a row, at their own width. The result
+   does not include the window itself, and is valid until the next call. An
+   invalid or empty window gives a count of 0. Text is measured with the
+   engine. */
 const hud_placed *layout_arrange(hud_layout *layout, const struct hud_store *store, struct text_engine *engine,
                                  float scale, hud_handle window, size_t *count);
 

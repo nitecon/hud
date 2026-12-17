@@ -33,7 +33,13 @@ static const char title[] = "hud test_linux \xC3\xA9";
     X(Status, XSendEvent, (Display *, Window, Bool, long, XEvent *))                                            \
     X(int, XResizeWindow, (Display *, Window, unsigned, unsigned))                                              \
     X(int, XSync, (Display *, Bool))                                                                            \
-    X(XImage *, XGetImage, (Display *, Drawable, int, int, unsigned, unsigned, unsigned long, int))
+    X(XImage *, XGetImage, (Display *, Drawable, int, int, unsigned, unsigned, unsigned long, int))             \
+    X(int, XSelectInput, (Display *, Window, long))                                                             \
+    X(int, XPending, (Display *))                                                                               \
+    X(int, XNextEvent, (Display *, XEvent *))                                                                   \
+    X(Status, XGetGeometry,                                                                                     \
+      (Display *, Drawable, Window *, int *, int *, unsigned *, unsigned *, unsigned *, unsigned *))            \
+    X(int, XChangeProperty, (Display *, Window, Atom, Atom, int, int, const unsigned char *, int))
 
 #define DECLARE(result, name, params) result(*name) params;
 #define LOAD(result, name, params) &&(x.name = (result(*) params)dlsym(library, #name))
@@ -148,10 +154,10 @@ static void check_properties(Window w)
 
 /* Whether the window's content soon shows the color at x, y. The drawing
    travels on the other connection, so it may not have arrived yet. */
-static bool shows(int px, int py, uint32_t color)
+static bool shows(Window id, int px, int py, uint32_t color)
 {
     for (int tries = 0; tries < 100; tries++, nap()) {
-        XImage *image = x.XGetImage(x.display, t.id, px, py, 1, 1, ~0UL, ZPixmap);
+        XImage *image = x.XGetImage(x.display, id, px, py, 1, 1, ~0UL, ZPixmap);
         CHECK(image);
         uint32_t shown = (uint32_t)image->f.get_pixel(image, 0, 0) & 0xFFFFFF;
         image->f.destroy_image(image);
@@ -161,10 +167,15 @@ static bool shows(int px, int py, uint32_t color)
     return false;
 }
 
+static void send_to(Window id, XEvent e)
+{
+    e.xany.window = id;
+    CHECK(x.XSendEvent(x.display, id, 0, 0, &e));
+}
+
 static void send(XEvent e)
 {
-    e.xany.window = t.id;
-    CHECK(x.XSendEvent(x.display, t.id, 0, 0, &e));
+    send_to(t.id, e);
 }
 
 static void send_button(int type, int px, int py)
@@ -177,13 +188,22 @@ static void send_size(int width, int height)
     send((XEvent){.xconfigure = {.type = ConfigureNotify, .configured = t.id, .width = width, .height = height}});
 }
 
-static void present(void)
+/* The close request, which the window ignores until the host acts on it. */
+static void send_close(Window id)
 {
-    size_t count = (size_t)t.width * (size_t)t.height;
+    send_to(id, (XEvent){.xclient = {.type = ClientMessage,
+                                     .message_type = atom("WM_PROTOCOLS"),
+                                     .format = 32,
+                                     .data.l = {(long)atom("WM_DELETE_WINDOW")}}});
+}
+
+static void present(hal_window *window, int width, int height)
+{
+    size_t count = (size_t)width * (size_t)height;
     uint32_t *pixels = hud_realloc(NULL, count, sizeof *pixels);
     for (size_t i = 0; i < count; i++)
         pixels[i] = 0xFF336699;
-    p->window_present(t.window, pixels, t.width, t.height);
+    p->window_present(window, pixels, width, height);
     free(pixels);
 }
 
@@ -212,7 +232,7 @@ static void on_resized(const hal_event *e)
     t.width = e->width;
     t.height = e->height;
     t.scale = e->scale;
-    CHECK(e->scale >= 0.5f && e->scale <= 4);
+    CHECK(e->scale >= 0.5f && e->scale <= 4 && !e->maximized);
     if (t.resizes == 1) {
         /* Before any paint, at the size asked for. */
         CHECK(t.paints == 0);
@@ -225,10 +245,7 @@ static void on_resized(const hal_event *e)
     send((XEvent){.xmotion = {.type = MotionNotify, .x = 10, .y = 20, .same_screen = 1}});
     send_button(ButtonPress, 10, 20);
     send_button(ButtonRelease, 30, 40);
-    send((XEvent){.xclient = {.type = ClientMessage,
-                              .message_type = atom("WM_PROTOCOLS"),
-                              .format = 32,
-                              .data.l = {(long)atom("WM_DELETE_WINDOW")}}});
+    send_close(t.id);
     x.XSync(x.display, 0);
 }
 
@@ -241,8 +258,8 @@ static void on_paint(void)
         CHECK(t.id);
         check_properties(t.id);
     }
-    present();
-    CHECK(shows(5, 5, 0x336699));
+    present(t.window, t.width, t.height);
+    CHECK(shows(t.id, 5, 5, 0x336699));
     if (t.paints > 1)
         return;
     /* Sizes that arrive together merge into the last, which is the current
@@ -312,11 +329,19 @@ static void handler(void *context, const hal_event *e)
     }
 }
 
+/* Asked only for windows without a title bar. */
+static hal_part never_hit(void *context, hud_handle window, float hx, float hy)
+{
+    (void)context, (void)window, (void)hx, (void)hy;
+    CHECK(false);
+    return HAL_PART_CONTENT;
+}
+
 static void test_window(void)
 {
     FILE *in = pipe_input(&t.write);
     put(t.write, "abc");
-    CHECK(p->run(in, handler, NULL, &t));
+    CHECK(p->run(in, handler, never_hit, &t));
     CHECK(t.ended && t.close_requested && t.paints >= 1 && t.resizes == 2);
 
     /* The window outlives run: closing it is up to the caller. */
@@ -326,6 +351,327 @@ static void test_window(void)
         nap();
     CHECK(!find(x.root));
     fclose(in);
+}
+
+/* A window without a title bar. The test watches what it asks the window
+   manager for on the root window. Most steps end with a close request as a
+   marker: the window handles events in order, so by then it has handled the
+   step's events. The others wait for the window manager. */
+static struct {
+    int write;
+    hal_window *window;
+    Window id;
+    int width, height, first_width, first_height, band; /* in pixels */
+    float scale;
+    bool maximized;
+    int step, hits, downs, ups, leaves;
+} n;
+
+enum { CANCEL = 11 }; /* _NET_WM_MOVERESIZE_CANCEL */
+
+static int pixel(float logical)
+{
+    return (int)(logical * n.scale);
+}
+
+/* The window moves where y < 30, except from x 250, where it maximizes. */
+static hal_part hit(void *context, hud_handle window, float hx, float hy)
+{
+    CHECK(context == &n && hud_handle_equal(window, node));
+    n.hits++;
+    return hy >= 30 ? HAL_PART_CONTENT : hx >= 250 ? HAL_PART_MAXIMIZE : HAL_PART_DRAG;
+}
+
+/* The screen is taken to be 100 pixels off the window, either way. */
+static void click(unsigned button, int type, int px, int py, Time time)
+{
+    send_to(n.id, (XEvent){.xbutton = {.type = type,
+                                       .x = px,
+                                       .y = py,
+                                       .x_root = px + 100,
+                                       .y_root = py + 100,
+                                       .time = time,
+                                       .button = button,
+                                       .same_screen = 1}});
+}
+
+/* The pointer moves to px, py, with the button held. */
+static void move_to(int px, int py)
+{
+    send_to(n.id, (XEvent){.xmotion = {.type = MotionNotify,
+                                       .x = px,
+                                       .y = py,
+                                       .x_root = px + 100,
+                                       .y_root = py + 100,
+                                       .state = 1 << 8, /* Button1Mask */
+                                       .same_screen = 1}});
+}
+
+/* Whether a client message about the window arrives on the root window within
+   tries naps. */
+static bool message(XClientMessageEvent *m, int tries)
+{
+    for (; tries > 0; tries--, nap()) {
+        x.XSync(x.display, 0);
+        while (x.XPending(x.display)) {
+            XEvent e;
+            x.XNextEvent(x.display, &e);
+            if (e.type != ClientMessage || e.xclient.window != n.id ||
+                (e.xclient.message_type == atom("_NET_WM_MOVERESIZE") && e.xclient.data.l[2] == CANCEL))
+                continue; /* not the window's, or the test's own */
+            *m = e.xclient;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Checks the next client message about the window on the root window. */
+static void expect(const char *type, long l0, long l1, long l2, long l3, long l4)
+{
+    XClientMessageEvent m;
+    CHECK(message(&m, 100));
+    const long *l = m.data.l;
+    CHECK(m.message_type == atom(type) && m.format == 32);
+    CHECK(l[0] == l0 && l[1] == l1 && l[2] == l2 && l[3] == l3 && l[4] == l4);
+}
+
+/* The window sent everything before the marker, so it has arrived. */
+static void expect_nothing(void)
+{
+    XClientMessageEvent m;
+    CHECK(!message(&m, 5));
+}
+
+/* No button is really down, so the window manager may still be waiting to
+   move or resize: this ends it. */
+static void expect_move(int px, int py, long direction)
+{
+    expect("_NET_WM_MOVERESIZE", px + 100, py + 100, direction, Button1, 1);
+    XEvent e = {.xclient = {.type = ClientMessage,
+                            .window = n.id,
+                            .message_type = atom("_NET_WM_MOVERESIZE"),
+                            .format = 32,
+                            .data.l = {0, 0, CANCEL, 0, 1}}};
+    CHECK(x.XSendEvent(x.display, x.root, 0, SubstructureRedirectMask | SubstructureNotifyMask, &e));
+}
+
+static void expect_toggle(void)
+{
+    expect("_NET_WM_STATE", 2, (long)atom("_NET_WM_STATE_MAXIMIZED_HORZ"),
+           (long)atom("_NET_WM_STATE_MAXIMIZED_VERT"), 1, 0);
+}
+
+/* Sets _NET_WM_STATE as the window manager would. */
+static void set_state(int count)
+{
+    long states[] = {(long)atom("_NET_WM_STATE_MAXIMIZED_HORZ"), (long)atom("_NET_WM_STATE_MAXIMIZED_VERT")};
+    x.XChangeProperty(x.display, n.id, atom("_NET_WM_STATE"), XA_ATOM, 32, PropModeReplace,
+                      (const unsigned char *)states, count);
+    x.XSync(x.display, 0);
+}
+
+/* The window's ancestor below the root: the window manager's frame, if any. */
+static Window top_level(Window id)
+{
+    for (;;) {
+        Window root, parent, *children = NULL;
+        unsigned count;
+        CHECK(x.XQueryTree(x.display, id, &root, &parent, &children, &count));
+        if (children)
+            x.XFree(children);
+        if (parent == root)
+            return id;
+        id = parent;
+    }
+}
+
+static void check_undecorated(void)
+{
+    unsigned long len;
+    long *hints = (long *)property(n.id, "_MOTIF_WM_HINTS", atom("_MOTIF_WM_HINTS"), &len);
+    CHECK(hints && len == 5 && hints[0] == 2 && hints[2] == 0); /* decorations, and none */
+    x.XFree(hints);
+
+    Window root;
+    int gx, gy;
+    unsigned width, height, border, depth;
+    CHECK(x.XGetGeometry(x.display, top_level(n.id), &root, &gx, &gy, &width, &height, &border, &depth));
+    CHECK((int)width == n.width && (int)height == n.height);
+}
+
+static void next_step(void)
+{
+    int w = n.width, h = n.height, b = n.band;
+    int dx = pixel(100), dy = pixel(15); /* where the window moves */
+    switch (n.step++) {
+    case 0:
+        /* The edges resize, and come before hit. */
+        send_to(n.id, (XEvent){.xmotion = {.type = MotionNotify, .x = 0, .y = h / 2, .same_screen = 1}});
+        click(Button1, ButtonPress, 0, h / 2, 0);
+        click(Button1, ButtonPress, w - 1, h - b - 1, 0);
+        click(Button1, ButtonPress, w / 2, 0, 0);
+        break;
+    case 1:
+        expect_move(0, h / 2, 7);
+        expect_move(w - 1, h - b - 1, 4);
+        expect_move(w / 2, 0, 1);
+        CHECK(n.hits == 0 && n.downs == 0 && n.leaves >= 3);
+        /* Where the window moves, a click and a small motion send nothing. */
+        click(Button1, ButtonPress, dx, dy, 1000);
+        move_to(dx + pixel(3), dy + pixel(3));
+        click(Button1, ButtonRelease, dx + pixel(3), dy + pixel(3), 1050);
+        /* Too slow for a double click. A larger motion moves the window from
+           where the press was, once. */
+        click(Button1, ButtonPress, dx, dy, 1600);
+        move_to(dx + pixel(10), dy);
+        move_to(dx + pixel(20), dy);
+        click(Button1, ButtonRelease, dx + pixel(20), dy, 1700);
+        /* A click after a move is no first click, and the next is too far. */
+        click(Button1, ButtonPress, dx, dy, 1750);
+        click(Button1, ButtonRelease, dx, dy, 1800);
+        click(Button1, ButtonPress, dx + pixel(10), dy, 1900);
+        click(Button1, ButtonRelease, dx + pixel(10), dy, 1950);
+        break;
+    case 2:
+        expect_move(dx, dy, 8);
+        expect_nothing();
+        CHECK(n.hits == 4 && n.downs == 0 && n.ups == 0);
+        /* Two quick clicks. */
+        click(Button1, ButtonPress, dx + pixel(12), dy + pixel(2), 2000);
+        click(Button1, ButtonRelease, dx + pixel(12), dy + pixel(2), 2050);
+        break;
+    case 3:
+        /* The double click maximizes, through the window manager. */
+        expect_toggle();
+        expect_nothing();
+        CHECK(n.hits == 5 && n.downs == 0 && n.ups == 0);
+        return;
+    case 4:
+        /* Maximized, the edges are content, and so is the maximize button. */
+        click(Button1, ButtonPress, 0, h / 2, 2000);
+        click(Button1, ButtonRelease, 0, h / 2, 2050);
+        click(Button1, ButtonPress, pixel(260), dy, 2100);
+        click(Button1, ButtonRelease, pixel(260), dy, 2150);
+        break;
+    case 5:
+        CHECK(n.hits == 7 && n.downs == 2 && n.ups == 2);
+        p->window_control(n.window, HAL_TOGGLE_MAXIMIZE);
+        expect_toggle();
+        return;
+    case 6:
+        /* Restored. Then only the state changes, and it takes both. */
+        set_state(2);
+        return;
+    case 7:
+        set_state(1);
+        return;
+    case 8:
+        /* The secondary button asks for the window menu where the window moves. */
+        click(Button3, ButtonPress, dx, dy, 3000);
+        click(Button3, ButtonPress, dx, pixel(100), 3100);
+        break;
+    case 9:
+        expect("_GTK_SHOW_WINDOW_MENU", 0, dx + 100, dy + 100, 0, 0);
+        CHECK(n.hits == 9 && n.downs == 2);
+        p->window_control(n.window, HAL_MINIMIZE);
+        break;
+    case 10:
+        expect("WM_CHANGE_STATE", 3, 0, 0, 0, 0); /* iconic */
+        close(n.write);
+        return;
+    }
+    send_close(n.id);
+    x.XSync(x.display, 0);
+}
+
+/* Whether the window has reached the state the step waits for. */
+static bool reached(void)
+{
+    bool first_size = n.width == n.first_width && n.height == n.first_height;
+    switch (n.step) {
+    case 4:
+        return n.maximized;
+    case 6:
+        return !n.maximized && first_size;
+    case 7:
+        return n.maximized && first_size;
+    case 8:
+        return !n.maximized && first_size;
+    }
+    return false;
+}
+
+static void no_title_bar_handler(void *context, const hal_event *e)
+{
+    CHECK(context == &n);
+    switch (e->type) {
+    case HAL_INPUT:
+        n.window = p->window_open(node, (hud_str){title, sizeof title - 1}, 300, 200, false);
+        CHECK(n.window);
+        break;
+    case HAL_RESIZED:
+        n.width = e->width;
+        n.height = e->height;
+        n.maximized = e->maximized;
+        if (!n.first_width) {
+            /* The content is the whole window, at the size asked for. */
+            n.scale = e->scale;
+            n.band = (int)(6 * e->scale + 0.5f);
+            n.first_width = e->width;
+            n.first_height = e->height;
+            CHECK(e->width == (int)(300 * e->scale + 0.5f) && e->height == (int)(200 * e->scale + 0.5f));
+            CHECK(!e->maximized);
+        } else if (reached()) {
+            next_step();
+        }
+        break;
+    case HAL_PAINT:
+        if (!n.id) {
+            n.id = find(x.root);
+            CHECK(n.id);
+            check_properties(n.id);
+            check_undecorated();
+        }
+        present(n.window, n.width, n.height);
+        CHECK(shows(n.id, 0, 0, 0x336699));
+        if (n.step == 0)
+            next_step();
+        break;
+    case HAL_POINTER_DOWN:
+        n.downs++;
+        break;
+    case HAL_POINTER_UP:
+        n.ups++;
+        break;
+    case HAL_POINTER_LEAVE:
+        n.leaves++;
+        break;
+    case HAL_CLOSE_REQUESTED:
+        CHECK(n.step == 1 || n.step == 2 || n.step == 3 || n.step == 5 || n.step == 9 || n.step == 10);
+        next_step();
+        break;
+    case HAL_INPUT_ENDED:
+        CHECK(n.step == 11);
+        p->stop();
+        break;
+    default:
+        break;
+    }
+}
+
+static void test_no_title_bar(void)
+{
+    x.XSelectInput(x.display, x.root, SubstructureNotifyMask);
+    FILE *in = pipe_input(&n.write);
+    put(n.write, "x");
+    CHECK(p->run(in, no_title_bar_handler, hit, &n));
+    p->window_close(n.window);
+    for (int tries = 0; tries < 100 && find(x.root); tries++)
+        nap();
+    CHECK(!find(x.root));
+    fclose(in);
+    x.XSelectInput(x.display, x.root, 0);
 }
 
 static void stop_on_input(void *context, const hal_event *e)
@@ -415,6 +761,7 @@ int main(void)
     }
     x.root = x.XDefaultRootWindow(x.display);
     test_window();
+    test_no_title_bar();
     test_stop_while_reading();
     test_read_fails();
     return 0;

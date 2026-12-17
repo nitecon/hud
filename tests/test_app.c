@@ -429,10 +429,10 @@ static void fake_control(hal_window *w, hal_control control)
         w->maximize_toggles++;
 }
 
-static const hal_platform fake = {fake_run, fake_stop, fake_open, fake_close, fake_repaint, fake_present, fake_control};
+static const hal_platform fake = {fake_run, fake_stop, fake_open, fake_close, fake_repaint, fake_present, fake_control, 0};
 
-/* Runs the script with the fake platform and leaves what app wrote in output. */
-static int run_fake(const step *steps, size_t count)
+/* Runs the script with the platform and leaves what app wrote in output. */
+static int run_fake_on(const hal_platform *platform, const step *steps, size_t count)
 {
     for (int i = 0; i < fake_window_count; i++)
         free(fake_windows[i].image);
@@ -440,7 +440,12 @@ static int run_fake(const step *steps, size_t count)
     script_len = count;
     stopped = false;
     fake_window_count = 0;
-    return run_app(NULL, &fake);
+    return run_app(NULL, platform);
+}
+
+static int run_fake(const step *steps, size_t count)
+{
+    return run_fake_on(&fake, steps, count);
 }
 
 /* Runs the script and checks the output, written with '. */
@@ -681,6 +686,51 @@ static void test_platform_title_bar(void)
     CHECK(w->title_bar && w->image[11 * 480 + 406] == 0xFF000000);
 }
 
+/* Where the system draws the buttons, as on macOS, window_buttons only keeps
+   their space, first in its row: 0 to 78, and the heading follows. */
+static void test_platform_system_buttons(void)
+{
+    hal_platform system = fake;
+    system.buttons_width = 78;
+    static const step steps[] = {
+        INPUT(INIT BAR_OPEN BAR_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        HIT(40, 16, HAL_PART_CONTENT),
+        HIT(100, 10, HAL_PART_DRAG),
+        HIT(460, 16, HAL_PART_DRAG),
+        CLICK(40, 16),
+        CLICK(411, 16),
+        ON(HAL_PAINT, 0),
+        ENDED,
+    };
+    CHECK(run_fake_on(&system, steps, sizeof steps / sizeof *steps) == 0);
+    hal_window *w = &fake_windows[0];
+    CHECK(!w->title_bar && w->minimized == 0 && w->maximize_toggles == 0 && !strstr(output, "close_requested"));
+    /* Nothing is drawn there, and the heading starts after it. */
+    CHECK(w->presents == 1);
+    bool blank = true, text = false;
+    for (int y = 0; y < 32; y++)
+        for (int x = 0; x < 480; x++) {
+            uint32_t pixel = w->image[y * 480 + x];
+            if (x < 88 + 6)
+                blank = blank && pixel == 0xFFFFFFFF;
+            else
+                text = text || pixel != 0xFFFFFFFF;
+        }
+    CHECK(blank && text);
+
+    /* With the system's title bar, hud draws the buttons as elsewhere. */
+    static const step plain[] = {
+        INPUT(INIT OPEN BAR_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        ON(HAL_PAINT, 0),
+        ENDED,
+    };
+    CHECK(run_fake_on(&system, plain, sizeof plain / sizeof *plain) == 0);
+    w = &fake_windows[0];
+    CHECK(w->title_bar && w->image[11 * 480 + 406] == 0xFF000000);
+}
+
 static void test_platform_windows(void)
 {
     static const step steps[] = {
@@ -748,6 +798,7 @@ int main(void)
     test_platform_label();
     test_platform_depth();
     test_platform_title_bar();
+    test_platform_system_buttons();
     test_platform_windows();
     test_platform_failures();
     for (int i = 0; i < fake_window_count; i++)

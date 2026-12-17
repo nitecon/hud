@@ -7,6 +7,8 @@
 #include "macos.h"
 
 #include <fcntl.h>
+#include <math.h>
+#include <objc/runtime.h>
 #include <pthread.h>
 #include <string.h>
 #include <unistd.h>
@@ -51,25 +53,25 @@ static double now(void)
     return NSProcessInfo.processInfo.systemUptime;
 }
 
-/* The color of a pixel of the content, from the view's own layer drawn at
-   the window's scale. */
-static uint32_t shown(int x, int y)
+/* The color of a pixel of the window's content, from its layers drawn at its
+   scale. */
+static uint32_t shown(NSWindow *window, float scale, int x, int y)
 {
     /* The whole window's layers, so the content is placed as on the screen. */
-    NSView *frame = t.ns.contentView.superview;
-    NSRect content = [t.ns.contentView convertRect:t.ns.contentView.bounds toView:frame];
+    NSView *frame = window.contentView.superview;
+    NSRect content = [window.contentView convertRect:window.contentView.bounds toView:frame];
     CHECK(!frame.isFlipped);
-    size_t width = (size_t)lround(frame.bounds.size.width * t.scale);
-    size_t height = (size_t)lround(frame.bounds.size.height * t.scale);
-    x += (int)lround(content.origin.x * t.scale);
-    y += (int)lround((frame.bounds.size.height - NSMaxY(content)) * t.scale);
+    size_t width = (size_t)lround(frame.bounds.size.width * scale);
+    size_t height = (size_t)lround(frame.bounds.size.height * scale);
+    x += (int)lround(content.origin.x * scale);
+    y += (int)lround((frame.bounds.size.height - NSMaxY(content)) * scale);
 
     uint32_t *pixels = hud_realloc(NULL, width * height, sizeof *pixels);
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef context = CGBitmapContextCreate(pixels, width, height, 8, width * sizeof *pixels, space,
                                                  kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaPremultipliedFirst);
     CHECK(context);
-    CGContextScaleCTM(context, t.scale, t.scale);
+    CGContextScaleCTM(context, scale, scale);
     [frame.layer renderInContext:context];
     uint32_t color = pixels[(size_t)y * width + (size_t)x];
     CGContextRelease(context);
@@ -79,14 +81,14 @@ static uint32_t shown(int x, int y)
 }
 
 /* Blue, but the top left pixel red. */
-static void present(void)
+static void present(hal_window *window, int width, int height)
 {
-    size_t count = (size_t)t.width * (size_t)t.height;
+    size_t count = (size_t)width * (size_t)height;
     uint32_t *pixels = hud_realloc(NULL, count, sizeof *pixels);
     for (size_t i = 0; i < count; i++)
         pixels[i] = 0xFF336699;
     pixels[0] = 0xFFCC0000;
-    p->window_present(t.window, pixels, t.width, t.height);
+    p->window_present(window, pixels, width, height);
     free(pixels);
 }
 
@@ -144,7 +146,7 @@ static void on_resized(const hal_event *e)
     t.width = e->width;
     t.height = e->height;
     t.scale = e->scale;
-    CHECK(e->scale >= 1 && e->scale <= 4);
+    CHECK(e->scale >= 1 && e->scale <= 4 && !e->maximized);
     if (t.resizes == 1) {
         /* Before any paint, at the size asked for. */
         CHECK(t.paints == 0);
@@ -160,11 +162,11 @@ static void on_paint(void)
 {
     CHECK(t.resizes >= 1);
     t.paints++;
-    present();
+    present(t.window, t.width, t.height);
     /* Sharp, the right way up and in sRGB. */
-    CHECK(shown(0, 0) == 0xFFCC0000);
-    CHECK(shown(1, 0) == 0xFF336699 && shown(0, 1) == 0xFF336699);
-    CHECK(shown(t.width - 1, t.height - 1) == 0xFF336699);
+    CHECK(shown(t.ns, t.scale, 0, 0) == 0xFFCC0000);
+    CHECK(shown(t.ns, t.scale, 1, 0) == 0xFF336699 && shown(t.ns, t.scale, 0, 1) == 0xFF336699);
+    CHECK(shown(t.ns, t.scale, t.width - 1, t.height - 1) == 0xFF336699);
     if (t.paints > 1)
         return;
     /* The pointer, once the window is drawn, then the close button and Quit. */
@@ -292,6 +294,221 @@ static void test_read_fails(void)
     fclose(in);
 }
 
+/* A window without a title bar: its size, the content's answers deciding
+   between moving the window and a press, double clicks by the user's
+   setting, and its buttons' commands. */
+static struct {
+    int write;
+    hal_window *window;
+    NSWindow *ns;
+    float scale;
+    int hits, downs, ups, moves, drags, minimizes, paints;
+    enum { OPENED, ZOOMING, RESTORING, MINIMIZING, DONE } stage;
+    bool ended;
+} u;
+
+/* Records a drag instead of starting one, so the real pointer takes no part,
+   and counts minimizing, which a process started over ssh cannot do. */
+@interface TestWindow : NSWindow
+@end
+
+@implementation TestWindow
+- (void)performWindowDragWithEvent:(NSEvent *)event
+{
+    (void)event;
+    u.drags++;
+}
+
+- (void)miniaturize:(id)sender
+{
+    u.minimizes++;
+    [super miniaturize:sender];
+}
+@end
+
+/* A header 30 tall that moves the window, except from 200 on. */
+static hal_part bar_hit(void *context, hud_handle window, float x, float y)
+{
+    CHECK(context == &u && hud_handle_equal(window, node));
+    u.hits++;
+    return y < 30 && x < 200 ? HAL_PART_DRAG : HAL_PART_CONTENT;
+}
+
+/* A mouse event at x, y, in logical units from the content's top left. */
+static NSEvent *bar_event(NSEventType type, double x, double y, NSInteger clicks)
+{
+    return [NSEvent mouseEventWithType:type
+                              location:[u.ns.contentView convertPoint:NSMakePoint(x, y) toView:nil]
+                         modifierFlags:0
+                             timestamp:now()
+                          windowNumber:u.ns.windowNumber
+                               context:nil
+                           eventNumber:0
+                            clickCount:clicks
+                              pressure:1];
+}
+
+/* Posts a click to the window, as the window server would. */
+static void bar_click(double x, double y, NSInteger clicks)
+{
+    [u.ns sendEvent:bar_event(NSEventTypeLeftMouseDown, x, y, clicks)];
+    [u.ns sendEvent:bar_event(NSEventTypeLeftMouseUp, x, y, clicks)];
+}
+
+/* What a double click on a title bar does, for this process only. */
+static void double_click_does(NSString *action)
+{
+    [NSUserDefaults.standardUserDefaults setVolatileDomain:@{@"AppleActionOnDoubleClick" : action}
+                                                   forName:NSArgumentDomain];
+}
+
+static void soon(void (^block)(void))
+{
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, block);
+    CFRunLoopWakeUp(CFRunLoopGetMain());
+}
+
+/* Outside the handler, as the window server delivers clicks at any time. */
+static void check_bar(void)
+{
+    NSView *view = u.ns.contentView;
+    /* The content gets clicks in the top strip, under the system's title bar,
+       which never moves the window by itself. */
+    NSView *frame = view.superview;
+    CHECK([frame hitTest:[view convertPoint:NSMakePoint(250, 10) toView:nil]] == view);
+    CHECK([frame hitTest:[view convertPoint:NSMakePoint(50, 10) toView:nil]] == view);
+    CHECK(!view.mouseDownCanMoveWindow);
+
+    /* The system's buttons fit the space kept for them, with as much space
+       before them as after. */
+    NSButton *first = [u.ns standardWindowButton:NSWindowCloseButton];
+    NSButton *last = [u.ns standardWindowButton:NSWindowZoomButton];
+    NSRect left = [first convertRect:first.bounds toView:view], right = [last convertRect:last.bounds toView:view];
+    CHECK(left.origin.x > 0 && NSMaxX(right) > left.origin.x);
+    CHECK(fabs(p->buttons_width - (left.origin.x + NSMaxX(right))) <= 1);
+    CHECK(left.origin.y >= 0 && NSMaxY(right) <= 30);
+
+    /* A press where the content says so, and a move. */
+    int hits = u.hits;
+    [view mouseMoved:bar_event(NSEventTypeMouseMoved, 250, 10, 0)];
+    [view mouseDown:bar_event(NSEventTypeLeftMouseDown, 250, 10, 1)];
+    [view mouseUp:bar_event(NSEventTypeLeftMouseUp, 250, 10, 1)];
+    CHECK(u.hits == hits + 1 && u.moves == 1 && u.downs == 2 && u.ups == 2 && u.drags == 0);
+
+    /* Elsewhere the window is moved, also when it is not active, and the
+       content sees nothing of it. */
+    bar_click(50, 10, 1);
+    CHECK(u.hits > hits + 1 && u.drags == 1 && u.downs == 2 && u.ups == 2);
+
+    /* A double click there does nothing, if the user says so. */
+    double_click_does(@"None");
+    bar_click(50, 10, 2);
+    CHECK(u.drags == 1 && u.downs == 2 && u.ups == 2 && !u.ns.zoomed);
+
+    /* Then it zooms. */
+    u.stage = ZOOMING;
+    double_click_does(@"Maximize");
+    bar_click(50, 10, 2);
+}
+
+static void bar_handler(void *context, const hal_event *e)
+{
+    CHECK(context == &u);
+    switch (e->type) {
+    case HAL_INPUT:
+        u.window = p->window_open(node, HUD_STR("hud test_macos bar"), 300, 200, false);
+        CHECK(u.window);
+        for (NSWindow *window in NSApp.windows)
+            if ([window.title isEqualToString:@"hud test_macos bar"])
+                u.ns = window;
+        /* The title is kept for the Dock, but not shown. */
+        CHECK(u.ns && u.ns.visible && u.ns.titleVisibility == NSWindowTitleHidden && u.ns.titlebarAppearsTransparent);
+        CHECK(object_getClass(u.ns) == [NSWindow class]);
+        object_setClass(u.ns, [TestWindow class]);
+        break;
+    case HAL_RESIZED:
+        u.scale = e->scale;
+        if (u.stage == OPENED) {
+            /* The size asked for is the whole window, all of it content. */
+            CHECK(!e->maximized && e->width == (int)(300 * e->scale + 0.5f) && e->height == (int)(200 * e->scale + 0.5f));
+            CHECK(NSEqualSizes(u.ns.frame.size, NSMakeSize(300, 200)));
+            CHECK(NSEqualRects(u.ns.contentView.frame, NSMakeRect(0, 0, 300, 200)));
+            /* Inside the handler hit is not asked, and a press is a press. */
+            NSView *view = u.ns.contentView;
+            [view mouseDown:bar_event(NSEventTypeLeftMouseDown, 50, 10, 1)];
+            [view mouseUp:bar_event(NSEventTypeLeftMouseUp, 50, 10, 1)];
+            CHECK(u.hits == 0 && u.downs == 0);
+        } else if (u.stage == ZOOMING && e->maximized) {
+            CHECK(u.ns.zoomed && e->width > (int)(300 * e->scale + 0.5f));
+            u.stage = RESTORING;
+            soon(^{
+                p->window_control(u.window, HAL_TOGGLE_MAXIMIZE);
+                CHECK(u.ns.zoomed); /* later */
+            });
+        } else if (u.stage == RESTORING && !e->maximized && e->width == (int)(300 * e->scale + 0.5f) &&
+                   e->height == (int)(200 * e->scale + 0.5f)) {
+            /* Back to where it was. Then a double click minimizes, if the
+               user says so, and so does the button. */
+            u.stage = MINIMIZING;
+            soon(^{
+                double_click_does(@"Minimize");
+                bar_click(50, 10, 2);
+                CHECK(u.minimizes == 1 && u.downs == 2);
+                p->window_control(u.window, HAL_MINIMIZE);
+                CHECK(u.minimizes == 1); /* later */
+                soon(^{
+                    CHECK(u.minimizes == 2);
+                    u.stage = DONE;
+                    close(u.write); /* the end of the input */
+                });
+            });
+        }
+        break;
+    case HAL_PAINT:
+        /* The content reaches the top, beneath the title bar. */
+        present(u.window, (int)lround(300 * u.scale), (int)lround(200 * u.scale));
+        if (++u.paints == 1) {
+            CHECK(shown(u.ns, u.scale, 150, 2) == 0xFF336699 && shown(u.ns, u.scale, 150, 20) == 0xFF336699);
+            soon(^{
+                check_bar();
+            });
+        }
+        break;
+    case HAL_POINTER_MOVE:
+        /* The real pointer may cross the window too. */
+        if (same(e->x, 250) && same(e->y, 10))
+            u.moves++;
+        break;
+    case HAL_POINTER_DOWN:
+        u.downs++;
+        CHECK(u.downs == 1 ? same(e->x, 50) && same(e->y, 10) : same(e->x, 250) && same(e->y, 10));
+        break;
+    case HAL_POINTER_UP:
+        u.ups++;
+        CHECK(u.ups == u.downs);
+        break;
+    case HAL_INPUT_ENDED:
+        CHECK(u.stage == DONE);
+        u.ended = true;
+        p->stop();
+        break;
+    default:
+        break;
+    }
+}
+
+static void test_no_title_bar(void)
+{
+    NSDictionary *arguments = [NSUserDefaults.standardUserDefaults volatileDomainForName:NSArgumentDomain];
+    FILE *in = pipe_input(&u.write);
+    put(u.write, "x");
+    CHECK(p->run(in, bar_handler, bar_hit, &u));
+    CHECK(u.ended && u.drags == 1 && u.downs == 2 && u.minimizes == 2);
+    [NSUserDefaults.standardUserDefaults setVolatileDomain:arguments forName:NSArgumentDomain];
+    p->window_close(u.window);
+    fclose(in);
+}
+
 static void *watchdog(void *unused)
 {
     (void)unused;
@@ -325,6 +542,7 @@ int main(void)
         test_window();
         test_stop_while_reading();
         test_read_fails();
+        test_no_title_bar();
     }
     return 0;
 }

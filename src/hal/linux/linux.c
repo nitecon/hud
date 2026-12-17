@@ -34,22 +34,59 @@
     X(int, XNextEvent, (Display *, XEvent *))                                                             \
     X(int, XFlush, (Display *))                                                                           \
     X(Status, XInitImage, (XImage *))                                                                     \
-    X(int, XPutImage, (Display *, Drawable, GC, XImage *, int, int, int, int, unsigned, unsigned))
+    X(int, XPutImage, (Display *, Drawable, GC, XImage *, int, int, int, int, unsigned, unsigned))        \
+    X(int, XGetWindowProperty,                                                                            \
+      (Display *, Window, Atom, long, long, Bool, Atom, Atom *, int *, unsigned long *, unsigned long *,  \
+       unsigned char **))                                                                                 \
+    X(int, XFree, (void *))                                                                               \
+    X(Status, XSendEvent, (Display *, Window, Bool, long, XEvent *))                                      \
+    X(int, XUngrabPointer, (Display *, Time))                                                             \
+    X(Status, XIconifyWindow, (Display *, Window, int))                                                   \
+    X(Cursor, XCreateFontCursor, (Display *, unsigned))                                                   \
+    X(int, XDefineCursor, (Display *, Window, Cursor))
 
 #define DECLARE(result, name, params) result(*name) params;
 #define LOAD(result, name, params) &&(x.name = (result(*) params)dlsym(library, #name))
 
-enum { WM_PROTOCOLS, WM_DELETE_WINDOW, NET_WM_NAME, NET_WM_PID, UTF8_STRING, ATOM_COUNT };
+/* Every atom used. */
+#define ATOMS(X)                                                   \
+    X(WM_PROTOCOLS, "WM_PROTOCOLS")                                \
+    X(WM_DELETE_WINDOW, "WM_DELETE_WINDOW")                        \
+    X(UTF8_STRING, "UTF8_STRING")                                  \
+    X(NET_WM_NAME, "_NET_WM_NAME")                                 \
+    X(NET_WM_PID, "_NET_WM_PID")                                   \
+    X(NET_WM_MOVERESIZE, "_NET_WM_MOVERESIZE")                     \
+    X(NET_WM_STATE, "_NET_WM_STATE")                               \
+    X(NET_WM_STATE_MAXIMIZED_HORZ, "_NET_WM_STATE_MAXIMIZED_HORZ") \
+    X(NET_WM_STATE_MAXIMIZED_VERT, "_NET_WM_STATE_MAXIMIZED_VERT") \
+    X(MOTIF_WM_HINTS, "_MOTIF_WM_HINTS")                           \
+    X(GTK_SHOW_WINDOW_MENU, "_GTK_SHOW_WINDOW_MENU")
+
+#define ATOM_ENUM(name, text) name,
+#define ATOM_NAME(name, text) text,
+enum { ATOMS(ATOM_ENUM) ATOM_COUNT };
+
+/* _NET_WM_MOVERESIZE directions: 0 to 7 resize at the edges, clockwise from
+   the top left corner, and MOVE moves. NOWHERE is the content. */
+enum { NOWHERE = -1, MOVE = 8 };
 
 struct hal_window {
     hal_window *next;
     Window id;
     hud_handle node;
+    bool title_bar;
     int width, height;                   /* the size now, in pixels */
     int reported_width, reported_height; /* the size last reported */
+    bool maximized, reported_maximized;
     bool mapped;
     bool paint;   /* a paint was asked for */
     bool pressed; /* the primary button went down here and has not come up */
+    int cursor;   /* the resize direction whose cursor is shown, or NOWHERE */
+    /* A press where the window moves: still held, or released as the
+       possible first click of a double click. When, and where on the screen. */
+    enum { NO_CLICK, HELD, CLICKED } click;
+    Time click_at;
+    int click_x, click_y;
 };
 
 /* The connection to the display. The first run that succeeds opens it, and it
@@ -58,17 +95,20 @@ static struct {
     bool loaded;
     FUNCTIONS(DECLARE)
     Display *display;
+    int screen;
     Window root;
     GC gc;
     int depth;
     float scale;
     Atom atoms[ATOM_COUNT];
+    Cursor cursors[8]; /* by resize direction */
     hal_window *windows;
 } x;
 
 /* What run is doing. */
 static struct {
     hal_handler handler;
+    hal_hit hit;
     void *context;
     int in; /* the input's file descriptor, or -1 once it has ended */
     bool stopping;
@@ -117,13 +157,9 @@ static float scale_from(const char *resources)
 
 static bool open_display(void)
 {
-    static char *names[ATOM_COUNT] = {
-        [WM_PROTOCOLS] = "WM_PROTOCOLS",
-        [WM_DELETE_WINDOW] = "WM_DELETE_WINDOW",
-        [NET_WM_NAME] = "_NET_WM_NAME",
-        [NET_WM_PID] = "_NET_WM_PID",
-        [UTF8_STRING] = "UTF8_STRING",
-    };
+    static char *names[ATOM_COUNT] = {ATOMS(ATOM_NAME)};
+    /* From cursorfont.h, by resize direction. */
+    static const unsigned shapes[8] = {134, 138, 136, 96, 14, 16, 12, 70};
     if (!load()) {
         fputs("hud: cannot load libX11.so.6\n", stderr);
         return false;
@@ -146,7 +182,10 @@ static bool open_display(void)
     x.XSetErrorHandler(on_error);
     x.XSetIOErrorHandler(on_io_error);
     x.XInternAtoms(display, names, ATOM_COUNT, 0, x.atoms);
+    for (int i = 0; i < 8; i++)
+        x.cursors[i] = x.XCreateFontCursor(display, shapes[i]);
     x.display = display;
+    x.screen = screen;
     x.root = x.XRootWindow(display, screen);
     x.gc = x.XDefaultGC(display, screen);
     x.depth = depth;
@@ -171,10 +210,131 @@ static void pointer(hal_window *w, hal_event_type type, int px, int py)
 /* Ends a press that X ended without the button coming up. */
 static void lose(hal_window *w)
 {
+    w->click = NO_CLICK;
     if (!w->pressed)
         return;
     w->pressed = false;
     deliver((hal_event){.type = HAL_CAPTURE_LOST, .window = w->node});
+}
+
+/* Asks the window manager for something, as a client message to the root
+   window. A window manager without it ignores it: hud does not check
+   _NET_SUPPORTED, so without _NET_WM_MOVERESIZE such a window just does not
+   move or resize. */
+static void ask(hal_window *w, int atom, const long data[5])
+{
+    XEvent e = {.xclient = {.type = ClientMessage, .window = w->id, .message_type = x.atoms[atom], .format = 32}};
+    memcpy(e.xclient.data.l, data, sizeof e.xclient.data.l);
+    x.XSendEvent(x.display, x.root, 0, SubstructureRedirectMask | SubstructureNotifyMask, &e);
+    x.XFlush(x.display);
+}
+
+static void toggle_maximized(hal_window *w)
+{
+    /* Toggle, from a normal application. */
+    ask(w, NET_WM_STATE,
+        (long[5]){2, (long)x.atoms[NET_WM_STATE_MAXIMIZED_HORZ], (long)x.atoms[NET_WM_STATE_MAXIMIZED_VERT], 1});
+}
+
+/* Whether _NET_WM_STATE has both maximized states. */
+static bool maximized(Window id)
+{
+    Atom type;
+    int format;
+    unsigned long count = 0, after;
+    unsigned char *data = NULL;
+    bool horizontal = false, vertical = false;
+    if (x.XGetWindowProperty(x.display, id, x.atoms[NET_WM_STATE], 0, 64, 0, XA_ATOM, &type, &format, &count,
+                             &after, &data) != Success)
+        return false;
+    for (unsigned long i = 0; data && format == 32 && i < count; i++) {
+        Atom state = ((const Atom *)data)[i]; /* Xlib gives 32 bit items as longs */
+        horizontal |= state == x.atoms[NET_WM_STATE_MAXIMIZED_HORZ];
+        vertical |= state == x.atoms[NET_WM_STATE_MAXIMIZED_VERT];
+    }
+    if (data)
+        x.XFree(data);
+    return horizontal && vertical;
+}
+
+/* The resize direction at px, py, or NOWHERE. A window without a title bar
+   has no frame, so the outer 6 units of its content resize it, and at the
+   corners 12 along each edge. */
+static int edge(const hal_window *w, int px, int py)
+{
+    int band = (int)(6 * x.scale + 0.5f), corner = 2 * band;
+    if (w->title_bar || w->maximized ||
+        (px >= band && py >= band && px < w->width - band && py < w->height - band))
+        return NOWHERE;
+    bool left = px < corner, right = px >= w->width - corner;
+    if (py < corner)
+        return left ? 0 : right ? 2 : 1;
+    if (py >= w->height - corner)
+        return right ? 4 : left ? 6 : 5;
+    return right ? 3 : 7;
+}
+
+/* What a press at px, py does: a direction to move or resize the window in,
+   or NOWHERE for the content. The edges come before hit. */
+static int part(hal_window *w, int px, int py)
+{
+    int direction = edge(w, px, py);
+    if (direction != NOWHERE || w->title_bar || !platform.hit)
+        return direction;
+    /* The middle of the pixel. */
+    hal_part answer =
+        platform.hit(platform.context, w->node, ((float)px + 0.5f) / x.scale, ((float)py + 0.5f) / x.scale);
+    return answer == HAL_PART_DRAG ? MOVE : NOWHERE;
+}
+
+/* Gives a press to the window manager, which needs X's grab of the pointer.
+   The pointer is then no longer the content's. */
+static void hand_over(hal_window *w, int atom, const long data[5])
+{
+    x.XUngrabPointer(x.display, CurrentTime);
+    ask(w, atom, data);
+    deliver((hal_event){.type = HAL_POINTER_LEAVE, .window = w->node});
+}
+
+/* Whether the pointer at x_root, y_root is more than 4 units from the
+   remembered press. */
+static bool moved_away(const hal_window *w, int x_root, int y_root)
+{
+    int limit = (int)(4 * x.scale + 0.5f);
+    return abs(x_root - w->click_x) > limit || abs(y_root - w->click_y) > limit;
+}
+
+/* A press where the window moves is remembered, and the window manager moves
+   the window only once the pointer moves away, as GTK does, so that it does
+   not take the second click of a double click. Edges resize at once. */
+static void press(hal_window *w, const XButtonEvent *b)
+{
+    int direction = part(w, b->x, b->y);
+    bool twice = direction == MOVE && w->click == CLICKED && b->time - w->click_at < 400 &&
+                 !moved_away(w, b->x_root, b->y_root);
+    w->click = NO_CLICK;
+    if (direction == NOWHERE) {
+        /* X grabs the pointer for this window until the button comes up. */
+        w->pressed = true;
+        pointer(w, HAL_POINTER_DOWN, b->x, b->y);
+    } else if (twice) {
+        toggle_maximized(w);
+    } else if (direction == MOVE) {
+        w->click = HELD;
+        w->click_at = b->time;
+        w->click_x = b->x_root;
+        w->click_y = b->y_root;
+    } else {
+        hand_over(w, NET_WM_MOVERESIZE, (long[5]){b->x_root, b->y_root, direction, Button1, 1});
+    }
+}
+
+/* Shows the cursor for the resize direction, or the default for NOWHERE. */
+static void show_cursor(hal_window *w, int direction)
+{
+    if (direction != w->cursor)
+        x.XDefineCursor(x.display, w->id, direction == NOWHERE ? 0 : x.cursors[direction]);
+    w->cursor = direction;
 }
 
 /* Delivers what an X event means at once, except sizes and paints, which
@@ -202,18 +362,32 @@ static void handle(const XEvent *e)
         w->mapped = false;
         lose(w); /* X releases the button's grab */
         break;
+    case PropertyNotify:
+        if (e->xproperty.atom == x.atoms[NET_WM_STATE])
+            w->maximized = maximized(w->id);
+        break;
     case MotionNotify:
+        if (w->click == HELD && moved_away(w, e->xmotion.x_root, e->xmotion.y_root)) {
+            w->click = NO_CLICK;
+            hand_over(w, NET_WM_MOVERESIZE, (long[5]){w->click_x, w->click_y, MOVE, Button1, 1});
+            break;
+        }
+        if (!w->pressed)
+            show_cursor(w, edge(w, e->xmotion.x, e->xmotion.y));
         pointer(w, HAL_POINTER_MOVE, e->xmotion.x, e->xmotion.y);
         break;
     case ButtonPress:
-        /* X grabs the pointer for this window until the button comes up. */
-        if (e->xbutton.button == Button1) {
-            w->pressed = true;
-            pointer(w, HAL_POINTER_DOWN, e->xbutton.x, e->xbutton.y);
-        }
+        if (e->xbutton.button == Button1)
+            press(w, &e->xbutton);
+        else if (e->xbutton.button == Button3 && part(w, e->xbutton.x, e->xbutton.y) == MOVE)
+            hand_over(w, GTK_SHOW_WINDOW_MENU, (long[5]){0, e->xbutton.x_root, e->xbutton.y_root});
         break;
     case ButtonRelease:
-        if (e->xbutton.button == Button1) {
+        /* Only for a press that was delivered. One that stayed where the
+           window moves may be the first of a double click. */
+        if (e->xbutton.button == Button1 && w->click == HELD)
+            w->click = CLICKED;
+        if (e->xbutton.button == Button1 && w->pressed) {
             w->pressed = false;
             pointer(w, HAL_POINTER_UP, e->xbutton.x, e->xbutton.y);
         }
@@ -224,7 +398,7 @@ static void handle(const XEvent *e)
            ending the press. */
         if (!w->pressed)
             deliver((hal_event){.type = HAL_POINTER_LEAVE, .window = w->node});
-        else if (e->xcrossing.mode != NotifyNormal)
+        if (e->xcrossing.mode != NotifyNormal)
             lose(w);
         break;
     case ClientMessage:
@@ -240,11 +414,17 @@ static void handle(const XEvent *e)
 static bool deliver_pending(void)
 {
     for (hal_window *w = x.windows; w; w = w->next)
-        if (w->width != w->reported_width || w->height != w->reported_height) {
+        if (w->width != w->reported_width || w->height != w->reported_height ||
+            w->maximized != w->reported_maximized) {
             w->reported_width = w->width;
             w->reported_height = w->height;
-            deliver((hal_event){
-                .type = HAL_RESIZED, .window = w->node, .width = w->width, .height = w->height, .scale = x.scale});
+            w->reported_maximized = w->maximized;
+            deliver((hal_event){.type = HAL_RESIZED,
+                                .window = w->node,
+                                .width = w->width,
+                                .height = w->height,
+                                .scale = x.scale,
+                                .maximized = w->maximized});
             return true;
         }
     for (hal_window *w = x.windows; w; w = w->next)
@@ -273,13 +453,14 @@ static void read_input(void)
         end_input(len < 0);
 }
 
-/* hit is not asked yet: every window has a title bar. */
+/* Events are handled only here, never inside the handler or a call to the
+   table, so hit can always be asked. */
 static bool run(FILE *in, hal_handler handler, hal_hit hit, void *context)
 {
-    (void)hit;
     if (!x.display && !open_display())
         return false;
     platform.handler = handler;
+    platform.hit = hit;
     platform.context = context;
     platform.in = fileno(in);
     platform.stopping = false;
@@ -310,6 +491,7 @@ static bool run(FILE *in, hal_handler handler, hal_hit hit, void *context)
         }
     }
     platform.handler = NULL;
+    platform.hit = NULL;
     return true;
 }
 
@@ -325,19 +507,23 @@ static int to_pixels(double logical)
     return pixels < 1 ? 1 : pixels > 32767 ? 32767 : (int)pixels;
 }
 
-/* title_bar is not followed yet. */
 static hal_window *window_open(hud_handle node, hud_str title, double width, double height, bool title_bar)
 {
     static const char class_hint[] = "hud\0hud"; /* instance and class */
+    static const long no_decorations[5] = {2}; /* MWM_HINTS_DECORATIONS, and none */
     XSetWindowAttributes attributes = {
         .background_pixmap = 0,             /* None: the paint covers it, so erasing would only flicker */
         .bit_gravity = NorthWestGravity,    /* keeps what is drawn while resizing */
         .event_mask = ExposureMask | StructureNotifyMask | ButtonPressMask | ButtonReleaseMask |
-                      PointerMotionMask | LeaveWindowMask,
+                      PointerMotionMask | LeaveWindowMask | PropertyChangeMask,
     };
-    (void)title_bar;
     hal_window *w = hud_realloc(NULL, 1, sizeof *w);
-    *w = (hal_window){.next = x.windows, .node = node, .width = to_pixels(width), .height = to_pixels(height)};
+    *w = (hal_window){.next = x.windows,
+                      .node = node,
+                      .title_bar = title_bar,
+                      .width = to_pixels(width),
+                      .height = to_pixels(height),
+                      .cursor = NOWHERE};
     x.windows = w;
 
     Display *d = x.display;
@@ -352,6 +538,9 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
                       (const unsigned char *)&pid, 1);
     x.XChangeProperty(d, w->id, x.atoms[WM_PROTOCOLS], XA_ATOM, 32, PropModeReplace,
                       (const unsigned char *)&x.atoms[WM_DELETE_WINDOW], 1);
+    if (!title_bar)
+        x.XChangeProperty(d, w->id, x.atoms[MOTIF_WM_HINTS], x.atoms[MOTIF_WM_HINTS], 32, PropModeReplace,
+                          (const unsigned char *)no_decorations, 5);
     x.XMapWindow(d, w->id);
     return w;
 }
@@ -397,11 +586,12 @@ static void window_present(hal_window *w, const uint32_t *pixels, int width, int
     x.XPutImage(x.display, w->id, x.gc, &image, 0, 0, 0, 0, (unsigned)width, (unsigned)height);
 }
 
-/* Not done yet: it needs requests to the window manager. */
 static void window_control(hal_window *w, hal_control control)
 {
-    (void)w;
-    (void)control;
+    if (control == HAL_MINIMIZE)
+        x.XIconifyWindow(x.display, w->id, x.screen);
+    else
+        toggle_maximized(w);
 }
 
 const hal_platform linux_platform = {

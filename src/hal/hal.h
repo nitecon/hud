@@ -82,6 +82,11 @@ typedef struct hal_platform {
     /* Does what a window button does. A change of size is reported later
        with HAL_RESIZED. */
     void (*window_control)(hal_window *window, hal_control control);
+
+    /* 0 if hud draws a window's buttons. Otherwise the system draws them on a
+       window without a title bar, at the content's top left, within this
+       width in logical units. */
+    float buttons_width;
 } hal_platform;
 
 #endif

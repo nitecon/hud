@@ -49,18 +49,34 @@ static int number(const hud_store *store, hud_handle node, uint16_t key)
     return value && value->type == HUD_VALUE_NUMBER ? (int)value->as.number : 0;
 }
 
+/* For window_buttons in a window whose buttons the system draws, the width
+   they take. Otherwise 0. */
+static float system_buttons(const hud_store *store, hud_handle node)
+{
+    if (store_type(store, node) != widgets_window_buttons_type.id)
+        return 0;
+    const hud_value *value = store_get(store, store_root(store, node), HUD_KEY_SYSTEM_BUTTONS);
+    return value && value->type == HUD_VALUE_NUMBER ? (float)value->as.number : 0;
+}
+
 void widgets_measure(const hud_store *store, hud_handle node, float *width, float *height)
 {
     bool buttons = store_type(store, node) == widgets_window_buttons_type.id;
-    *width = buttons ? 3 * PART_WIDTH : 0;
+    float system = system_buttons(store, node);
+    *width = system > 0 ? system : buttons ? 3 * PART_WIDTH : 0;
     *height = buttons ? HEIGHT : 0;
+}
+
+bool widgets_at_start(const hud_store *store, hud_handle node)
+{
+    return system_buttons(store, node) > 0;
 }
 
 widgets_part widgets_part_at(const hud_store *store, hud_placed placed, float x, float y)
 {
     hud_rect r = placed.rect;
-    if (store_type(store, placed.node) != widgets_window_buttons_type.id || !(x >= r.x && y >= r.y) ||
-        !(x < r.x + r.width && y < r.y + r.height))
+    if (store_type(store, placed.node) != widgets_window_buttons_type.id || system_buttons(store, placed.node) > 0 ||
+        !(x >= r.x && y >= r.y) || !(x < r.x + r.width && y < r.y + r.height))
         return WIDGETS_NO_PART;
     int part = (int)((x - r.x) * 3 / r.width);
     return (widgets_part)(WIDGETS_MINIMIZE + (part < 2 ? part : 2));
@@ -72,7 +88,7 @@ widgets_part widgets_pointer(hud_store *store, const hud_placed *placed, size_t 
     widgets_part result = WIDGETS_NO_PART;
     for (size_t i = 0; i < count; i++) {
         hud_handle node = placed[i].node;
-        if (store_type(store, node) != widgets_window_buttons_type.id)
+        if (store_type(store, node) != widgets_window_buttons_type.id || system_buttons(store, node) > 0)
             continue;
         int kept = number(store, node, HUD_KEY_WIDGET_PART), state = number(store, node, HUD_KEY_WIDGET_STATE);
         int at = (int)widgets_part_at(store, placed[i], x, y), part = 0;
@@ -156,7 +172,7 @@ bool widgets_draw(const hud_store *store, struct hud_paint *paint, struct text_e
     uint16_t type = store_type(store, placed.node);
     if (type == widgets_button_type.id)
         primitives_draw_box(store, paint, placed);
-    if (type == widgets_window_buttons_type.id)
+    if (type == widgets_window_buttons_type.id && system_buttons(store, placed.node) == 0)
         return draw_window_buttons(store, paint, engine, placed, line);
     return true;
 }

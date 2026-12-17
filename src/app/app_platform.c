@@ -42,11 +42,15 @@ static const char *update_windows(app *a)
                                                    !store_get(a->store, node, HUD_KEY_TITLE_BAR));
         if (!hal)
             return "cannot open a window";
+        /* The view keeps space for the system's buttons. */
+        if (a->platform->buttons_width > 0 && store_get(a->store, node, HUD_KEY_TITLE_BAR))
+            store_set(a->store, node, HUD_KEY_SYSTEM_BUTTONS, hud_number(a->platform->buttons_width));
         if (a->window_count == a->window_capacity) {
             a->window_capacity = a->window_capacity ? a->window_capacity * 2 : 4;
             a->windows = hud_realloc(a->windows, a->window_capacity, sizeof *a->windows);
         }
-        a->windows[a->window_count++] = (app_window){.node = node, .hal = hal, .revision = revision};
+        a->windows[a->window_count++] =
+            (app_window){.node = node, .hal = hal, .revision = store_revision(a->store, node)};
     }
     return NULL;
 }

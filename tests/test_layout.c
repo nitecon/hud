@@ -1167,6 +1167,53 @@ static void test_window_buttons(void)
     end();
 }
 
+/* Where the system draws the buttons, window_buttons keeps their width at the
+   start of its row, whatever the host's order. Elsewhere it stays put. */
+static void test_system_buttons(void)
+{
+    enum { WINDOW_BUTTONS = HUD_WIDGET_TYPES + 1 };
+    begin();
+    hud_handle w = window_bare("w", 400, 100);
+    set(w, HUD_KEY_SYSTEM_BUTTONS, 78);
+    hud_handle row = add(w, ROW);
+    set(row, HUD_KEY_PADDING, 5);
+    hud_handle before = add_sized(row, BOX, 20, 10);
+    hud_handle grow = add(row, BOX);
+    set(grow, HUD_KEY_GROW, 1);
+    hud_handle buttons = add(row, WINDOW_BUTTONS);
+    arrange(w);
+    /* Listed in the host's order, placed with the buttons first. */
+    CHECK(is_at(1, before, 93, 5, 20, 10) && is_at(2, grow, 123, 5, 272, 90) && is_at(3, buttons, 5, 5, 78, 90));
+
+    /* With a grow of its own, it keeps its width. */
+    set(buttons, HUD_KEY_GROW, 1);
+    arrange(w);
+    CHECK(is_at(1, before, 93, 5, 20, 10) && is_at(2, grow, 123, 5, 272, 90) && is_at(3, buttons, 5, 5, 78, 90));
+
+    /* Two of them, in their order, then the rest. */
+    hud_handle second = add(row, WINDOW_BUTTONS);
+    arrange(w);
+    CHECK(is_at(3, buttons, 5, 5, 78, 90) && is_at(4, second, 93, 5, 78, 90));
+    CHECK(is_at(1, before, 181, 5, 20, 10) && is_at(2, grow, 211, 5, 184, 90));
+    store_delete(s, second);
+
+    /* In a column, it keeps its place. */
+    store_set(s, row, HUD_KEY_PADDING, hud_none());
+    store_set(s, buttons, HUD_KEY_GROW, hud_none());
+    hud_handle column = add(w, COLUMN);
+    hud_handle top = add_sized(column, BOX, -1, 10);
+    store_move(s, buttons, column, NONE);
+    arrange(w);
+    CHECK(is_at(4, top, 0, 0, 400, 10) && is_at(5, buttons, 0, 20, 400, 32));
+
+    /* Without the key, the host's order. */
+    store_move(s, buttons, row, NONE);
+    store_set(s, w, HUD_KEY_SYSTEM_BUTTONS, hud_none());
+    arrange(w);
+    CHECK(is_at(1, before, 0, 0, 20, 10) && is_at(2, grow, 30, 0, 222, 100) && is_at(3, buttons, 262, 0, 138, 100));
+    end();
+}
+
 static void test_line(void)
 {
     begin();
@@ -1430,6 +1477,7 @@ int main(void)
     test_elevation_many();
     test_dock_elevation();
     test_window_buttons();
+    test_system_buttons();
     test_line();
 
     p = paint_new();
