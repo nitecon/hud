@@ -83,8 +83,51 @@ hud_module(store)
 # https://github.com/nothings/stb at commit 6b5799bae8a1fe3792691ef4b72ae26434c3e799
 # (v1.19). It is a single header, compiled into image.c and private to image. As
 # a system header, our warnings do not apply to it.
+#
+# PlutoSVG and PlutoVG are vendored and unmodified, private to image, and keep
+# only the files used here. As system headers, our warnings do not apply to them.
+#   PlutoSVG 0.0.8, from https://github.com/sammycage/plutosvg/archive/refs/tags/v0.0.8.tar.gz
+#     (commit fd8a080b3d0bccc41f1ae708d3785e7f08398a58,
+#     sha256 49d5cfe772d3aa10cd4879f2f6e189f5083c08e4c8ea01bf3d5b87c97dfca7d2).
+#   PlutoVG 1.3.3, from https://github.com/sammycage/plutovg/archive/refs/tags/v1.3.3.tar.gz
+#     (commit bbd91f0d06a71491691b36330f29dffa4af87ccf,
+#     sha256 2b0d17a6e016f47b86f9c00e2cb82600041b1ea1f7d2a00c2d46ae542cbfed3c).
+# PlutoSVG draws an <image> only from PNG or JPEG data in the SVG. stb_image,
+# inside PlutoVG, is built here with every format turned off, so it decodes
+# none and such images are left out. PlutoVG's text is not used by PlutoSVG,
+# and is built without its search of font folders.
+add_library(plutovg STATIC
+  third_party/plutovg/source/plutovg-blend.c
+  third_party/plutovg/source/plutovg-canvas.c
+  third_party/plutovg/source/plutovg-font.c
+  third_party/plutovg/source/plutovg-matrix.c
+  third_party/plutovg/source/plutovg-paint.c
+  third_party/plutovg/source/plutovg-path.c
+  third_party/plutovg/source/plutovg-rasterize.c
+  third_party/plutovg/source/plutovg-surface.c
+  third_party/plutovg/source/plutovg-ft-math.c
+  third_party/plutovg/source/plutovg-ft-raster.c
+  third_party/plutovg/source/plutovg-ft-stroker.c)
+target_include_directories(plutovg SYSTEM PUBLIC third_party/plutovg/include)
+target_compile_definitions(plutovg PUBLIC PLUTOVG_BUILD_STATIC PRIVATE PLUTOVG_BUILD
+  PLUTOVG_DISABLE_FONT_FACE_CACHE_LOAD
+  STBI_NO_JPEG STBI_NO_PNG STBI_NO_BMP STBI_NO_PSD STBI_NO_TGA STBI_NO_GIF
+  STBI_NO_HDR STBI_NO_PIC STBI_NO_PNM)
+target_compile_options(plutovg PRIVATE -w)
+
+add_library(plutosvg STATIC third_party/plutosvg/source/plutosvg.c)
+target_include_directories(plutosvg SYSTEM PUBLIC third_party/plutosvg/source)
+target_compile_definitions(plutosvg PUBLIC PLUTOSVG_BUILD_STATIC PRIVATE PLUTOSVG_BUILD)
+target_compile_options(plutosvg PRIVATE -w)
+target_link_libraries(plutosvg PUBLIC plutovg)
+if(UNIX AND NOT APPLE)
+  target_link_libraries(plutovg PRIVATE m)
+  target_link_libraries(plutosvg PRIVATE m)
+endif()
+
 hud_module(image)
 target_include_directories(image SYSTEM PRIVATE third_party/stb)
+target_link_libraries(image PRIVATE plutosvg)
 
 # The built-in icons: tools/icons.py turns the list and the Tabler files into
 # the data that icons.c includes. Tabler Icons 3.59.0 (MIT), the selected files
