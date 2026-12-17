@@ -4,6 +4,8 @@ Fully isolated multi platform user interface to reduce the need for bindings on 
 
 See [docs/Architecture.md](docs/Architecture.md) for the design.
 
+See [docs/Icons.md](docs/Icons.md) for the built-in icons and how to use them.
+
 ## Building
 
 Requires Clang, CMake 3.25+, Ninja and Python 3 (for one test).

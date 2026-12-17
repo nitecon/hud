@@ -1,0 +1,253 @@
+# The built-in icons: one line for each, and the only list of them.
+#
+#   = Group name        starts a group, in the order they appear in docs/Icons.md
+#   name  file          an icon: its name and its file in third_party/tabler
+#   # text              a comment; empty lines are ignored
+#
+# A name is lower case words joined by "-", and is written here without the
+# "hud." that a host puts before it: "folder" is used as "hud.folder". Names
+# are part of the protocol and are never reused for another picture. The file
+# is a path such as outline/folder.svg or filled/star.svg, and may be used by
+# one name only. tools/icons.py reads this list, so run it as described in
+# docs/Icons.md after changing it.
+
+= Files and folders
+folder              outline/folder.svg
+folder-filled       filled/folder.svg
+folder-open         outline/folder-open.svg
+folder-new          outline/folder-plus.svg
+file                outline/file.svg
+file-new            outline/file-plus.svg
+file-text           outline/file-text.svg
+file-code           outline/file-code.svg
+file-image          outline/file-type-png.svg
+file-audio          outline/file-music.svg
+file-zip            outline/file-zip.svg
+file-pdf            outline/file-type-pdf.svg
+file-spreadsheet    outline/file-spreadsheet.svg
+archive             outline/archive.svg
+save                outline/device-floppy.svg
+trash               outline/trash.svg
+
+= Arrows and chevrons
+arrow-up            outline/arrow-up.svg
+arrow-down          outline/arrow-down.svg
+arrow-left          outline/arrow-left.svg
+arrow-right         outline/arrow-right.svg
+swap                outline/switch-horizontal.svg
+expand              outline/arrows-maximize.svg
+collapse            outline/arrows-minimize.svg
+move                outline/arrows-move.svg
+chevron-up          outline/chevron-up.svg
+chevron-down        outline/chevron-down.svg
+chevron-left        outline/chevron-left.svg
+chevron-right       outline/chevron-right.svg
+chevrons-left       outline/chevrons-left.svg
+chevrons-right      outline/chevrons-right.svg
+
+= Window and panels
+menu                outline/menu-2.svg
+more                outline/dots.svg
+more-vertical       outline/dots-vertical.svg
+close               outline/x.svg
+minimize            outline/window-minimize.svg
+maximize            outline/window-maximize.svg
+fullscreen          outline/arrows-diagonal.svg
+fullscreen-exit     outline/arrows-diagonal-minimize-2.svg
+pin                 outline/pin.svg
+pin-filled          filled/pin.svg
+unpin               outline/pinned-off.svg
+window              outline/app-window.svg
+external-link       outline/external-link.svg
+drag-handle         outline/grip-vertical.svg
+sidebar-left        outline/layout-sidebar.svg
+sidebar-left-filled filled/layout-sidebar.svg
+sidebar-right       outline/layout-sidebar-right.svg
+sidebar-right-filled filled/layout-sidebar-right.svg
+panel-bottom        outline/layout-bottombar.svg
+split-horizontal    outline/layout-columns.svg
+split-vertical      outline/layout-rows.svg
+
+= Editing
+cut                 outline/scissors.svg
+copy                outline/copy.svg
+paste               outline/clipboard.svg
+undo                outline/arrow-back-up.svg
+redo                outline/arrow-forward-up.svg
+search              outline/search.svg
+replace             outline/replace.svg
+filter              outline/filter.svg
+filter-filled       filled/filter.svg
+sort-ascending      outline/sort-ascending.svg
+sort-descending     outline/sort-descending.svg
+edit                outline/edit.svg
+pencil              outline/pencil.svg
+bold                outline/bold.svg
+italic              outline/italic.svg
+underline           outline/underline.svg
+strikethrough       outline/strikethrough.svg
+align-left          outline/align-left.svg
+align-center        outline/align-center.svg
+align-right         outline/align-right.svg
+list-bullets        outline/list.svg
+list-numbers        outline/list-numbers.svg
+quote               outline/quote.svg
+
+= Common actions
+add                 outline/plus.svg
+remove              outline/minus.svg
+check               outline/check.svg
+refresh             outline/refresh.svg
+download            outline/download.svg
+upload              outline/upload.svg
+import              outline/file-import.svg
+export              outline/file-export.svg
+link                outline/link.svg
+unlink              outline/unlink.svg
+share               outline/share.svg
+print               outline/printer.svg
+send                outline/send.svg
+login               outline/login.svg
+logout              outline/logout.svg
+power               outline/power.svg
+lock                outline/lock.svg
+lock-filled         filled/lock.svg
+unlock              outline/lock-open.svg
+key                 outline/key.svg
+shield              outline/shield.svg
+tag                 outline/tag.svg
+flag                outline/flag.svg
+flag-filled         filled/flag.svg
+bookmark            outline/bookmark.svg
+bookmark-filled     filled/bookmark.svg
+star                outline/star.svg
+star-filled         filled/star.svg
+heart               outline/heart.svg
+heart-filled        filled/heart.svg
+
+= Media
+play                outline/player-play.svg
+play-filled         filled/player-play.svg
+pause               outline/player-pause.svg
+pause-filled        filled/player-pause.svg
+stop                outline/player-stop.svg
+stop-filled         filled/player-stop.svg
+record              outline/player-record.svg
+next                outline/player-skip-forward.svg
+previous            outline/player-skip-back.svg
+volume              outline/volume.svg
+volume-off          outline/volume-off.svg
+microphone          outline/microphone.svg
+microphone-off      outline/microphone-off.svg
+camera              outline/camera.svg
+video               outline/video.svg
+image               outline/photo.svg
+music               outline/music.svg
+
+= Status
+info                outline/info-circle.svg
+info-filled         filled/info-circle.svg
+warning             outline/alert-triangle.svg
+warning-filled      filled/alert-triangle.svg
+error               outline/circle-x.svg
+error-filled        filled/circle-x.svg
+success             outline/circle-check.svg
+success-filled      filled/circle-check.svg
+help                outline/help.svg
+help-filled         filled/help-circle.svg
+loading             outline/loader-2.svg
+notification        outline/bell.svg
+notification-filled filled/bell.svg
+notification-off    outline/bell-off.svg
+ban                 outline/ban.svg
+circle              outline/circle.svg
+circle-filled       filled/circle.svg
+square              outline/square.svg
+square-check        outline/square-check.svg
+square-check-filled filled/square-check.svg
+
+= People and messages
+user                outline/user.svg
+user-filled         filled/user.svg
+user-circle         outline/user-circle.svg
+user-add            outline/user-plus.svg
+user-remove         outline/user-minus.svg
+users               outline/users.svg
+mail                outline/mail.svg
+mail-open           outline/mail-opened.svg
+inbox               outline/inbox.svg
+message             outline/message.svg
+chat                outline/message-dots.svg
+phone               outline/phone.svg
+smile               outline/mood-smile.svg
+
+= Time and calendar
+clock               outline/clock.svg
+history             outline/history.svg
+calendar            outline/calendar.svg
+
+= Places and devices
+home                outline/home.svg
+home-filled         filled/home.svg
+map                 outline/map.svg
+map-pin             outline/map-pin.svg
+globe               outline/world.svg
+desktop             outline/device-desktop.svg
+laptop              outline/device-laptop.svg
+mobile              outline/device-mobile.svg
+keyboard            outline/keyboard.svg
+wifi                outline/wifi.svg
+battery             outline/battery.svg
+cpu                 outline/cpu.svg
+server              outline/server.svg
+cloud               outline/cloud.svg
+cloud-upload        outline/cloud-upload.svg
+cloud-download      outline/cloud-download.svg
+
+= Settings and tools
+settings            outline/settings.svg
+settings-filled     filled/settings.svg
+sliders             outline/adjustments.svg
+tool                outline/tool.svg
+palette             outline/palette.svg
+color-picker        outline/color-picker.svg
+puzzle              outline/puzzle.svg
+toggle-off          outline/toggle-left.svg
+toggle-on           outline/toggle-right.svg
+language            outline/language.svg
+lightbulb           outline/bulb.svg
+bolt                outline/bolt.svg
+dashboard           outline/dashboard.svg
+apps                outline/apps.svg
+
+= Development
+terminal            outline/terminal-2.svg
+code                outline/code.svg
+git-branch          outline/git-branch.svg
+git-commit          outline/git-commit.svg
+git-merge           outline/git-merge.svg
+git-pull-request    outline/git-pull-request.svg
+bug                 outline/bug.svg
+database            outline/database.svg
+package             outline/package.svg
+
+= View
+eye                 outline/eye.svg
+eye-off             outline/eye-off.svg
+zoom-in             outline/zoom-in.svg
+zoom-out            outline/zoom-out.svg
+zoom-reset          outline/zoom-reset.svg
+grid                outline/grid-4x4.svg
+list                outline/list-details.svg
+list-tree           outline/list-tree.svg
+table               outline/table.svg
+layers              outline/layers-subtract.svg
+sun                 outline/sun.svg
+moon                outline/moon.svg
+
+= Charts
+chart-bar           outline/chart-bar.svg
+chart-line          outline/chart-line.svg
+chart-pie           outline/chart-pie.svg
+trending-up         outline/trending-up.svg
+trending-down       outline/trending-down.svg

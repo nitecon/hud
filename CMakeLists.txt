@@ -86,6 +86,29 @@ hud_module(store)
 hud_module(image)
 target_include_directories(image SYSTEM PRIVATE third_party/stb)
 
+# The built-in icons: tools/icons.py turns the list and the Tabler files into
+# the data that icons.c includes. Tabler Icons 3.59.0 (MIT), the selected files
+# unmodified, from https://github.com/tabler/tabler-icons/archive/refs/tags/v3.59.0.tar.gz
+# (sha256 b417fdb9b4b3dd75625a208138c8f240be1e83dd336ffb40e608dc6592193f4a).
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+file(GLOB tabler_icons CONFIGURE_DEPENDS third_party/tabler/outline/*.svg third_party/tabler/filled/*.svg)
+set(icons_data ${CMAKE_BINARY_DIR}/icons/icons_data.h)
+add_custom_command(OUTPUT ${icons_data}
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/icons
+  COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/icons.py c ${icons_data}
+  DEPENDS ${CMAKE_SOURCE_DIR}/tools/icons.py ${CMAKE_SOURCE_DIR}/src/image/icons.txt ${tabler_icons}
+  COMMENT "Embedding the built-in icons")
+add_custom_target(icons_data DEPENDS ${icons_data})
+add_dependencies(image icons_data)
+target_include_directories(image PRIVATE ${CMAKE_BINARY_DIR}/icons)
+# The test includes icons.c, to reach its table, and so links only base.
+add_executable(test_icons tests/test_icons.c)
+target_include_directories(test_icons PRIVATE src/image ${CMAKE_BINARY_DIR}/icons)
+target_link_libraries(test_icons PRIVATE base)
+add_dependencies(test_icons icons_data)
+add_test(NAME icons COMMAND test_icons)
+add_test(NAME icons_docs COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/icons.py check)
+
 # yyjson is private to protocol, so it is not passed to hud_module.
 hud_module(protocol)
 target_link_libraries(protocol PRIVATE yyjson)
@@ -222,7 +245,6 @@ add_test(NAME usage COMMAND hud --frob)
 set_tests_properties(usage PROPERTIES PASS_REGULAR_EXPRESSION "^usage: hud ")
 
 # Runs the real executable over real pipes.
-find_package(Python3 COMPONENTS Interpreter REQUIRED)
 add_test(NAME pipe COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tests/pipe_test.py $<TARGET_FILE:hud>)
 
 # Draws recorded sessions and compares them with the saved images.
