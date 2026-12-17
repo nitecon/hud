@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "linux.h"
+#include "portal.h"
 #include "xlib.h"
 
 #include <dlfcn.h>
@@ -76,6 +77,7 @@
     X(NET_WM_STATE_MAXIMIZED_VERT, "_NET_WM_STATE_MAXIMIZED_VERT") \
     X(MOTIF_WM_HINTS, "_MOTIF_WM_HINTS")                           \
     X(GTK_SHOW_WINDOW_MENU, "_GTK_SHOW_WINDOW_MENU")               \
+    X(GTK_THEME_VARIANT, "_GTK_THEME_VARIANT")                     \
     X(XDND_AWARE, "XdndAware")                                     \
     X(XDND_ENTER, "XdndEnter")                                     \
     X(XDND_POSITION, "XdndPosition")                               \
@@ -1233,6 +1235,7 @@ static bool run(FILE *in, hal_handler handler, hal_hit hit, void *context)
     platform.context = context;
     platform.in = fileno(in);
     platform.stopping = false;
+    portal_open();
 
     while (!platform.stopping) {
         /* The events queued now, and then what they left waiting. */
@@ -1251,14 +1254,19 @@ static bool run(FILE *in, hal_handler handler, hal_hit hit, void *context)
         struct pollfd fds[] = {
             {.fd = x.XConnectionNumber(x.display), .events = POLLIN},
             {.fd = platform.in, .events = POLLIN}, /* ignored once -1 */
+            portal_poll(),
         };
-        if (poll(fds, 2, until_wake()) < 0) {
+        if (poll(fds, 3, until_wake()) < 0) {
             if (errno != EINTR)
                 end_input(true);
-        } else if (fds[1].revents) {
-            read_input();
+            continue;
         }
+        if (fds[2].revents && portal_serve(fds[2].revents) && !platform.stopping)
+            deliver((hal_event){.type = HAL_THEME_CHANGED});
+        if (fds[1].revents && !platform.stopping)
+            read_input();
     }
+    portal_close();
     /* A drag of the run's ends with it. */
     if (drag.active)
         end_drag();
@@ -1386,6 +1394,21 @@ static void window_wake(hal_window *w, double seconds)
         w->wake_at = time;
 }
 
+static bool dark(void)
+{
+    return portal_dark();
+}
+
+/* The title bar that the window manager draws, where it reads this. It
+   follows only what it is told. */
+static void window_dark(hal_window *w, bool dark, bool follow)
+{
+    (void)follow;
+    const char *variant = dark ? "dark" : "light";
+    x.XChangeProperty(x.display, w->id, x.atoms[GTK_THEME_VARIANT], x.atoms[UTF8_STRING], 8, PropModeReplace,
+                      (const unsigned char *)variant, (int)strlen(variant));
+}
+
 /* X has no setting for less motion. */
 static bool reduce_motion(void)
 {
@@ -1465,4 +1488,6 @@ const hal_platform linux_platform = {
     .window_wake = window_wake,
     .drag_start = drag_start,
     .reduce_motion = reduce_motion,
+    .dark = dark,
+    .window_dark = window_dark,
 };

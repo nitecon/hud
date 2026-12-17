@@ -9,8 +9,11 @@
 #include "xlib.h"
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <string.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -835,6 +838,266 @@ static void test_wake(void)
     p->window_close(wake.window);
     close(write_end);
     fclose(in);
+}
+
+/* The system's theme, from the desktop portal over D-Bus: without a bus,
+   with a private bus of the test's own without a portal, and with a fake
+   portal there, which reads dark and then changes to light. The user's own
+   bus is never used. */
+
+typedef struct DBusConnection DBusConnection;
+typedef struct DBusMessage DBusMessage;
+typedef struct {
+    void *opaque[16];
+} DBusMessageIter;
+
+/* The fake portal's functions, loaded from libdbus. */
+#define DBUS_FUNCTIONS(X)                                                                                 \
+    X(DBusConnection *, dbus_connection_open_private, (const char *, void *))                             \
+    X(unsigned, dbus_bus_register, (DBusConnection *, void *))                                            \
+    X(int, dbus_bus_request_name, (DBusConnection *, const char *, unsigned, void *))                     \
+    X(unsigned, dbus_connection_read_write, (DBusConnection *, int))                                      \
+    X(DBusMessage *, dbus_connection_pop_message, (DBusConnection *))                                     \
+    X(unsigned, dbus_connection_send, (DBusConnection *, DBusMessage *, uint32_t *))                      \
+    X(void, dbus_connection_flush, (DBusConnection *))                                                    \
+    X(unsigned, dbus_message_is_method_call, (DBusMessage *, const char *, const char *))                 \
+    X(DBusMessage *, dbus_message_new_method_return, (DBusMessage *))                                     \
+    X(DBusMessage *, dbus_message_new_signal, (const char *, const char *, const char *))                 \
+    X(void, dbus_message_unref, (DBusMessage *))                                                          \
+    X(void, dbus_message_iter_init_append, (DBusMessage *, DBusMessageIter *))                            \
+    X(unsigned, dbus_message_iter_append_basic, (DBusMessageIter *, int, const void *))                   \
+    X(unsigned, dbus_message_iter_open_container, (DBusMessageIter *, int, const char *, DBusMessageIter *)) \
+    X(unsigned, dbus_message_iter_close_container, (DBusMessageIter *, DBusMessageIter *))
+
+#define DBUS_LOAD(result, name, params) &&(bus.name = (result(*) params)dlsym(library, #name))
+
+static struct {
+    DBUS_FUNCTIONS(DECLARE)
+} bus;
+
+#define SETTINGS "org.freedesktop.portal.Settings"
+
+/* Appends the setting's value, a variant of a uint32, inside another
+   variant if twice, as the portal's Read gives it. */
+static void append_value(DBusMessage *m, uint32_t value, bool twice)
+{
+    DBusMessageIter it, outer, inner;
+    bus.dbus_message_iter_init_append(m, &it);
+    bus.dbus_message_iter_open_container(&it, 'v', twice ? "v" : "u", &outer);
+    if (twice) {
+        bus.dbus_message_iter_open_container(&outer, 'v', "u", &inner);
+        bus.dbus_message_iter_append_basic(&inner, 'u', &value);
+        bus.dbus_message_iter_close_container(&outer, &inner);
+    } else {
+        bus.dbus_message_iter_append_basic(&outer, 'u', &value);
+    }
+    bus.dbus_message_iter_close_container(&it, &outer);
+}
+
+static void send_setting(DBusConnection *c, const char *key, uint32_t value)
+{
+    DBusMessage *m = bus.dbus_message_new_signal("/org/freedesktop/portal/desktop", SETTINGS, "SettingChanged");
+    const char *space = "org.freedesktop.appearance";
+    DBusMessageIter it;
+    bus.dbus_message_iter_init_append(m, &it);
+    bus.dbus_message_iter_append_basic(&it, 's', &space);
+    bus.dbus_message_iter_append_basic(&it, 's', &key);
+    append_value(m, value, false);
+    bus.dbus_connection_send(c, m, NULL);
+    bus.dbus_message_unref(m);
+}
+
+/* The fake portal, in a child process: says when it has its name on the
+   bus, answers Read with dark, and once told to go on, changes another
+   setting and then color-scheme to light. It ends when go closes. */
+static void fake_portal(const char *address, int ready, int go)
+{
+    DBusConnection *c = bus.dbus_connection_open_private(address, NULL);
+    if (!c || !bus.dbus_bus_register(c, NULL) ||
+        bus.dbus_bus_request_name(c, "org.freedesktop.portal.Desktop", 0, NULL) != 1)
+        _exit(1);
+    if (write(ready, "r", 1) != 1)
+        _exit(1);
+    for (bool answered = false; !answered;) {
+        bus.dbus_connection_read_write(c, 100);
+        DBusMessage *m;
+        while ((m = bus.dbus_connection_pop_message(c))) {
+            if (bus.dbus_message_is_method_call(m, SETTINGS, "Read")) {
+                DBusMessage *reply = bus.dbus_message_new_method_return(m);
+                append_value(reply, 1, true);
+                bus.dbus_connection_send(c, reply, NULL);
+                bus.dbus_message_unref(reply);
+                bus.dbus_connection_flush(c);
+                answered = true;
+            }
+            bus.dbus_message_unref(m);
+        }
+    }
+    char byte;
+    if (read(go, &byte, 1) == 1) {
+        send_setting(c, "accent-color", 1);
+        send_setting(c, "color-scheme", 0);
+        bus.dbus_connection_flush(c);
+    }
+    while (read(go, &byte, 1) > 0)
+        ;
+    _exit(0);
+}
+
+typedef struct {
+    hal_window *window;
+    Window id;
+    int paints, changes;
+    int go; /* tells the fake portal to go on, or -1 */
+} theme_test;
+
+static theme_test th;
+
+static void theme_handler(void *context, const hal_event *e)
+{
+    (void)context;
+    if (e->type == HAL_THEME_CHANGED) {
+        CHECK(hud_handle_equal(e->window, HUD_NO_HANDLE) && th.go >= 0);
+        th.changes++;
+        CHECK(!p->dark());
+        p->stop();
+        return;
+    }
+    if (e->type == HAL_INPUT && !th.window) {
+        th.window = p->window_open(node, HUD_STR("hud test_linux theme"), 300, 200, true, false);
+        /* The portal's answer is there from the first event on. */
+        if (th.go >= 0) {
+            CHECK(p->dark());
+            put(th.go, "g");
+        }
+    }
+    /* Without a portal: light, and nothing changes in a while. Meanwhile the
+       title bar is made dark and light, each seen at the next paint, once
+       the change has been sent. */
+    if (e->type != HAL_PAINT || th.go >= 0)
+        return;
+    CHECK(!p->dark());
+    if (th.paints == 0) {
+        th.id = find_named(x.root, "hud test_linux theme");
+        CHECK(th.id);
+    } else {
+        const char *want = th.paints == 1 ? "dark" : "light";
+        unsigned long len;
+        unsigned char *variant = property(th.id, "_GTK_THEME_VARIANT", atom("UTF8_STRING"), &len);
+        CHECK(variant && len == strlen(want) && memcmp(variant, want, len) == 0);
+        x.XFree(variant);
+    }
+    if (th.paints < 2) {
+        p->window_dark(th.window, th.paints == 0, false);
+        p->window_wake(th.window, 0.15);
+    } else {
+        p->stop();
+    }
+    th.paints++;
+}
+
+static void run_theme(int go)
+{
+    int write_end;
+    FILE *in = pipe_input(&write_end);
+    put(write_end, "x");
+    th = (theme_test){.go = go};
+    CHECK(p->run(in, theme_handler, NULL, NULL));
+    CHECK(th.changes == (go < 0 ? 0 : 1) && !p->dark());
+    p->window_close(th.window);
+    close(write_end);
+    fclose(in);
+}
+
+/* Starts a bus of the test's own, setting its address. It is configured
+   as the usual session bus, but starts no services, so no real portal
+   comes to answer. Returns its process, or -1 if it cannot. */
+static pid_t start_bus(char *address, size_t size)
+{
+    static const char config[] =
+        "<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>"
+        "<auth>EXTERNAL</auth><policy context='default'><allow send_destination='*' eavesdrop='true'/>"
+        "<allow eavesdrop='true'/><allow own='*'/></policy></busconfig>";
+    char path[] = "/tmp/hud-test-bus-XXXXXX";
+    int file = mkstemp(path);
+    CHECK(file >= 0 && write(file, config, sizeof config - 1) == (ssize_t)(sizeof config - 1));
+    close(file);
+    int fds[2];
+    CHECK(pipe(fds) == 0);
+    pid_t pid = fork();
+    if (pid == 0) {
+        char arg[32], config_arg[64];
+        snprintf(arg, sizeof arg, "--print-address=%d", fds[1]);
+        snprintf(config_arg, sizeof config_arg, "--config-file=%s", path);
+        close(fds[0]);
+        /* It ends with the test, and keeps quiet. */
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        int null = open("/dev/null", O_RDWR);
+        dup2(null, 0);
+        dup2(null, 1);
+        dup2(null, 2);
+        execlp("dbus-daemon", "dbus-daemon", config_arg, "--nofork", arg, (char *)NULL);
+        _exit(127);
+    }
+    close(fds[1]);
+    size_t len = 0;
+    ssize_t got;
+    while (len < size - 1 && !memchr(address, '\n', len) && (got = read(fds[0], address + len, size - 1 - len)) > 0)
+        len += (size_t)got;
+    close(fds[0]);
+    unlink(path); /* read by now, or never */
+    address[len] = 0;
+    char *end = strchr(address, '\n');
+    if (pid < 0 || !end) {
+        if (pid > 0) {
+            kill(pid, SIGTERM);
+            waitpid(pid, NULL, 0);
+        }
+        return -1;
+    }
+    *end = 0;
+    return pid;
+}
+
+static void test_theme(void)
+{
+    /* No bus. */
+    CHECK(!getenv("DBUS_SESSION_BUS_ADDRESS"));
+    run_theme(-1);
+
+    void *library = dlopen("libdbus-1.so.3", RTLD_NOW | RTLD_LOCAL);
+    char address[1024];
+    pid_t bus_pid = -1;
+    if (!(library DBUS_FUNCTIONS(DBUS_LOAD)) || (bus_pid = start_bus(address, sizeof address)) < 0) {
+        fputs("test_linux: no libdbus or dbus-daemon, so the portal is not tested\n", stderr);
+        return;
+    }
+    CHECK(setenv("DBUS_SESSION_BUS_ADDRESS", address, 1) == 0);
+
+    /* A bus without a portal. */
+    run_theme(-1);
+
+    /* The fake portal. */
+    int ready[2], go[2];
+    CHECK(pipe(ready) == 0 && pipe(go) == 0);
+    pid_t portal = fork();
+    if (portal == 0) {
+        close(ready[0]);
+        close(go[1]);
+        fake_portal(address, ready[1], go[0]);
+    }
+    close(ready[1]);
+    close(go[0]);
+    char byte;
+    CHECK(portal > 0 && read(ready[0], &byte, 1) == 1);
+    run_theme(go[1]);
+    close(go[1]);
+    close(ready[0]);
+    waitpid(portal, NULL, 0);
+
+    unsetenv("DBUS_SESSION_BUS_ADDRESS");
+    kill(bus_pid, SIGTERM);
+    waitpid(bus_pid, NULL, 0);
 }
 
 /* Files dragged in from another program. The test's connection is the
@@ -1663,6 +1926,8 @@ int main(void)
 {
     signal(SIGALRM, timed_out);
     alarm(20);
+    /* The user's own bus is never used. */
+    unsetenv("DBUS_SESSION_BUS_ADDRESS");
     test_no_display();
 
     void *library = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
@@ -1676,6 +1941,7 @@ int main(void)
     test_stop_while_reading();
     test_read_fails();
     test_wake();
+    test_theme();
     test_files();
     test_transparent();
     test_drag();

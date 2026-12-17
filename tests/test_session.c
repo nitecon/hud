@@ -595,9 +595,9 @@ static void test_initialize_style(void)
 static void test_style_messages(void)
 {
     begin_main();
-    OK("style.set", "{'theme':'dark'}", "{}");
+    OK("style.set", "{'theme':'dark'}", "{'theme':'dark'}");
     CHECK(style_get_theme(style) == STYLE_DARK);
-    OK("style.set", "{}", "{}");
+    OK("style.set", "{}", "{'theme':'dark'}");
     CHECK(style_get_theme(style) == STYLE_DARK);
     FAIL("style.set", "{'theme':'dim'}", "theme: must be 'light', 'dark' or 'system'");
     FAIL("style.set", "{'use':'app'}", "use: no style sheet is loaded with the name 'app'");
@@ -628,7 +628,7 @@ static void test_style_messages(void)
 
     /* A sheet is loaded, used, replaced and unloaded. */
     OK("asset.load", "{'type':'style'," APP_MEMBERS "}", "{}");
-    OK("style.set", "{'use':'app','theme':'light'}", "{}");
+    OK("style.set", "{'use':'app','theme':'light'}", "{'theme':'light'}");
     OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'b','props':{'style':'card','background':'$brand'}}]}",
        "{'revision':14}");
     FAIL("asset.unload", "{'type':'style','name':'app'}", "name: the sheet is in use");
@@ -1297,6 +1297,68 @@ static void check_event(int at, hud_str got, const char *line)
 
 #define EVENT(got, line) check_event(__LINE__, got, line)
 
+#define THEME_CHANGED(theme) "{'jsonrpc':'2.0','method':'event','params':{'type':'theme_changed','theme':'" theme "'}}"
+
+/* The theme "system" follows the system's, as app reports it. */
+static void test_system_theme(void)
+{
+    /* Light until reported. Before hud.initialize there is no event. */
+    begin();
+    CHECK(session_follows_system(session) && style_get_theme(style) == STYLE_LIGHT);
+    EVENT(session_system_theme(session, true), "");
+    CHECK(style_get_theme(style) == STYLE_DARK);
+    OK("hud.initialize", INIT "'style':{'theme':'system'}}", INIT_REPLY("dark"));
+    EVENT(session_system_theme(session, true), "");
+    EVENT(session_system_theme(session, false), THEME_CHANGED("light"));
+    CHECK(style_get_theme(style) == STYLE_LIGHT);
+
+    /* A fixed theme ignores the system's, and the host's own change sends no
+       event. */
+    OK("style.set", "{'theme':'dark'}", "{'theme':'dark'}");
+    CHECK(!session_follows_system(session));
+    EVENT(session_system_theme(session, false), "");
+    EVENT(session_system_theme(session, true), "");
+    EVENT(session_system_theme(session, false), "");
+    CHECK(style_get_theme(style) == STYLE_DARK);
+
+    /* Following again takes the system's last report at once. */
+    OK("style.set", "{'theme':'system'}", "{'theme':'light'}");
+    CHECK(session_follows_system(session) && style_get_theme(style) == STYLE_LIGHT);
+
+    /* A failed message changes nothing. */
+    FAIL("style.set", "{'theme':'dark','use':'nope'}", "use: no style sheet is loaded with the name 'nope'");
+    CHECK(session_follows_system(session) && style_get_theme(style) == STYLE_LIGHT);
+    EVENT(session_system_theme(session, true), THEME_CHANGED("dark"));
+    OK("style.set", "{'theme':'light'}", "{'theme':'light'}");
+    FAIL("style.set", "{'theme':'system','use':'nope'}", "use: no style sheet is loaded with the name 'nope'");
+    CHECK(!session_follows_system(session) && style_get_theme(style) == STYLE_LIGHT);
+    EVENT(session_system_theme(session, false), "");
+    EVENT(session_system_theme(session, true), "");
+    CHECK(style_get_theme(style) == STYLE_LIGHT);
+    end();
+
+    /* Without a style, or without reports, as headless, it is light and
+       follows. */
+    begin();
+    OK("hud.initialize", "{'protocol':1,'app':{'id':'a','name':'b'}}", INIT_REPLY("light"));
+    CHECK(session_follows_system(session));
+    EVENT(session_system_theme(session, true), THEME_CHANGED("dark"));
+    end();
+
+    /* A failed hud.initialize leaves it following, and a fixed theme there
+       holds from the start. */
+    begin();
+    EVENT(session_system_theme(session, true), "");
+    FAIL("hud.initialize", INIT "'style':{'theme':'light','use':'nope'}}",
+         "style.use: no style sheet is loaded with the name 'nope'");
+    CHECK(session_follows_system(session) && style_get_theme(style) == STYLE_DARK);
+    OK("hud.initialize", INIT "'style':{'theme':'light'}}", INIT_REPLY("light"));
+    EVENT(session_system_theme(session, false), "");
+    EVENT(session_system_theme(session, true), "");
+    CHECK(style_get_theme(style) == STYLE_LIGHT);
+    end();
+}
+
 /* Style sheets a host could give to make hud do too much are refused. */
 static void test_hostile_sheets(void)
 {
@@ -1878,6 +1940,7 @@ int main(void)
     test_hostile_text();
     test_hostile_sheets();
     test_events();
+    test_system_theme();
     test_resizable();
     test_open();
     test_drag_and_drop();

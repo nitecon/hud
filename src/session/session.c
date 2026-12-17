@@ -47,7 +47,7 @@ static void write_revision(hud_session *s, hud_handle window)
 static const hud_str theme_names[] = {HUD_STR("light"), HUD_STR("dark")};
 
 /* Sets the sheet in use and the theme, from the members use and theme, if
-   given. "system" means light for now. The path names the object. */
+   given. "system" follows the system's theme. The path names the object. */
 static bool use_and_theme(hud_session *s, const protocol_json *object)
 {
     hud_value use = hud_none(), theme = hud_none();
@@ -60,10 +60,14 @@ static bool use_and_theme(hud_session *s, const protocol_json *object)
     }
     if (theme.type == HUD_VALUE_NONE)
         return true;
-    if (hud_str_equal(theme.as.string, HUD_STR("system")))
-        theme.as.string = theme_names[STYLE_LIGHT];
+    if (hud_str_equal(theme.as.string, HUD_STR("system"))) {
+        s->follow = true;
+        style_set_theme(s->style, s->system_dark ? STYLE_DARK : STYLE_LIGHT);
+        return true;
+    }
     for (int i = STYLE_LIGHT; i <= STYLE_DARK; i++) {
         if (hud_str_equal(theme.as.string, theme_names[i])) {
+            s->follow = false;
             style_set_theme(s->style, (style_theme)i);
             return true;
         }
@@ -144,6 +148,7 @@ static bool style_set(hud_session *s, const protocol_json *params)
     if (!session_only_members(s, params, members) || !use_and_theme(s, params))
         return false;
     protocol_begin_object(s->writer);
+    write_theme(s);
     protocol_end_object(s->writer);
     return true;
 }
@@ -505,6 +510,7 @@ static bool handle(hud_session *s, const protocol_message *message, protocol_sta
     protocol_begin_result(s->writer, message->id);
     store_begin(s->store);
     style_begin(s->style);
+    bool follow = s->follow;
     bool ok = m->run(s, message->params);
     if (ok) {
         store_commit(s->store);
@@ -513,6 +519,7 @@ static bool handle(hud_session *s, const protocol_message *message, protocol_sta
     } else {
         store_rollback(s->store);
         style_rollback(s->style);
+        s->follow = follow;
     }
     return ok;
 }
@@ -543,7 +550,7 @@ hud_session *session_new(hud_store *store, hud_style *style)
 {
     hud_session *s = hud_realloc(NULL, 1, sizeof *s);
     *s = (hud_session){.store = store, .style = style, .writer = protocol_writer_new(),
-                       .connection = CONNECTION_WAITING};
+                       .connection = CONNECTION_WAITING, .follow = true};
     load_hud_sheet(s);
     return s;
 }
@@ -785,6 +792,29 @@ hud_str session_drop_files(hud_session *s, hud_handle target, bool between, hud_
     protocol_strings(s->writer, paths, count);
     /* The files stay where they are: a program told they moved may delete them. */
     return end_drop(s, between, before, true);
+}
+
+hud_str session_system_theme(hud_session *s, bool dark)
+{
+    s->system_dark = dark;
+    style_theme theme = dark ? STYLE_DARK : STYLE_LIGHT;
+    if (!s->follow || style_get_theme(s->style) == theme)
+        return (hud_str){"", 0};
+    style_set_theme(s->style, theme);
+    /* The host learns the theme from hud.initialize first. */
+    if (s->connection != CONNECTION_READY)
+        return (hud_str){"", 0};
+    protocol_begin_event(s->writer);
+    protocol_begin_object(s->writer);
+    write_type(s, HUD_STR("theme_changed"));
+    write_theme(s);
+    protocol_end_object(s->writer);
+    return protocol_finish(s->writer);
+}
+
+bool session_follows_system(const hud_session *s)
+{
+    return s->follow;
 }
 
 hud_str session_close_requested(hud_session *s, hud_handle window)

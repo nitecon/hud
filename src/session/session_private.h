@@ -30,6 +30,8 @@ struct hud_session {
     protocol_message asset_message;
     char *list;             /* a list parse_property read, kept as one string */
     size_t list_capacity;
+    bool follow;            /* the theme is "system" */
+    bool system_dark;       /* the system's theme, as app last reported it */
 };
 
 #define SESSION_NAME "must be a non-empty string"

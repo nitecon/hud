@@ -57,6 +57,7 @@ static const char *update_windows(app *a)
                                                    store_get(a->store, node, HUD_KEY_TRANSPARENT) != NULL);
         if (!hal)
             return "cannot open a window";
+        app_window_dark(a, hal);
         /* The view keeps space for the system's buttons, which a transparent
            window does not have. */
         if (a->platform->buttons_width > 0 && store_get(a->store, node, HUD_KEY_TITLE_BAR) &&
@@ -730,13 +731,22 @@ static void on_event(void *context, const hal_event *event)
     if (a->stopping)
         return;
 
+    /* The system's theme comes first, before any message is handled, and
+       before there are windows or a host to tell. */
+    if (!a->theme_asked) {
+        a->theme_asked = true;
+        session_system_theme(a->session, a->platform->dark());
+    }
     if (event->type == HAL_INPUT)
         a->error = app_receive(a, event->bytes);
     else if (event->type == HAL_INPUT_ENDED)
         a->error = event->failed ? "cannot read from the host" : NULL;
     else if (event->type == HAL_DRAG_ENDED)
         drag_ended(a, event->window);
-    else
+    else if (event->type == HAL_THEME_CHANGED) {
+        a->error = app_send(a, session_system_theme(a->session, a->platform->dark()));
+        app_restyle(a);
+    } else
         a->error = window_event(a, event);
 
     if (!a->error && event->type != HAL_INPUT_ENDED)

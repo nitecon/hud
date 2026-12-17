@@ -517,6 +517,70 @@ static void test_wake(void)
     CHECK(p->reduce_motion() == !animate);
 }
 
+/* The system's theme: what dark answers, a change of it, which only the
+   backend's own hidden window is told of, and a window's title bar. Nothing
+   of the system's is changed. */
+static struct {
+    hal_window *window;
+    int changes;
+} th;
+
+/* The backend's hidden window, of this thread: of its class, without a title. */
+static BOOL CALLBACK find_hidden(HWND hwnd, LPARAM found)
+{
+    wchar_t name[8];
+    if (GetClassNameW(hwnd, name, 8) && wcscmp(name, L"hud") == 0 && GetWindowTextLengthW(hwnd) == 0 &&
+        !IsWindowVisible(hwnd))
+        *(HWND *)found = hwnd;
+    return TRUE;
+}
+
+static void theme_handler(void *context, const hal_event *e)
+{
+    (void)context;
+    if (e->type == HAL_INPUT && !th.window) {
+        th.window = p->window_open(node, HUD_STR("hud test_win32"), 300, 200, true, false);
+        HWND hidden = NULL;
+        EnumThreadWindows(GetCurrentThreadId(), find_hidden, (LPARAM)&hidden);
+        CHECK(hidden);
+        /* Another setting changes nothing, and a change of colours is
+           delivered later, as this is inside the handler. */
+        SendMessageW(hidden, WM_SETTINGCHANGE, 0, (LPARAM)L"intl");
+        SendMessageW(hidden, WM_SETTINGCHANGE, 0, (LPARAM)L"ImmersiveColorSet");
+        CHECK(th.changes == 0);
+    } else if (e->type == HAL_THEME_CHANGED) {
+        CHECK(hud_handle_equal(e->window, HUD_NO_HANDLE));
+        th.changes++;
+        p->stop();
+    }
+}
+
+static void test_theme(void)
+{
+    HANDLE write;
+    FILE *in = pipe_input(&write);
+    put(write, "x");
+    CHECK(p->run(in, theme_handler, NULL, NULL));
+    CHECK(th.window && th.changes == 1);
+
+    DWORD light = 1, size = sizeof light;
+    LSTATUS status = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                                  L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size);
+    CHECK(p->dark() == (status == ERROR_SUCCESS && light == 0));
+
+    /* The title bar, dark and light, whatever the system's. */
+    HWND hwnd = FindWindowW(L"hud", L"hud test_win32");
+    for (int dark = 1; dark >= 0; dark--) {
+        p->window_dark(th.window, dark, false);
+        BOOL value = !dark;
+        CHECK(SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &value, sizeof value)));
+        CHECK(value == dark);
+    }
+    p->window_close(th.window);
+    CloseHandle(write);
+    fclose(in);
+}
+
 /* Files dragged in from another program. The test calls the window's drop
    target as OLE would, from a timer outside the handler, with a data object
    of its own, so no real drag takes place. */
@@ -1322,6 +1386,7 @@ int main(void)
     test_read_fails();
     test_no_title_bar();
     test_wake();
+    test_theme();
     test_files();
     test_drag();
     test_transparent();

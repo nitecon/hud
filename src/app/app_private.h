@@ -103,6 +103,7 @@ typedef struct {
        its source. */
     bool handed;
     hud_handle handed_source;
+    bool theme_asked;  /* the platform was asked for the system's theme */
     bool stopping;     /* the platform was told to stop */
     const char *error; /* why, if something went wrong */
 } app;
@@ -146,6 +147,14 @@ const char *app_receive(app *a, hud_str bytes);
 
 /* Writes a line to the host. An empty line writes nothing. */
 const char *app_send(app *a, hud_str line);
+
+/* After a change of style, draws every window again, with the system's
+   parts of it in the theme in use. */
+void app_restyle(app *a);
+
+/* Gives the system's parts of the window, such as its title bar, the theme
+   in use. */
+void app_window_dark(app *a, hal_window *window);
 
 /* Draws the window at this scale onto an image of width x height pixels,
    0xAARRGGBB with premultiplied alpha, to be released with free(): white,

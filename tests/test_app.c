@@ -362,6 +362,7 @@ typedef struct {
     bool copy;         /* pointer and drag events */
     bool own;          /* drag events */
     bool failed;       /* HAL_INPUT_ENDED */
+    bool dark;         /* HAL_THEME_CHANGED: what dark answers from then on */
     bool hit;          /* instead of an event, asks hit at x, y and checks it gives part */
     hal_part part;
     const char *paths[4]; /* HAL_DRAG_DROP of files, up to the first NULL */
@@ -381,9 +382,12 @@ struct hal_window {
     uint32_t *image; /* a copy of the last one presented */
     int wakes;       /* window_wake calls */
     double wake;     /* the seconds of the last */
+    int darks;       /* window_dark calls, and the last one's arguments */
+    bool dark, follow;
 };
 
 static bool reduce; /* what reduce_motion answers */
+static bool system_dark; /* what dark answers */
 
 static const step *script;
 static size_t script_len;
@@ -420,6 +424,8 @@ static bool fake_run(FILE *in, hal_handler handler, hal_hit hit, void *context)
             snprintf(text, sizeof text, "%s", s->input);
             unquote(text);
             e.bytes = (hud_str){text, strlen(text)};
+        } else if (s->type == HAL_THEME_CHANGED) {
+            system_dark = s->dark;
         } else if (s->type != HAL_INPUT_ENDED) {
             CHECK(s->window < fake_window_count);
             e.window = fake_windows[s->window].node;
@@ -533,9 +539,22 @@ static bool fake_reduce(void)
     return reduce;
 }
 
+static bool fake_dark(void)
+{
+    return system_dark;
+}
+
+static void fake_window_dark(hal_window *w, bool dark, bool follow)
+{
+    CHECK(w->open);
+    w->darks++;
+    w->dark = dark;
+    w->follow = follow;
+}
+
 static const hal_platform fake = {fake_run,     fake_stop,    fake_open,   fake_close,      fake_repaint,
                                   fake_present, fake_control, fake_cursor, fake_wake, fake_drag_start,
-                                  fake_reduce,  0};
+                                  fake_reduce,  fake_dark,    fake_window_dark, 0};
 
 /* Runs the script with the platform and leaves what app wrote in output. */
 static int run_fake_on(const hal_platform *platform, const step *steps, size_t count)
@@ -2133,10 +2152,49 @@ static void test_platform_style(void)
         INPUT("{'jsonrpc':'2.0','id':5,'method':'asset.load','params':{'type':'style','name':'s','sheet':{}}}\n"),
         ENDED,
     };
-    CHECK(RUN_SCRIPT(steps, INIT_REPLY RESULT(2, "{'revision':4}") RESULT(2, "{'revision':4}") RESULT(3, "{}")
+    CHECK(RUN_SCRIPT(steps, INIT_REPLY RESULT(2, "{'revision':4}") RESULT(2, "{'revision':4}") RESULT(3, "{'theme':'dark'}")
                                 PARAMS_ERROR(4, "theme: must be \\'light\\', \\'dark\\' or \\'system\\'")
                                 RESULT(5, "{}")) == 0);
     CHECK(fake_windows[0].repaints == 2 && fake_windows[1].repaints == 2);
+}
+
+#define THEME(is_dark) {.type = HAL_THEME_CHANGED, .dark = is_dark}
+#define THEME_CHANGED(theme) "{'jsonrpc':'2.0','method':'event','params':{'type':'theme_changed','theme':'" theme "'}}\n"
+
+/* The system's theme, asked for at the first event and reported on change,
+   is followed by default: the host hears of a change, every window is
+   painted again, and their title bars, also of windows opened later, follow
+   the theme in use. */
+static void test_platform_theme(void)
+{
+    static const step steps[] = {
+        THEME(true),
+        INPUT(INIT WINDOW("a", 10, 10)),
+        THEME(true),
+        THEME(false),
+        INPUT(WINDOW("b", 20, 10)),
+        THEME(true),
+        INPUT("{'jsonrpc':'2.0','id':3,'method':'style.set','params':{'theme':'light'}}\n"),
+        THEME(false),
+        THEME(true),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(steps, "{'jsonrpc':'2.0','id':1,'result':{'protocol':1,'version':'" HUD_VERSION "','theme':'dark'}}\n"
+                            RESULT(2, "{'revision':4}") THEME_CHANGED("light") RESULT(2, "{'revision':4}")
+                            THEME_CHANGED("dark") RESULT(3, "{'theme':'light'}")) == 0);
+    /* a: opened dark, then light, dark and light again; b: opened light. */
+    CHECK(fake_windows[0].darks == 4 && fake_windows[1].darks == 3);
+    CHECK(fake_windows[0].repaints == 3 && fake_windows[1].repaints == 2);
+    CHECK(!fake_windows[0].dark && !fake_windows[0].follow && !fake_windows[1].dark && !fake_windows[1].follow);
+
+    /* Asked for before the first message, and a window opened while
+       following is told so. */
+    static const step following[] = {INPUT(INIT WINDOW("a", 10, 10)), ENDED};
+    system_dark = true;
+    CHECK(RUN_SCRIPT(following, "{'jsonrpc':'2.0','id':1,'result':{'protocol':1,'version':'" HUD_VERSION
+                                "','theme':'dark'}}\n" RESULT(2, "{'revision':4}")) == 0);
+    CHECK(fake_windows[0].darks == 1 && fake_windows[0].dark && fake_windows[0].follow);
+    system_dark = false;
 }
 
 static void test_platform_failures(void)
@@ -2206,6 +2264,7 @@ int main(void)
     test_platform_failures();
     test_platform_assets();
     test_platform_style();
+    test_platform_theme();
     for (int i = 0; i < fake_window_count; i++)
         free(fake_windows[i].image);
     return 0;

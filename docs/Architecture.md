@@ -270,7 +270,7 @@ The host reaches all of this through the protocol methods in [§6.2](#62-message
 |---|---|
 | `hud.initialize` | Must be first. Sends the protocol version, application identity and, optionally, the theme and style sheets ([§7.3](#73-styles)). Returns hud's version, platform, displays, active renderer and the theme in use. |
 | `asset.load` / `asset.unload` | Add or remove a font, image (including SVG), style sheet or view. |
-| `style.set` | Change the theme, or which style sheet is in use. |
+| `style.set` | Change the theme, or which style sheet is in use. Returns the theme in use. |
 | `window.open` / `window.update` / `window.close` | Manage windows. `window.open` takes `title_bar` ([§7.6](#76-title-bars)) and `transparent` ([§7.5](#75-surfaces-sections-and-depth)), both optional. |
 | `view.set` | Replace a window's whole view, with one given in the message or a loaded one by name. |
 | `view.patch` | Apply a list of changes to a view. |
@@ -288,7 +288,7 @@ hud sends replies and one kind of notification, `event`. It never sends a reques
 
 Node events are opt-in. A node lists the events it wants, so hover and mouse movement create no traffic unless requested. An event names its node by ID, so a node that asks for events must have one.
 
-Events and replies about a window include its current revision.
+Events and replies about a window include its current revision. One event has no window: `theme_changed`, with the `theme` now in use, sent when hud changes theme because the system did.
 
 ### 6.4 Example
 
@@ -450,7 +450,7 @@ The one exception is `color`, which passes from parent to child. Text, and image
 
 **Tokens in views.** A node may use a token for any colour, as in `"background":"$surface"`. Prefer this to a fixed colour: default text turns light in the dark theme, and would be unreadable on a background fixed to white. An unknown style or token in a message is an error. One that disappears when a sheet is replaced counts as not set.
 
-**Light and dark.** The theme is `system` by default: hud starts in the system's theme and changes with it while running. `light` or `dark` fixes it, which turns this off. The system's own title bar follows hud's theme. If the system states no preference, or with `--headless`, `system` means light.
+**Light and dark.** The theme is `system` by default: hud starts in the system's theme and changes with it while running. `light` or `dark` fixes it, which turns this off. The system's own title bar follows hud's theme. If the system states no preference, or with `--headless`, `system` means light. On Linux hud waits up to a quarter of a second at startup for the portal's answer, and treats a later one as a change.
 
 | System | Where the setting comes from |
 |---|---|
@@ -464,7 +464,7 @@ Inheritance and tokens are worked out when a sheet is loaded or the theme change
 
 **In the code.** `session` reads sheets, checking values exactly as it does for nodes, and gives them to `style`. `layout`, `widgets` and `primitives` ask `style` for every styled value and never read one from `store` themselves. `layout` puts the corner radius in what it places, so `input` needs nothing from `style`. The platform reports the system's theme, and `app` passes it on.
 
-**Order of building:** sheets, themes and hud's own sheet first; then `hover`, `pressed` and `disabled`; then following the system, before which `system` means light. `focused` comes with keyboard focus, `selected` with lists, and transitions with animation.
+**Order of building:** sheets, themes and hud's own sheet first; then `hover`, `pressed` and `disabled`; then following the system. `focused` comes with keyboard focus, `selected` with lists, and transitions with animation.
 
 ### 7.4 Animation
 

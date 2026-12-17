@@ -311,6 +311,22 @@ static const char *change_asset(app *a, session_asset asset, float *width, float
     return error;
 }
 
+void app_restyle(app *a)
+{
+    if (style_revision(a->style) == a->style_revision)
+        return;
+    a->style_revision = style_revision(a->style);
+    for (size_t i = 0; a->platform && i < a->window_count; i++) {
+        a->platform->window_repaint(a->windows[i].hal);
+        app_window_dark(a, a->windows[i].hal);
+    }
+}
+
+void app_window_dark(app *a, hal_window *window)
+{
+    a->platform->window_dark(window, style_get_theme(a->style) == STYLE_DARK, session_follows_system(a->session));
+}
+
 const char *app_send(app *a, hud_str line)
 {
     if (line.len && (fwrite(line.data, 1, line.len, a->out) != line.len || fflush(a->out) != 0))
@@ -341,12 +357,7 @@ const char *app_receive(app *a, hud_str bytes)
             for (size_t i = 0; !problem && a->platform && i < a->window_count; i++)
                 a->platform->window_repaint(a->windows[i].hal);
         }
-        /* And every window follows a change of style. */
-        if (style_revision(a->style) != a->style_revision) {
-            a->style_revision = style_revision(a->style);
-            for (size_t i = 0; a->platform && i < a->window_count; i++)
-                a->platform->window_repaint(a->windows[i].hal);
-        }
+        app_restyle(a);
         const char *error = app_send(a, reply);
         if (error)
             return error;

@@ -608,6 +608,63 @@ static void test_wake(void)
     fclose(in);
 }
 
+/* The system's theme: what dark answers, a change of the application's
+   effective appearance, which the test makes by giving the application an
+   appearance of its own, never changing the system's, and a window's. */
+static struct {
+    hal_window *window;
+    NSWindow *ns;
+    bool want; /* what dark should answer at the change */
+    int changes;
+} th;
+
+static bool effective_dark(void)
+{
+    NSAppearanceName name =
+        [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]];
+    return [name isEqualToString:NSAppearanceNameDarkAqua];
+}
+
+static void theme_handler(void *context, const hal_event *e)
+{
+    (void)context;
+    if (e->type == HAL_INPUT && !th.window) {
+        th.window = p->window_open(node, HUD_STR("hud test_macos theme"), 300, 200, true, false);
+        for (NSWindow *window in NSApp.windows)
+            if ([window.title isEqualToString:@"hud test_macos theme"])
+                th.ns = window;
+        CHECK(th.ns && p->dark() == effective_dark());
+        th.want = !p->dark();
+        NSApp.appearance = [NSAppearance appearanceNamed:th.want ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+        CHECK(th.changes == 0); /* later, as this is inside the handler */
+    } else if (e->type == HAL_THEME_CHANGED && th.changes++ == 0) {
+        CHECK(hud_handle_equal(e->window, HUD_NO_HANDLE) && p->dark() == th.want);
+        NSApp.appearance = nil;
+        p->stop();
+    }
+}
+
+static void test_theme(void)
+{
+    int write_end;
+    FILE *in = pipe_input(&write_end);
+    put(write_end, "x");
+    CHECK(p->run(in, theme_handler, NULL, NULL));
+    CHECK(th.changes >= 1 && p->dark() == !th.want);
+
+    /* A fixed theme gives the window that appearance, and following gives
+       it none, so that it follows the application's. */
+    p->window_dark(th.window, true, false);
+    CHECK([th.ns.appearance.name isEqualToString:NSAppearanceNameDarkAqua]);
+    p->window_dark(th.window, false, false);
+    CHECK([th.ns.appearance.name isEqualToString:NSAppearanceNameAqua]);
+    p->window_dark(th.window, true, true);
+    CHECK(th.ns.appearance == nil);
+    p->window_close(th.window);
+    close(write_end);
+    fclose(in);
+}
+
 /* Files dragged in from another program. The test calls the view's
    dragging methods as AppKit would, outside the handler, with a stand-in
    for the drag and a pasteboard of its own, so no real drag takes place. */
@@ -1156,6 +1213,7 @@ int main(void)
         test_read_fails();
         test_no_title_bar();
         test_wake();
+        test_theme();
         test_files();
         test_transparent();
         test_drag();

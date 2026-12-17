@@ -91,4 +91,13 @@ hud_str session_drop_files(hud_session *session, hud_handle target, bool between
 /* The user asked to close the window. hud leaves it open: the host decides. */
 hud_str session_close_requested(hud_session *session, hud_handle window);
 
+/* The system's theme, dark or else light, which app reports at the start
+   and whenever it may have changed. The theme "system", the default,
+   follows it, and means light until it is first reported. A theme_changed
+   event if the theme in use changed, once the host has initialized. */
+hud_str session_system_theme(hud_session *session, bool dark);
+
+/* Whether the theme in use follows the system's. */
+bool session_follows_system(const hud_session *session);
+
 #endif

@@ -18,8 +18,9 @@
    if the copy key was held, and the pointer position in pixels as for
    WM_MOUSEMOVE. WM_HUD_FRAME comes once the display has shown a frame.
    WM_HUD_PAINT asks a transparent window for a paint, as it gets no useful
-   WM_PAINT. WM_HUD_DRAG runs the drag that drag_start handed over. */
-enum { WM_HUD_INPUT = WM_APP, WM_HUD_INPUT_ENDED, WM_HUD_LATER, WM_HUD_FRAME, WM_HUD_PAINT, WM_HUD_DRAG };
+   WM_PAINT. WM_HUD_DRAG runs the drag that drag_start handed over.
+   WM_HUD_THEME delivers HAL_THEME_CHANGED. */
+enum { WM_HUD_INPUT = WM_APP, WM_HUD_INPUT_ENDED, WM_HUD_LATER, WM_HUD_FRAME, WM_HUD_PAINT, WM_HUD_DRAG, WM_HUD_THEME };
 enum { LATER_COPY = 0x100 };
 
 /* The timer of a wake after some time. */
@@ -63,7 +64,7 @@ typedef struct {
     hal_hit hit;
     void *context;
     int busy; /* inside the handler or a table function */
-    HWND input; /* message-only window that the reader posts to */
+    HWND input; /* hidden window that the reader posts to, top-level so that it hears of settings */
     HANDLE in, thread;
     HANDLE handled; /* set when the main thread is done with the buffer */
     HANDLE pacer;   /* waits for the display's frames while frame_wanted is set */
@@ -398,6 +399,14 @@ static LRESULT input_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
     case WM_HUD_DRAG:
         run_drag();
         return 0;
+    case WM_SETTINGCHANGE:
+        /* Sent, so possibly inside a call: delivered later. */
+        if (lparam && wcscmp((const wchar_t *)lparam, L"ImmersiveColorSet") == 0)
+            PostMessageW(hwnd, WM_HUD_THEME, 0, 0);
+        return 0;
+    case WM_HUD_THEME:
+        deliver((hal_event){.type = HAL_THEME_CHANGED});
+        return 0;
     }
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
@@ -691,7 +700,7 @@ static bool run(FILE *in, hal_handler handler, hal_hit hit, void *context)
     platform.busy = 0;
     platform.stopping = 0;
     platform.in = (HANDLE)_get_osfhandle(_fileno(in));
-    platform.input = register_class() ? CreateWindowExW(0, class_name, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL,
+    platform.input = register_class() ? CreateWindowExW(0, class_name, L"", WS_POPUP, 0, 0, 0, 0, NULL, NULL,
                                                         GetModuleHandleW(NULL), NULL)
                                       : NULL;
     platform.handled = CreateEventW(NULL, FALSE, FALSE, NULL);
@@ -819,6 +828,24 @@ static void window_wake(hal_window *w, double seconds)
         SetEvent(platform.frame_wanted);
     else
         SetTimer(w->hwnd, WAKE_TIMER, seconds < 1e6 ? (UINT)(seconds * 1000 + 0.999) : 1000000000u, NULL);
+}
+
+/* The setting "Choose your default app mode". */
+static bool dark(void)
+{
+    DWORD light = 1, size = sizeof light;
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                        L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size) == ERROR_SUCCESS &&
+           light == 0;
+}
+
+/* Windows never changes a title bar with the setting by itself, so follow
+   changes nothing. */
+static void window_dark(hal_window *w, bool dark, bool follow)
+{
+    (void)follow;
+    BOOL value = dark;
+    DwmSetWindowAttribute(w->hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &value, sizeof value);
 }
 
 /* Windows' setting "Show animations in Windows". */
@@ -1093,4 +1120,6 @@ const hal_platform win32_platform = {
     .window_wake = window_wake,
     .drag_start = drag_start,
     .reduce_motion = reduce_motion,
+    .dark = dark,
+    .window_dark = window_dark,
 };

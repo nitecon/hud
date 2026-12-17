@@ -47,6 +47,11 @@
 @interface HudDragSource : NSObject <NSDraggingSource>
 @end
 
+/* Hears of changes of the application's effective appearance, which
+   follows the system's while the application sets none of its own. */
+@interface HudTheme : NSObject
+@end
+
 /* The type of the item that marks a drag as hud's, so that one without
    files still has an item, and hud's windows take it. */
 static NSPasteboardType const hud_drag_type = @"hud.drag";
@@ -67,6 +72,7 @@ static struct {
 
 static dispatch_semaphore_t handled; /* signalled when the main thread is done with the buffer */
 static HudQuit *quit;
+static HudTheme *theme;
 
 /* The drag handed to AppKit, from drag_start until it ends. */
 static struct {
@@ -497,6 +503,24 @@ static void double_click(NSWindow *window)
 
 @end
 
+@implementation HudTheme
+
+- (void)observeValueForKeyPath:(NSString *)path
+                      ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change
+                       context:(void *)context
+{
+    (void)path;
+    (void)object;
+    (void)change;
+    (void)context;
+    later(^{
+        deliver((hal_event){.type = HAL_THEME_CHANGED});
+    });
+}
+
+@end
+
 /* Reads a chunk at a time, and waits for the main thread to handle it before
    reading the next, so the buffer is never shared. read returns as soon as a
    pipe has any data. Waiting in select as well lets stop wake it. */
@@ -557,6 +581,8 @@ static bool run(FILE *in, hal_handler handler, hal_hit hit, void *context)
             quit = [[HudQuit alloc] init];
             NSApp.delegate = quit;
             make_menu();
+            theme = [[HudTheme alloc] init];
+            [NSApp addObserver:theme forKeyPath:@"effectiveAppearance" options:0 context:NULL];
         }
 
         platform.handler = handler;
@@ -739,6 +765,22 @@ static bool reduce_motion(void)
     return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
 }
 
+/* The application's effective appearance, which is the system's as it sets
+   none of its own. */
+static bool dark(void)
+{
+    NSAppearanceName name =
+        [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]];
+    return [name isEqualToString:NSAppearanceNameDarkAqua];
+}
+
+/* A window without an appearance of its own follows the application's. */
+static void window_dark(hal_window *window, bool dark, bool follow)
+{
+    ((__bridge HudView *)window).window.appearance =
+        follow ? nil : [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+}
+
 /* Later, as the buttons would, and not inside the caller: zooming animates. */
 static void window_control(hal_window *window, hal_control control)
 {
@@ -868,6 +910,8 @@ const hal_platform macos_platform = {
     .window_wake = window_wake,
     .drag_start = drag_start,
     .reduce_motion = reduce_motion,
+    .dark = dark,
+    .window_dark = window_dark,
     /* The system's buttons lie 9 to 69 from the content's left, so as much
        space again follows them. */
     .buttons_width = 78,

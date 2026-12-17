@@ -34,8 +34,9 @@ typedef enum {
     HAL_DRAG_LEAVE,      /* it left the window, was cancelled, or a drop of files gave no paths */
     HAL_DRAG_DROP,       /* x, y, own, copy, and paths unless own: it was dropped, which ends it over
                             the window as leaving does */
-    HAL_DRAG_ENDED       /* the drag drag_start handed over ended, however it did; window is the one it
+    HAL_DRAG_ENDED,      /* the drag drag_start handed over ended, however it did; window is the one it
                             was handed over from, which may have closed since */
+    HAL_THEME_CHANGED    /* the system's theme may have changed: dark tells */
 } hal_event_type;
 
 typedef struct {
@@ -146,6 +147,13 @@ typedef struct hal_platform {
 
     /* Whether the user asked the system for less animation, now. */
     bool (*reduce_motion)(void);
+    /* Whether the system's theme is dark, now: false where it states no
+       preference. Asked only while run runs. */
+    bool (*dark)(void);
+    /* Makes what the system draws of the window, such as its title bar,
+       dark or light. follow: dark is the system's own theme, which the
+       window may then follow by itself. */
+    void (*window_dark)(hal_window *window, bool dark, bool follow);
 
     /* 0 if hud draws a window's buttons. Otherwise the system draws them on a
        window without a title bar that is not transparent, at the content's
