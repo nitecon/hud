@@ -1,4 +1,5 @@
 #include "paint.h"
+#include "image.h"
 #include "text.h"
 
 #include <float.h>
@@ -16,6 +17,8 @@ struct hud_paint {
     hud_clip *clips;
     hud_rect *visible; /* of each clip: the part within all the clips it is in */
     size_t clip_count, clip_capacity;
+    hud_image *images;
+    size_t image_count, image_capacity;
     uint32_t *node_clips; /* by placed index: the clip a node's descendants are in */
     uint32_t *node_starts; /* by placed index: the clip a node's own items start in */
     size_t node_capacity;
@@ -49,6 +52,7 @@ void paint_free(hud_paint *paint)
     free(paint->items);
     free(paint->clips);
     free(paint->visible);
+    free(paint->images);
     free(paint->node_clips);
     free(paint->node_starts);
     free(paint->fades);
@@ -59,6 +63,7 @@ void paint_begin(hud_paint *paint, float scale)
 {
     paint->count = 0;
     paint->clip_count = 0;
+    paint->image_count = 0;
     paint->node = SIZE_MAX;
     paint->clip = 0;
     paint->scale = scale;
@@ -186,7 +191,7 @@ void paint_box(hud_paint *paint, hud_rect rect, float radius, uint32_t color)
     hud_rect r = snap_rect(rect, paint->scale);
     if (!(r.width > 0 && r.height > 0) || (color & 0xFF) == 0)
         return;
-    add(paint, (hud_draw){r, limit_radius(r, radius, paint->scale), color, HUD_DRAW_BOX, 0, 0, 0, 0, 0, 0});
+    add(paint, (hud_draw){r, limit_radius(r, radius, paint->scale), color, HUD_DRAW_BOX, 0, 0, 0, 0, 0, 0, 0});
 }
 
 void paint_shadow(hud_paint *paint, hud_rect rect, float radius, float x, float y, float sigma, uint32_t color,
@@ -197,7 +202,7 @@ void paint_shadow(hud_paint *paint, hud_rect rect, float radius, float x, float 
         return;
     float scale = paint->scale, blur = sigma * scale;
     hud_draw item = {r, limit_radius(r, radius, scale), color, inside ? HUD_DRAW_INNER_SHADOW : HUD_DRAW_SHADOW,
-                     0, 0, 0, x * scale, y * scale, blur >= 0.5f ? blur : 0.5f};
+                     0, 0, 0, x * scale, y * scale, blur >= 0.5f ? blur : 0.5f, 0};
     /* Three standard deviations out, the shadow is too faint to change a pixel. */
     float reach = 3 * item.sigma;
     hud_rect extent = {r.x + item.shadow_x - reach, r.y + item.shadow_y - reach, r.width + 2 * reach,
@@ -214,7 +219,7 @@ void paint_line(hud_paint *paint, hud_rect rect, uint32_t color)
         r.width = 1;
     if (r.height < 1)
         r.height = 1;
-    add(paint, (hud_draw){r, 0, color, HUD_DRAW_BOX, 0, 0, 0, 0, 0, 0});
+    add(paint, (hud_draw){r, 0, color, HUD_DRAW_BOX, 0, 0, 0, 0, 0, 0, 0});
 }
 
 void paint_outline(hud_paint *paint, hud_rect rect, float radius, float width, uint32_t color)
@@ -224,7 +229,7 @@ void paint_outline(hud_paint *paint, hud_rect rect, float radius, float width, u
         return;
     float pixels = (float)(int)(width * paint->scale + 0.5f);
     add(paint, (hud_draw){r, limit_radius(r, radius, paint->scale), color, HUD_DRAW_OUTLINE, 0, 0, 0, 0, 0,
-                          pixels >= 1 ? pixels : 1});
+                          pixels >= 1 ? pixels : 1, 0});
 }
 
 void paint_node(hud_paint *paint, const hud_placed *placed, size_t index)
@@ -353,9 +358,52 @@ bool paint_text(hud_paint *paint, text_engine *engine, hud_rect rect, hud_str st
             y1 = bottom;
         if (x1 > x0 && y1 > y0)
             add(paint, (hud_draw){{x0, y0, x1 - x0, y1 - y0}, 0, color, HUD_DRAW_GLYPH,
-                                  g->atlas_x + (int32_t)cut_left, g->atlas_y + (int32_t)cut_top, 0, 0, 0, 0});
+                                  g->atlas_x + (int32_t)cut_left, g->atlas_y + (int32_t)cut_top, 0, 0, 0, 0, 0});
     }
     return complete;
+}
+
+/* The most pixels on a side of an image. */
+#define MAX_IMAGE_SIDE 8192
+
+/* A side of an image in whole pixels, nearest to `side`, at least 1, or 0
+   if it is above MAX_IMAGE_SIDE. */
+static int32_t image_side(float side)
+{
+    if (!(side < MAX_IMAGE_SIDE + 0.5f))
+        return 0;
+    int32_t whole = (int32_t)(side + 0.5f);
+    return whole >= 1 ? whole : 1;
+}
+
+void paint_image(hud_paint *paint, image_library *library, hud_rect rect, hud_str name, bool tinted, uint32_t color)
+{
+    float width, height, scale = paint->scale;
+    if (!(rect.width > 0 && rect.height > 0) || (tinted && (color & 0xFF) == 0) ||
+        !image_size(library, name, &width, &height))
+        return;
+    /* As large as fits, keeping its proportions. */
+    float fit = rect.width / width < rect.height / height ? rect.width / width : rect.height / height;
+    int32_t pixels_wide = image_side(width * fit * scale), pixels_high = image_side(height * fit * scale);
+    if (!pixels_wide || !pixels_high)
+        return;
+    hud_rect r = {snap(rect.x + (rect.width - (float)pixels_wide / scale) / 2, scale),
+                  snap(rect.y + (rect.height - (float)pixels_high / scale) / 2, scale), (float)pixels_wide,
+                  (float)pixels_high};
+    /* Drawn only if some of it shows. */
+    hud_rect moved = {r.x + paint->dx, r.y + paint->dy, r.width, r.height};
+    if (paint->clip && !overlaps(moved, paint->visible[paint->clip - 1]))
+        return;
+    const uint32_t *pixels = image_pixels(library, name, pixels_wide, pixels_high);
+    if (!pixels)
+        return;
+    if (paint->image_count == paint->image_capacity) {
+        paint->image_capacity = paint->image_capacity ? paint->image_capacity * 2 : 16;
+        paint->images = hud_realloc(paint->images, paint->image_capacity, sizeof *paint->images);
+    }
+    paint->images[paint->image_count] = (hud_image){pixels, pixels_wide, pixels_high};
+    add(paint, (hud_draw){r, 0, color, tinted ? HUD_DRAW_TINTED_IMAGE : HUD_DRAW_IMAGE, 0, 0, 0, 0, 0, 0,
+                          (uint32_t)paint->image_count++});
 }
 
 const hud_draw *paint_list(const hud_paint *paint, size_t *count)
@@ -368,4 +416,10 @@ const hud_clip *paint_clips(const hud_paint *paint, size_t *count)
 {
     *count = paint->clip_count;
     return paint->clips;
+}
+
+const hud_image *paint_images(const hud_paint *paint, size_t *count)
+{
+    *count = paint->image_count;
+    return paint->images;
 }

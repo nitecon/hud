@@ -1969,6 +1969,158 @@ static void test_platform_windows(void)
     CHECK(!fake_windows[0].open && !fake_windows[1].open && !fake_windows[2].open);
 }
 
+/* Images, loaded from files in the build folder. */
+
+#define IMAGE_FILE HUD_TEST_DIR "/test_app image.svg"
+#define OTHER_FILE HUD_TEST_DIR "/test_app other.svg"
+#define BAD_FILE HUD_TEST_DIR "/test_app bad.svg"
+#define BIG_FILE HUD_TEST_DIR "/test_app big.svg"
+#define LOAD(id, name, path) "{'jsonrpc':'2.0','id':" #id ",'method':'asset.load','params':{'type':'image','name':'" \
+    name "','path':'" path "'}}\n"
+#define UNLOAD(id, name) "{'jsonrpc':'2.0','id':" #id ",'method':'asset.unload','params':{'type':'image','name':'" \
+    name "'}}\n"
+#define RESULT(id, result) "{'jsonrpc':'2.0','id':" #id ",'result':" result "}\n"
+#define PARAMS_ERROR(id, message) "{'jsonrpc':'2.0','id':" #id ",'error':{'code':-32602,'message':'" message "'}}\n"
+/* An image "logo" in a window of 6 x 4 without padding. */
+#define IMAGE_OPEN "{'jsonrpc':'2.0','id':2,'method':'window.open','params':{'window':'main','title':'M','width':6," \
+    "'height':4,'padding':0}}\n"
+#define IMAGE_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'row'," \
+    "'children':[{'type':'image','image':'logo'}]}}}\n"
+
+static void write_file(const char *path, const char *bytes, size_t len)
+{
+    FILE *file = fopen(path, "wb");
+    CHECK(file);
+    CHECK(fwrite(bytes, 1, len, file) == len);
+    CHECK(fclose(file) == 0);
+}
+
+static void write_files(void)
+{
+    static const char green[] = "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='2'>"
+                                "<rect width='4' height='2' fill='#00FF00'/></svg>";
+    static const char blue[] = "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='4'>"
+                               "<rect width='2' height='4' fill='#0000FF'/></svg>";
+    write_file(IMAGE_FILE, green, sizeof green - 1);
+    write_file(OTHER_FILE, blue, sizeof blue - 1);
+    write_file(BAD_FILE, "not an SVG", 10);
+    /* One byte over 4 MB. */
+    size_t big = 4 * 1024 * 1024 + 1;
+    char *bytes = calloc(big, 1);
+    CHECK(bytes);
+    write_file(BIG_FILE, bytes, big);
+    free(bytes);
+}
+
+/* Loading and unloading, with or without a window, and what goes wrong. */
+static void test_assets(void)
+{
+    CHECK_RUN(INIT LOAD(2, "logo", IMAGE_FILE) LOAD(3, "logo", OTHER_FILE) UNLOAD(4, "logo") UNLOAD(5, "logo")
+              LOAD(6, "hud.x", IMAGE_FILE) LOAD(7, "x", HUD_TEST_DIR) LOAD(8, "x", HUD_TEST_DIR "/no such file.svg")
+              LOAD(9, "x", BAD_FILE) LOAD(10, "x", BIG_FILE) LOAD(11, "x", "relative.svg")
+              "{'jsonrpc':'2.0','id':12,'method':'asset.load','params':{'type':'font','name':'x','path':'" IMAGE_FILE
+              "'}}\n"
+              UNLOAD(13, "x"),
+              INIT_REPLY RESULT(2, "{'width':4,'height':2}") RESULT(3, "{'width':2,'height':4}") RESULT(4, "{}")
+              PARAMS_ERROR(5, "name: no image of this name is loaded")
+              PARAMS_ERROR(6, "name: names starting with \\'hud.\\' are reserved for the built-in icons")
+              PARAMS_ERROR(7, "path: the path is not a file")
+              PARAMS_ERROR(8, "path: the file cannot be found")
+              PARAMS_ERROR(9, "path: the SVG cannot be read")
+              PARAMS_ERROR(10, "path: the file is larger than 4 MB")
+              PARAMS_ERROR(11, "path: must be an absolute path")
+              PARAMS_ERROR(12, "type: must be \\'image\\', the only type of asset there is yet")
+              PARAMS_ERROR(13, "name: no image of this name is loaded"));
+
+    /* A node shows its image once it is loaded, a failed load changes
+       nothing, and a notification loads and unloads too. */
+    uint32_t white[6 * 4], green[6 * 4], blue[6 * 4];
+    for (int i = 0; i < 6 * 4; i++) {
+        white[i] = 0xFFFFFFFF;
+        green[i] = i / 6 >= 1 && i / 6 <= 2 && i % 6 < 4 ? 0xFF00FF00 : 0xFFFFFFFF;
+        blue[i] = i % 6 < 2 ? 0xFF0000FF : 0xFFFFFFFF;
+    }
+    run_quoted(INIT IMAGE_OPEN IMAGE_VIEW SNAPSHOT(4, "{'window':'main'}") LOAD(5, "logo", IMAGE_FILE)
+               SNAPSHOT(6, "{'window':'main'}") LOAD(7, "logo", BAD_FILE) SNAPSHOT(8, "{'window':'main'}")
+               "{'jsonrpc':'2.0','method':'asset.unload','params':{'type':'image','name':'logo'}}\n"
+               SNAPSHOT(9, "{'window':'main'}")
+               "{'jsonrpc':'2.0','method':'asset.load','params':{'type':'image','name':'logo','path':'" OTHER_FILE
+               "'}}\n"
+               SNAPSHOT(10, "{'window':'main'}"));
+    const char *next = output + strlen(INIT_REPLY) + strlen("{'jsonrpc':'2.0','id':2,'result':{'revision':5}}\n") +
+                       strlen("{'jsonrpc':'2.0','id':3,'result':{'revision':8}}\n");
+    next = check_snapshot(next, "{'jsonrpc':'2.0','id':4,'result':{'revision':8,'width':6,'height':4,'png':'", white,
+                          6, 4, false);
+    static const char loaded[] = "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"width\":4,\"height\":2}}\n";
+    CHECK(strncmp(next, loaded, sizeof loaded - 1) == 0);
+    next = check_snapshot(next + sizeof loaded - 1,
+                          "{'jsonrpc':'2.0','id':6,'result':{'revision':8,'width':6,'height':4,'png':'", green, 6, 4,
+                          false);
+    next = strchr(next, '\n') + 1;
+    next = check_snapshot(next, "{'jsonrpc':'2.0','id':8,'result':{'revision':8,'width':6,'height':4,'png':'", green,
+                          6, 4, false);
+    next = check_snapshot(next, "{'jsonrpc':'2.0','id':9,'result':{'revision':8,'width':6,'height':4,'png':'", white,
+                          6, 4, false);
+    next = check_snapshot(next, "{'jsonrpc':'2.0','id':10,'result':{'revision':8,'width':6,'height':4,'png':'", blue,
+                          6, 4, false);
+    CHECK(*next == 0);
+}
+
+/* Every window is painted again after a load or an unload, but not after
+   one that fails; and a dragged image is in the picture handed over. */
+static void test_platform_assets(void)
+{
+    static const step steps[] = {
+        INPUT(INIT WINDOW("a", 10, 10)),
+        INPUT(WINDOW("b", 20, 10)),
+        INPUT(LOAD(3, "logo", IMAGE_FILE)),
+        INPUT(LOAD(4, "logo", BAD_FILE)),
+        INPUT(UNLOAD(5, "logo")),
+        INPUT(UNLOAD(6, "logo")),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(steps, INIT_REPLY RESULT(2, "{'revision':4}") RESULT(2, "{'revision':4}")
+                                RESULT(3, "{'width':4,'height':2}") PARAMS_ERROR(4, "path: the SVG cannot be read")
+                                RESULT(5, "{}") PARAMS_ERROR(6, "name: no image of this name is loaded")) == 0);
+    CHECK(fake_windows[0].repaints == 2 && fake_windows[1].repaints == 2);
+
+    static const step drag[] = {
+        INPUT(INIT DND_OPEN DND_VIEW),
+        INPUT("{'jsonrpc':'2.0','id':4,'method':'view.patch','params':{'window':'main','ops':[{'op':'insert',"
+              "'parent':'a','node':{'type':'image','image':'hud.folder','color':'#000000'}}]}}\n"),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        ON(HAL_PAINT, 0),
+        AT(HAL_POINTER_DOWN, 0, 100, 20),
+        AT(HAL_POINTER_MOVE, 0, 230, 80),
+        AT(HAL_POINTER_MOVE, 0, 100, 320),
+        AT(HAL_POINTER_UP, 0, 100, 320),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(drag, INIT_REPLY DND_REPLY RESULT(4, "{'revision':80}")) == 0);
+    /* The icon is drawn in the panel, 20 high within its padding, in the middle. */
+    hal_window *w = &fake_windows[0];
+    int dark = 0;
+    for (int y = 0; y < 40; y++)
+        for (int x = 0; x < 200; x++) {
+            bool icon = x >= 90 && x < 110 && y >= 10 && y < 30;
+            uint32_t p = w->image[y * w->image_width + x];
+            CHECK(icon || p == 0xFFFF0000);
+            dark += icon && (p >> 16 & 0xFF) < 0x80;
+        }
+    CHECK(dark > 20);
+    /* So is the copy handed over, at 0.7. */
+    CHECK(handed.count == 1 && handed.width == 200 && handed.height == 40);
+    dark = 0;
+    for (int y = 0; y < 40; y++)
+        for (int x = 0; x < 200; x++) {
+            bool icon = x >= 90 && x < 110 && y >= 10 && y < 30;
+            uint32_t p = handed.pixels[y * 200 + x];
+            CHECK(icon || p == 0xB3B30000);
+            dark += icon && (p >> 16 & 0xFF) < 0x40;
+        }
+    CHECK(dark > 20);
+}
+
 static void test_platform_failures(void)
 {
     /* Reading failed. */
@@ -2004,6 +2156,8 @@ int main(void)
     test_snapshot_transparent();
     test_snapshot_atlas_full();
     test_snapshot_errors();
+    write_files();
+    test_assets();
     test_platform_window();
     test_platform_click();
     test_platform_label();
@@ -2032,6 +2186,7 @@ int main(void)
     test_platform_open_snapshot();
     test_platform_windows();
     test_platform_failures();
+    test_platform_assets();
     for (int i = 0; i < fake_window_count; i++)
         free(fake_windows[i].image);
     return 0;

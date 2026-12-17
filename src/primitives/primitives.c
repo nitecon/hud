@@ -1,5 +1,6 @@
 #include "primitives.h"
 #include "primitives_types.h"
+#include "image.h"
 #include "paint.h"
 #include "store.h"
 #include "text.h"
@@ -9,6 +10,7 @@ static const hud_type *const types[] = {
     &primitives_text_type,
     &primitives_heading_type,
     &primitives_divider_type,
+    &primitives_image_type,
 };
 
 /* Defaults. A line is translucent, so it shows on white and on light grey. */
@@ -67,12 +69,42 @@ static float text_size(const hud_store *store, hud_handle node)
     return 0;
 }
 
-void primitives_measure(const hud_store *store, text_engine *engine, hud_handle node, float line, float *width,
-                        float *height)
+static hud_str image_of(const hud_store *store, hud_handle node)
+{
+    const hud_value *image = store_get(store, node, HUD_KEY_IMAGE);
+    return image && image->type == HUD_VALUE_STRING ? image->as.string : HUD_STR("");
+}
+
+/* An image's own size, or with only one side set, the other from its proportions. */
+static void measure_image(const hud_store *store, image_library *images, hud_handle node, float *width,
+                          float *height)
+{
+    float own_width, own_height;
+    if (!image_size(images, image_of(store, node), &own_width, &own_height))
+        return;
+    double set_width = number(store, node, HUD_KEY_WIDTH, -1), set_height = number(store, node, HUD_KEY_HEIGHT, -1);
+    *width = own_width;
+    *height = own_height;
+    if (set_width >= 0 && set_height < 0) {
+        *width = (float)set_width;
+        *height = (float)(set_width * own_height / own_width);
+    } else if (set_height >= 0 && set_width < 0) {
+        *width = (float)(set_height * own_width / own_height);
+        *height = (float)set_height;
+    }
+}
+
+void primitives_measure(const hud_store *store, text_engine *engine, image_library *images, hud_handle node,
+                        float line, float *width, float *height)
 {
     *width = *height = 0;
-    if (store_type(store, node) == primitives_divider_type.id) {
+    uint16_t type = store_type(store, node);
+    if (type == primitives_divider_type.id) {
         *width = *height = line;
+        return;
+    }
+    if (type == primitives_image_type.id) {
+        measure_image(store, images, node, width, height);
         return;
     }
     float size = text_size(store, node);
@@ -83,10 +115,17 @@ void primitives_measure(const hud_store *store, text_engine *engine, hud_handle 
     *height = m.line_height;
 }
 
-bool primitives_draw(const hud_store *store, hud_paint *paint, text_engine *engine, hud_placed placed)
+bool primitives_draw(const hud_store *store, hud_paint *paint, text_engine *engine, image_library *images,
+                     hud_placed placed)
 {
     uint16_t type = store_type(store, placed.node);
     hud_rect rect = placed.rect;
+    if (type == primitives_image_type.id) {
+        const hud_value *color = store_get(store, placed.node, HUD_KEY_COLOR);
+        bool tinted = color && color->type == HUD_VALUE_NUMBER;
+        paint_image(paint, images, rect, image_of(store, placed.node), tinted, tinted ? (uint32_t)color->as.number : 0);
+        return true;
+    }
     if (type == primitives_box_type.id || type == primitives_heading_type.id)
         primitives_draw_box(store, paint, placed);
     if (type == primitives_divider_type.id)

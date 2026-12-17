@@ -23,6 +23,9 @@ struct hud_session {
     session_buffer message; /* the error, when there is one */
     bool snapshot_pending;  /* the reply is begun in the writer, up to the PNG */
     session_snapshot snapshot;
+    bool asset_pending;     /* asset_message is kept for the reply, and asset's strings are in it */
+    session_asset asset;
+    protocol_message asset_message;
 };
 
 #define SESSION_NAME "must be a non-empty string"
@@ -60,6 +63,10 @@ bool session_node_member(hud_session *s, const protocol_json *object, const char
                          hud_handle window, bool required, hud_handle *node);
 
 /* session_view.c */
+
+/* Checks a path of a file: absolute in the system's own form, without NUL.
+   The path names it. */
+bool session_check_path(hud_session *s, hud_value value);
 
 bool session_create_node(hud_session *s, const protocol_json *json, hud_handle window,
                          hud_handle parent, hud_handle before, bool must_be_layout);

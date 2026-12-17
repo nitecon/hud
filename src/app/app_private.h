@@ -4,6 +4,7 @@
 
 #include "app.h"
 #include "hal.h"
+#include "image.h"
 #include "layout.h"
 #include "paint.h"
 #include "protocol.h"
@@ -92,6 +93,7 @@ typedef struct {
     hud_layout *layout;
     hud_paint *paint;
     text_engine *text;
+    image_library *images;
     app_window *windows;
     size_t window_count, window_capacity;
     /* A drag handed to the system (architecture 7.9), until it ends, and

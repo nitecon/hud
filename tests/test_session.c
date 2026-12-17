@@ -1559,6 +1559,124 @@ static void test_drag_and_drop(void)
     end();
 }
 
+/* Sends an asset request, which waits for app, and checks what it asks for. */
+static void asset_waits(int at, const char *method, const char *params, bool load, const char *name,
+                        const char *path)
+{
+    next_id++;
+    request(method, params);
+    check(at, sent, "");
+    session_asset asset;
+    CHECK(session_asset_pending(session, &asset));
+    CHECK(asset.load == load && hud_str_equal(asset.name, (hud_str){name, strlen(name)}));
+    CHECK(!load || hud_str_equal(asset.path, (hud_str){path, strlen(path)}));
+}
+
+/* Answers the waiting request and checks the reply. */
+static void asset_reply(int at, const char *error, float width, float height, const char *reply)
+{
+    snprintf(want, sizeof want, "%s", reply);
+    unquote(want);
+    expect(at, "(the asset reply)", session_asset_reply(session, error, width, height), want);
+    session_asset asset;
+    CHECK(!session_asset_pending(session, &asset));
+}
+
+#define ASSET_WAITS(method, params, load, name, path) asset_waits(__LINE__, method, params, load, name, path)
+#define ASSET_REPLY(error, width, height, reply) asset_reply(__LINE__, error, width, height, reply)
+
+static void test_assets(void)
+{
+    session_asset asset;
+    begin();
+    /* Nothing waits at first, and a reply then is nothing. */
+    CHECK(!session_asset_pending(session, &asset));
+    CHECK(session_asset_reply(session, NULL, 1, 1).len == 0);
+    FAIL_CODE("asset.load", "{}", -32000, "asset.load is not allowed while waiting for hud.initialize");
+    CHECK(!session_asset_pending(session, &asset));
+
+    /* Before any window is open, a load waits for app, which answers with
+       the size, or an error about the path. */
+    OK("hud.initialize", "{'protocol':1,'app':{'id':'a','name':'b'}}", "{'protocol':1,'version':'" HUD_VERSION "'}");
+    ASSET_WAITS("asset.load", "{'type':'image','name':'logo','path':'" ABSOLUTE "'}", true, "logo",
+                STORED);
+    ASSET_REPLY(NULL, 24, 12.5f, "{'jsonrpc':'2.0','id':3,'result':{'width':24,'height':12.5}}");
+    CHECK(session_asset_reply(session, NULL, 1, 1).len == 0);
+    ASSET_WAITS("asset.load", "{'type':'image','name':'logo','path':'" ABSOLUTE "'}", true, "logo", STORED);
+    ASSET_REPLY("the file cannot be found", 0, 0,
+                "{'jsonrpc':'2.0','id':4,'error':{'code':-32602,'message':'path: the file cannot be found'}}");
+    ASSET_WAITS("asset.unload", "{'type':'image','name':'logo'}", false, "logo", "");
+    ASSET_REPLY(NULL, 0, 0, "{'jsonrpc':'2.0','id':5,'result':{}}");
+    ASSET_WAITS("asset.unload", "{'type':'image','name':'logo'}", false, "logo", "");
+    ASSET_REPLY("no image of this name is loaded", 0, 0,
+                "{'jsonrpc':'2.0','id':6,'error':{'code':-32602,'message':'name: no image of this name is loaded'}}");
+
+    /* A request not yet answered is dropped by the next message. */
+    ASSET_WAITS("asset.unload", "{'type':'image','name':'x'}", false, "x", "");
+    OK("window.open", "{'window':'main','title':'','width':10,'height':10}", "{'revision':4}");
+    CHECK(!session_asset_pending(session, &asset));
+    CHECK(session_asset_reply(session, NULL, 1, 1).len == 0);
+
+    /* Checked before app sees it. */
+    FAIL("asset.load", "{'name':'a','path':'" ABSOLUTE "'}", "type: required");
+    FAIL("asset.load", "{'type':'font','name':'a','path':'" ABSOLUTE "'}",
+         "type: must be 'image', the only type of asset there is yet");
+    FAIL("asset.load", "{'type':1,'name':'a','path':'" ABSOLUTE "'}", "type: must be a string");
+    FAIL("asset.unload", "{'type':'view','name':'a'}", "type: must be 'image', the only type of asset there is yet");
+    FAIL("asset.load", "{'type':'image','path':'" ABSOLUTE "'}", "name: required");
+    FAIL("asset.load", "{'type':'image','name':'','path':'" ABSOLUTE "'}", "name: must be a non-empty string");
+    FAIL("asset.load", "{'type':'image','name':'hud.folder','path':'" ABSOLUTE "'}",
+         "name: names starting with 'hud.' are reserved for the built-in icons");
+    FAIL("asset.unload", "{'type':'image','name':'hud.folder'}",
+         "name: names starting with 'hud.' are reserved for the built-in icons");
+    FAIL("asset.load", "{'type':'image','name':'a'}", "path: required");
+    FAIL("asset.load", "{'type':'image','name':'a','path':'" RELATIVE "'}", "path: must be an absolute path");
+    FAIL("asset.load", "{'type':'image','name':'a','path':''}", "path: must be an absolute path");
+    FAIL("asset.load", "{'type':'image','name':'a','path':['" ABSOLUTE "']}", "path: must be an absolute path");
+    FAIL("asset.load", "{'type':'image','name':'a','path':'" ABSOLUTE "\\u0000'}",
+         "path: must not contain a NUL character");
+    FAIL("asset.load", "{'type':'image','name':'a','path':'" ABSOLUTE "','size':1}", "size: unknown member");
+    FAIL("asset.unload", "{'type':'image','name':'a','path':'" ABSOLUTE "'}", "path: unknown member");
+    CHECK(!session_asset_pending(session, &asset));
+
+    /* Without an id it still waits, and its answer is logged, not sent. */
+    RAW("{'jsonrpc':'2.0','method':'asset.load','params':{'type':'image','name':'a','path':'" ABSOLUTE "'}}", "");
+    CHECK(session_asset_pending(session, &asset) && asset.load);
+    ASSET_REPLY(NULL, 1, 1, "");
+    RAW("{'jsonrpc':'2.0','method':'asset.unload','params':{'type':'image','name':'a'}}", "");
+    CHECK(session_asset_pending(session, &asset) && !asset.load);
+    ASSET_REPLY("no image of this name is loaded", 0, 0, "");
+    RAW("{'jsonrpc':'2.0','method':'asset.unload','params':{'type':'image','name':'hud.x'}}", "");
+    CHECK(!session_asset_pending(session, &asset));
+
+    /* A string id is kept for the reply. */
+    RAW("{'jsonrpc':'2.0','id':'s','method':'asset.unload','params':{'type':'image','name':'a'}}", "");
+    ASSET_REPLY(NULL, 0, 0, "{'jsonrpc':'2.0','id':'s','result':{}}");
+    /* A session freed while one waits releases it. */
+    RAW("{'jsonrpc':'2.0','id':'t','method':'asset.unload','params':{'type':'image','name':'a'}}", "");
+    end();
+}
+
+/* An image node names its image, and may have a color. */
+static void test_image_node(void)
+{
+    begin_main();
+    OK("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'image','id':'i','image':'hud.folder',"
+                   "'width':16,'color':'#11223344'}]}}", "{'revision':9}");
+    CHECK(hud_value_equal(*store_get(store, node("main", "i"), HUD_KEY_IMAGE), hud_string(HUD_STR("hud.folder"))));
+    CHECK(hud_value_equal(*store_get(store, node("main", "i"), HUD_KEY_COLOR), hud_number(0x11223344)));
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'image','image':''}]}}",
+         "root.children[0].image: must be a non-empty string");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'image','image':3}]}}",
+         "root.children[0].image: must be a non-empty string");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'image','children':[]}]}}",
+         "root.children[0].children: image cannot have children");
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'i','props':{'image':null,'color':null}}]}",
+       "{'revision':11}");
+    CHECK(!store_get(store, node("main", "i"), HUD_KEY_IMAGE) && !store_get(store, node("main", "i"), HUD_KEY_COLOR));
+    end();
+}
+
 int main(void)
 {
     test_example();
@@ -1583,5 +1701,7 @@ int main(void)
     test_resizable();
     test_open();
     test_drag_and_drop();
+    test_assets();
+    test_image_node();
     return 0;
 }

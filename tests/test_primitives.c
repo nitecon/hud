@@ -1,4 +1,5 @@
 #include "primitives.h"
+#include "image.h"
 #include "paint.h"
 #include "store.h"
 #include "test.h"
@@ -76,7 +77,7 @@ static void test_types(void)
     CHECK(type->padding == 0 && type->gap == 0);
 
     /* IDs are in this module's range and unique. */
-    static const char *const names[] = {"box", "text", "heading", "divider"};
+    static const char *const names[] = {"box", "text", "heading", "divider", "image"};
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
         hud_str name = {names[i], strlen(names[i])};
         type = primitives_type(name);
@@ -104,12 +105,14 @@ static void test_types(void)
     CHECK(primitives_type_by_id(0x301) == primitives_type(HUD_STR("text")));
     CHECK(primitives_type_by_id(0x302) == primitives_type(HUD_STR("heading")));
     CHECK(primitives_type_by_id(0x303) == primitives_type(HUD_STR("divider")));
-    CHECK(!primitives_type_by_id(0x304));
+    CHECK(primitives_type_by_id(0x304) == primitives_type(HUD_STR("image")));
+    CHECK(!primitives_type_by_id(0x305));
 }
 
 static hud_store *s;
 static hud_paint *p;
 static text_engine *engine;
+static image_library *images;
 
 /* Draws one node at scale 2, with primitives_draw if own is true and
    primitives_draw_box otherwise, and returns the list. */
@@ -117,7 +120,7 @@ static const hud_draw *draw(bool own, hud_handle node, size_t *count)
 {
     paint_begin(p, 2);
     if (own)
-        CHECK(primitives_draw(s, p, engine, (hud_placed){node, {1, 2, 30, 40}, HUD_NO_CLIP}));
+        CHECK(primitives_draw(s, p, engine, images, (hud_placed){node, {1, 2, 30, 40}, HUD_NO_CLIP}));
     else
         primitives_draw_box(s, p, (hud_placed){node, {1, 2, 30, 40}, HUD_NO_CLIP});
     return paint_list(p, count);
@@ -192,7 +195,7 @@ static void test_draw(void)
 static bool measures(hud_handle node, float width, float height)
 {
     float w = -1, h = -1;
-    primitives_measure(s, engine, node, 1, &w, &h);
+    primitives_measure(s, engine, images, node, 1, &w, &h);
     return w == width && h == height;
 }
 
@@ -240,7 +243,7 @@ static void test_measure(void)
     hud_handle divider = store_create(s, window, HUD_NO_HANDLE, HUD_PRIMITIVE_TYPES + 3, HUD_STR(""));
     CHECK(measures(divider, 1, 1));
     float w = -1, h = -1;
-    primitives_measure(s, engine, divider, 4.0f / 3, &w, &h);
+    primitives_measure(s, engine, images, divider, 4.0f / 3, &w, &h);
     CHECK(w == 4.0f / 3 && h == 4.0f / 3);
 }
 
@@ -302,7 +305,7 @@ static void test_draw_text(void)
     store_set(s, text, HUD_KEY_TEXT, hud_string(HUD_STR("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")));
     store_set(s, text, HUD_KEY_SIZE, hud_number(100));
     paint_begin(p, 2);
-    CHECK(!primitives_draw(s, p, engine, (hud_placed){text, rect, HUD_NO_CLIP}));
+    CHECK(!primitives_draw(s, p, engine, images, (hud_placed){text, rect, HUD_NO_CLIP}));
     text_clear_atlas(engine);
     store_set(s, text, HUD_KEY_TEXT, hud_string(HUD_STR("Hi")));
     store_set(s, text, HUD_KEY_SIZE, hud_none());
@@ -357,7 +360,7 @@ static void test_draw_divider(void)
 
     /* At least a pixel thick. */
     paint_begin(p, 1);
-    CHECK(primitives_draw(s, p, engine, (hud_placed){divider, {0, 0.2f, 30, 0.2f}, HUD_NO_CLIP}));
+    CHECK(primitives_draw(s, p, engine, images, (hud_placed){divider, {0, 0.2f, 30, 0.2f}, HUD_NO_CLIP}));
     d = paint_list(p, &count);
     CHECK(count == 1 && d->rect.height == 1 && d->rect.width == 30);
 
@@ -490,7 +493,7 @@ static void test_draw_shadow(void)
 
     /* Higher is further, softer and stronger, from barely there at 1 to a
        strong lift at 24. */
-    hud_draw previous = {{0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    hud_draw previous = {{0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     for (int e = 1; e <= 24; e++) {
         store_set(s, box, HUD_KEY_ELEVATION, hud_number(e));
         d = draw_box(box, &count);
@@ -597,7 +600,7 @@ static void test_draw_cut(void)
     primitives_draw_cut(s, p, placed, 8);
     d = paint_list(p, &count);
     CHECK(count == 1 && d->kind == HUD_DRAW_SHADOW && d->clip == 0 && d->shadow_y == 8 && d->radius == 10);
-    primitives_draw(s, p, engine, placed);
+    primitives_draw(s, p, engine, images, placed);
     d = paint_list(p, &count);
     CHECK(count == 2 && d[1].kind == HUD_DRAW_BOX && d[1].clip == 1);
 
@@ -611,6 +614,57 @@ static void test_draw_cut(void)
     CHECK(count == 0);
 }
 
+/* An image measures its own size, or the side not set from its proportions,
+   and draws itself as paint_image does, tinted with a color. */
+static void test_image(void)
+{
+    static const char svg[] = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'/>";
+    const hud_type *type = primitives_type(HUD_STR("image"));
+    CHECK(type && !type->has_children && type->padding == 0 && type->gap == 0);
+    const hud_property *image = hud_find_property(type, HUD_STR("image"));
+    const hud_property *color = hud_find_property(type, HUD_STR("color"));
+    CHECK(image && image->key == HUD_KEY_IMAGE && image->kind == HUD_PROPERTY_NAME);
+    CHECK(color && color->key == HUD_KEY_COLOR && color->kind == HUD_PROPERTY_COLOR);
+    CHECK(!hud_find_property(type, HUD_STR("text")) && !hud_find_property(type, HUD_STR("padding")));
+
+    hud_handle window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("i"));
+    hud_handle node = store_create(s, window, HUD_NO_HANDLE, type->id, HUD_STR(""));
+
+    /* Without a name, or with one not loaded, it has no size and draws nothing. */
+    size_t count;
+    CHECK(measures(node, 0, 0));
+    draw(true, node, &count);
+    CHECK(count == 0);
+    store_set(s, node, HUD_KEY_IMAGE, hud_string(HUD_STR("wide")));
+    store_set(s, node, HUD_KEY_WIDTH, hud_number(40));
+    CHECK(measures(node, 0, 0));
+    draw(true, node, &count);
+    CHECK(count == 0);
+
+    CHECK(!image_load(images, HUD_STR("wide"), (const uint8_t *)svg, sizeof svg - 1));
+    CHECK(measures(node, 40, 20));
+    store_set(s, node, HUD_KEY_WIDTH, hud_none());
+    CHECK(measures(node, 20, 10));
+    store_set(s, node, HUD_KEY_HEIGHT, hud_number(5));
+    CHECK(measures(node, 10, 5));
+    store_set(s, node, HUD_KEY_HEIGHT, hud_number(0));
+    CHECK(measures(node, 0, 0));
+    store_set(s, node, HUD_KEY_HEIGHT, hud_none());
+
+    /* In the rectangle 1, 2, 30 by 40 at scale 2: 60 by 30 pixels, in the middle. */
+    const hud_draw *d = draw(true, node, &count);
+    CHECK(count == 1 && d->kind == HUD_DRAW_IMAGE && d->rect.x == 2 && d->rect.y == 29 && d->rect.width == 60 &&
+          d->rect.height == 30);
+    store_set(s, node, HUD_KEY_COLOR, hud_number(0x11223344));
+    d = draw(true, node, &count);
+    CHECK(count == 1 && d->kind == HUD_DRAW_TINTED_IMAGE && d->color == 0x11223344);
+
+    /* A built-in icon is found by name. */
+    store_set(s, node, HUD_KEY_IMAGE, hud_string(HUD_STR("hud.folder")));
+    CHECK(measures(node, 24, 24));
+    store_delete(s, window);
+}
+
 int main(void)
 {
     test_types();
@@ -618,6 +672,7 @@ int main(void)
     s = store_new();
     p = paint_new();
     engine = text_new();
+    images = image_library_new();
     test_draw();
     test_measure();
     test_draw_text();
@@ -629,6 +684,8 @@ int main(void)
     test_draw_shadow();
     test_draw_cutting_shadow();
     test_draw_cut();
+    test_image();
+    image_library_free(images);
     text_free(engine);
     paint_free(p);
     store_free(s);

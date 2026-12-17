@@ -659,9 +659,9 @@ The host loads an image once, under a name, and any number of nodes in any windo
 
 - **SVG is the main format**, for icons, logos and illustrations. hud draws it at the exact device size and draws it again when the size or scale changes, so it is never stretched. PNG and JPEG are for what cannot be drawn as shapes, such as photos and screenshots, and are built after SVG. Formats are told apart by their content and not by the file's name.
 - **Files:** the path must be absolute. hud reads the file once and does not watch it.
-- **Errors:** a file that cannot be read or shown gives an error in the reply, and nothing changes. Loading a name again replaces the image everywhere it is shown. `asset.unload` takes `type` and `name`.
-- **A name that is not loaded** shows nothing and takes no room. The image appears once it is loaded, so the order of messages does not matter.
-- **Size:** without `width` and `height` the node has the image's own size, one unit per pixel, or the size the SVG states. With one of them, the other keeps the proportions. The image is shown as large as fits its node, in the middle, never stretched out of shape.
+- **Errors:** a file that cannot be read or shown gives an error in the reply, and nothing changes. Loading a name again replaces the image everywhere it is shown. `asset.unload` takes `type` and `name`, and a name that is not loaded is an error.
+- **A name that is not loaded** shows nothing and takes no room, other than a `width` or `height` set on the node. The image appears once it is loaded, so the order of messages does not matter.
+- **Size:** without `width` and `height` the node has the image's own size, one unit per pixel, or the size the SVG states. With one of them, the other keeps the proportions. A side that a row or column stretches, or that grows, does not change the other. The image is shown as large as fits its node, in the middle, never stretched out of shape.
 - **`color`** draws the whole image in that color, keeping only its transparency. One file then serves as an icon in any color. Without it, the image keeps its own colors.
 - **Sharpness:** an icon is sharpest at the size it was designed for, or a multiple of it, where its edges fall on whole pixels. PNG and JPEG are scaled to the device size with smoothing. Prepared pixels are kept and reused within a size limit.
 - **Limits:** a side is at most 8192 pixels, an SVG file at most 4 MB, and a PNG or JPEG at most 64 MB. SVG is a static picture: text, scripts, animation and anything outside the file are left out.

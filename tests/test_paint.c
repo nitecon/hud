@@ -1,4 +1,5 @@
 #include "paint.h"
+#include "image.h"
 #include "test.h"
 #include "text.h"
 
@@ -537,7 +538,7 @@ static bool is_cut(float scale, float x, float y, const char *string, float size
         if (!(x1 > x0 && y1 > y0))
             continue;
         hud_draw want = {{x0, y0, x1 - x0, y1 - y0}, 0, 0x11223380, HUD_DRAW_GLYPH,
-                         g[i].atlas_x + cut_x, g[i].atlas_y + cut_y, 0, 0, 0, 0};
+                         g[i].atlas_x + cut_x, g[i].atlas_y + cut_y, 0, 0, 0, 0, 0};
         if (n >= count || memcmp(&d[n++], &want, sizeof want) != 0)
             return false;
     }
@@ -670,6 +671,125 @@ static void test_text_atlas_full(void)
     CHECK(count == 4);
 }
 
+/* Images */
+
+static image_library *images;
+
+/* A red rectangle 20 wide and 10 high, as "wide". */
+static const char wide_svg[] = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'>"
+                               "<rect width='20' height='10' fill='#FF0000'/></svg>";
+
+/* Paints "wide" alone at the scale in the rectangle. Returns the count. */
+static size_t image_at(float scale, hud_rect rect, bool tinted, uint32_t color)
+{
+    size_t count;
+    paint_begin(p, scale);
+    paint_image(p, images, rect, HUD_STR("wide"), tinted, color);
+    list(&count);
+    return count;
+}
+
+static void test_image_fit(void)
+{
+    CHECK(image_load(images, HUD_STR("wide"), (const uint8_t *)wide_svg, sizeof wide_svg - 1) == NULL);
+    size_t count, image_count;
+
+    /* Its own size, in its own colors, naming its pixels in the image list. */
+    CHECK(image_at(1, (hud_rect){3, 4, 20, 10}, false, 0x12345678) == 1);
+    const hud_draw *d = list(&count);
+    const hud_image *img = paint_images(p, &image_count);
+    CHECK(d[0].kind == HUD_DRAW_IMAGE && d[0].image == 0 && is_rect(d[0].rect, 3, 4, 20, 10) && d[0].clip == 0);
+    CHECK(image_count == 1 && img[0].width == 20 && img[0].height == 10);
+    CHECK(img[0].pixels == image_pixels(images, HUD_STR("wide"), 20, 10) && img[0].pixels[0] == 0xFFFF0000);
+
+    /* As large as fits, in the middle, never stretched out of shape. */
+    CHECK(image_at(1, (hud_rect){0, 0, 40, 40}, false, 0) == 1);
+    d = list(&count);
+    CHECK(is_rect(d[0].rect, 0, 10, 40, 20));
+    CHECK(image_at(1, (hud_rect){0, 0, 10, 40}, false, 0) == 1);
+    CHECK(is_rect(list(&count)[0].rect, 0, 18, 10, 5)); /* 17.5 rounds up */
+
+    /* In whole pixels at the scale, the top left snapped. */
+    CHECK(image_at(1.25f, (hud_rect){1, 1, 20, 10}, false, 0) == 1);
+    d = list(&count);
+    CHECK(is_rect(d[0].rect, 1, 1, 25, 13)); /* 12.5 rounds to 13 */
+    CHECK(paint_images(p, &image_count)[0].width == 25 && paint_images(p, &image_count)[0].height == 13);
+    CHECK(image_at(1.5f, (hud_rect){0.5f, 0.5f, 20, 10}, false, 0) == 1);
+    d = list(&count);
+    CHECK(is_whole(d[0].rect.x) && is_whole(d[0].rect.y) && d[0].rect.width == 30 && d[0].rect.height == 15);
+
+    /* A side that would round to 0 is 1. */
+    CHECK(image_at(1, (hud_rect){0, 0, 0.8f, 10}, false, 0) == 1);
+    d = list(&count);
+    CHECK(d[0].rect.width == 1 && d[0].rect.height == 1);
+
+    /* Tinted: the color, keeping the image's alpha. */
+    CHECK(image_at(2, (hud_rect){0, 0, 20, 10}, true, 0x11223380) == 1);
+    d = list(&count);
+    CHECK(d[0].kind == HUD_DRAW_TINTED_IMAGE && d[0].color == 0x11223380 && is_rect(d[0].rect, 0, 0, 40, 20));
+
+    /* Each image item has its own entry, from 0 after paint_begin. */
+    paint_begin(p, 1);
+    paint_box(p, (hud_rect){0, 0, 5, 5}, 0, 0xFFFFFFFF);
+    paint_image(p, images, (hud_rect){0, 0, 20, 10}, HUD_STR("wide"), false, 0);
+    paint_image(p, images, (hud_rect){0, 0, 40, 20}, HUD_STR("wide"), false, 0);
+    d = list(&count);
+    img = paint_images(p, &image_count);
+    CHECK(count == 3 && image_count == 2 && d[1].image == 0 && d[2].image == 1 && img[1].width == 40);
+}
+
+static void test_image_nothing(void)
+{
+    /* Nothing for an empty rectangle, a clear tint, an unknown name, or a
+       side above 8192 pixels. */
+    CHECK(image_at(1, (hud_rect){0, 0, 0, 10}, false, 0) == 0);
+    CHECK(image_at(1, (hud_rect){0, 0, 20, -1}, false, 0) == 0);
+    CHECK(image_at(1, (hud_rect){0, 0, 20, 10}, true, 0x11223300) == 0);
+    paint_begin(p, 1);
+    paint_image(p, images, (hud_rect){0, 0, 20, 10}, HUD_STR("nothing"), false, 0);
+    paint_image(p, images, (hud_rect){0, 0, 20, 10}, HUD_STR("hud.nothing"), true, 0x000000FF);
+    size_t count, image_count;
+    list(&count);
+    paint_images(p, &image_count);
+    CHECK(count == 0 && image_count == 0);
+    CHECK(image_at(1, (hud_rect){0, 0, 8194, 4097}, false, 0) == 0);
+    CHECK(image_at(4, (hud_rect){0, 0, 2049, 1025}, false, 0) == 0);
+
+    /* Nor for one wholly outside its clip, whose pixels are not drawn. */
+    paint_begin(p, 1);
+    paint_cut(p, (hud_rect){0, 0, 10, 10}, 0);
+    paint_image(p, images, (hud_rect){10, 0, 20, 10}, HUD_STR("wide"), false, 0);
+    list(&count);
+    paint_images(p, &image_count);
+    CHECK(count == 0 && image_count == 0);
+    paint_image(p, images, (hud_rect){5, 0, 20, 10}, HUD_STR("wide"), false, 0);
+    const hud_draw *d = list(&count);
+    paint_images(p, &image_count);
+    CHECK(count == 1 && d[0].clip == 1 && image_count == 1);
+}
+
+/* A built-in icon is found by name; lift and fade move and hold images as
+   any other item. */
+static void test_image_lift_and_fade(void)
+{
+    size_t count;
+    hud_placed placed[2] = {{HUD_NO_HANDLE, {0, 0, 50, 50}, HUD_NO_CLIP}, {HUD_NO_HANDLE, {0, 0, 24, 24}, 0}};
+    paint_begin(p, 1);
+    paint_node(p, placed, 0);
+    paint_fade(p, 0.5f, 2);
+    paint_node(p, placed, 1);
+    paint_image(p, images, (hud_rect){10, 10, 24, 24}, HUD_STR("hud.folder"), true, 0x000000FF);
+    paint_lift(p, 1, 5.4f, -3.6f);
+    paint_node(p, placed, 1);
+    paint_image(p, images, (hud_rect){10, 10, 24, 24}, HUD_STR("hud.folder"), true, 0x000000FF);
+    const hud_draw *d = list(&count);
+    size_t clip_count;
+    const hud_clip *c = paint_clips(p, &clip_count);
+    CHECK(count == 2 && d[0].kind == HUD_DRAW_TINTED_IMAGE && is_rect(d[0].rect, 10, 10, 24, 24));
+    CHECK(d[0].clip == 1 && clip_count == 1 && c[0].opacity == 0.5f && is_rect(c[0].rect, 10, 10, 24, 24));
+    CHECK(d[1].clip == 0 && is_rect(d[1].rect, 15, 6, 24, 24) && d[1].image == 1);
+}
+
 int main(void)
 {
     paint_free(NULL);
@@ -695,6 +815,12 @@ int main(void)
     test_text_nothing();
     test_text_atlas_full();
     text_free(engine);
+
+    images = image_library_new();
+    test_image_fit();
+    test_image_nothing();
+    test_image_lift_and_fade();
+    image_library_free(images);
     paint_free(p);
     return 0;
 }

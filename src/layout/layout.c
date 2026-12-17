@@ -267,8 +267,8 @@ static void read_section(hud_layout *layout, const hud_store *store, hud_handle 
 }
 
 /* Adds the node to the end of the list, reading what measuring needs. */
-static void add(hud_layout *layout, const hud_store *store, struct text_engine *engine, uint16_t button,
-                hud_handle node, size_t parent, size_t index)
+static void add(hud_layout *layout, const hud_store *store, struct text_engine *engine,
+                struct image_library *images, uint16_t button, hud_handle node, size_t parent, size_t index)
 {
     if (index == layout->capacity) {
         layout->capacity = layout->capacity ? layout->capacity * 2 : 64;
@@ -300,7 +300,7 @@ static void add(hud_layout *layout, const hud_store *store, struct text_engine *
     /* Its own content, such as text, is measured here, once, as if it were
        the largest of its children. */
     if (id >= HUD_PRIMITIVE_TYPES && (it->set[0] < 0 || it->set[1] < 0))
-        primitives_measure(store, engine, node, layout->line, &it->max[0], &it->max[1]);
+        primitives_measure(store, engine, images, node, layout->line, &it->max[0], &it->max[1]);
     else if (id >= HUD_WIDGET_TYPES && (it->set[0] < 0 || it->set[1] < 0))
         widgets_measure(store, node, &it->max[0], &it->max[1]);
     if (it->elevation > 0)
@@ -331,14 +331,15 @@ static void add(hud_layout *layout, const hud_store *store, struct text_engine *
 }
 
 /* Lists the window's nodes in pre-order, without recursion. Returns the count. */
-static size_t list(hud_layout *layout, const hud_store *store, struct text_engine *engine, hud_handle window)
+static size_t list(hud_layout *layout, const hud_store *store, struct text_engine *engine,
+                   struct image_library *images, hud_handle window)
 {
     size_t count = 0, parent = NO_PARENT;
     hud_handle node = store_first_child(store, window);
     uint16_t button = widgets_type(HUD_STR("button"))->id;
 
     while (store_exists(store, node)) {
-        add(layout, store, engine, button, node, parent, count);
+        add(layout, store, engine, images, button, node, parent, count);
         hud_handle child = store_first_child(store, node);
         if (store_exists(store, child)) {
             parent = count++;
@@ -789,7 +790,8 @@ static void find_openings(hud_layout *layout, size_t count)
 }
 
 const hud_placed *layout_arrange(hud_layout *layout, const hud_store *store, struct text_engine *engine,
-                                 float scale, hud_handle window, bool final, size_t *count)
+                                 struct image_library *images, float scale, hud_handle window, bool final,
+                                 size_t *count)
 {
     *count = layout->count = layout->opening_count = 0;
     if (store_type(store, window) != HUD_WINDOW_TYPE)
@@ -808,7 +810,7 @@ const hud_placed *layout_arrange(hud_layout *layout, const hud_store *store, str
     float pos[2] = {padding, padding};
     float size[2] = {max_of(0, number(store, window, HUD_KEY_WIDTH, 0) - 2 * padding),
                      max_of(0, number(store, window, HUD_KEY_HEIGHT, 0) - 2 * padding)};
-    *count = layout->count = list(layout, store, engine, window);
+    *count = layout->count = list(layout, store, engine, images, window);
     measure(layout, *count);
     place(layout, *count, pos, size);
     if (layout->raised)

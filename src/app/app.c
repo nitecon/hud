@@ -1,5 +1,8 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L /* for stat */
+#endif
+
 #include "app_private.h"
-#include "image.h"
 #include "input.h"
 #include "primitives.h"
 #include "software.h"
@@ -8,6 +11,13 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 /* How a dragged source is drawn: in its place, and its copy at the pointer. */
 #define DRAGGED_OPACITY 0.4f
@@ -79,7 +89,7 @@ static bool paint_nodes(app *a, const hud_placed *placed, size_t from, size_t to
         layout_draw(a->layout, a->store, a->paint, i);
         if (!widgets_draw(a->store, a->paint, a->text, placed[i], layout_line(a->layout)))
             complete = false;
-        if (!primitives_draw(a->store, a->paint, a->text, placed[i]))
+        if (!primitives_draw(a->store, a->paint, a->text, a->images, placed[i]))
             complete = false;
         layout_draw_after(a->layout, a->paint, i);
     }
@@ -131,7 +141,7 @@ static bool paint_window(app *a, const app_window *w, const hud_placed *placed, 
 uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height, bool final,
                    const hud_placed **placed, size_t *node_count)
 {
-    *placed = layout_arrange(a->layout, a->store, a->text, scale, window, final, node_count);
+    *placed = layout_arrange(a->layout, a->store, a->text, a->images, scale, window, final, node_count);
     const app_window *w = app_find(a, window);
     /* With the atlas full, the glyphs in the list may be from before the
        clear, so the whole list is painted again into an empty atlas. Then
@@ -142,8 +152,9 @@ uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height
     }
     size_t count;
     const hud_draw *list = paint_list(a->paint, &count);
-    size_t clip_count;
+    size_t clip_count, image_count;
     const hud_clip *clips = paint_clips(a->paint, &clip_count);
+    const hud_image *images = paint_images(a->paint, &image_count);
     text_atlas atlas = text_get_atlas(a->text);
 
     /* A transparent window has nothing behind its content. */
@@ -152,14 +163,17 @@ uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height
     uint32_t *pixels = hud_realloc(NULL, pixel_count, sizeof *pixels);
     for (size_t i = 0; i < pixel_count; i++)
         pixels[i] = background;
-    software_draw(pixels, width, height, list, count, clips, atlas.pixels, atlas.width);
+    software_draw(pixels, width, height, list, count, clips, atlas.pixels, atlas.width, images);
+    /* Nothing uses the list's pixels from here on. */
+    image_trim(a->images);
     return pixels;
 }
 
 uint32_t *app_drag_picture(app *a, const app_window *w, int *width, int *height, int *x, int *y)
 {
     size_t count;
-    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, false, &count);
+    const hud_placed *placed =
+        layout_arrange(a->layout, a->store, a->text, a->images, w->scale, w->node, false, &count);
     size_t source = index_of(placed, count, w->source);
     int full_width = source < count ? w->width : 0, full_height = source < count ? w->height : 0;
     /* As app_draw does when the atlas fills up. */
@@ -169,16 +183,18 @@ uint32_t *app_drag_picture(app *a, const app_window *w, int *width, int *height,
             break;
         text_clear_atlas(a->text);
     }
-    size_t list_count, clip_count;
+    size_t list_count, clip_count, image_count;
     const hud_draw *list = paint_list(a->paint, &list_count);
     const hud_clip *clips = paint_clips(a->paint, &clip_count);
+    const hud_image *images = paint_images(a->paint, &image_count);
     text_atlas atlas = text_get_atlas(a->text);
     size_t pixel_count = (size_t)full_width * (size_t)full_height;
     uint32_t *pixels = hud_realloc(NULL, pixel_count ? pixel_count : 1, sizeof *pixels);
     for (size_t i = 0; i < pixel_count; i++)
         pixels[i] = 0;
     if (pixel_count)
-        software_draw(pixels, full_width, full_height, list, list_count, clips, atlas.pixels, atlas.width);
+        software_draw(pixels, full_width, full_height, list, list_count, clips, atlas.pixels, atlas.width, images);
+    image_trim(a->images);
 
     /* Cut to the pixels that show. */
     int left = full_width, top = full_height, right = 0, bottom = 0;
@@ -218,6 +234,77 @@ static hud_str snapshot_reply(app *a, session_snapshot snapshot)
     return reply;
 }
 
+/* The most bytes of a file asset.load reads. */
+#define MAX_FILE (4 * 1024 * 1024)
+
+/* Reads the whole file at the path, absolute and in UTF-8, of at most
+   MAX_FILE bytes, into *bytes, to be released with free(). Returns NULL, or
+   what is wrong. */
+static const char *read_file(hud_str path, uint8_t **bytes, size_t *len)
+{
+    *bytes = NULL;
+    *len = 0;
+    char *name = hud_realloc(NULL, path.len + 1, 1);
+    memcpy(name, path.data, path.len);
+    name[path.len] = 0;
+#ifdef _WIN32
+    /* The narrow calls would take the path in the system's code page. */
+    int wide_len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, NULL, 0);
+    wchar_t *wide = wide_len > 0 ? hud_realloc(NULL, (size_t)wide_len, sizeof *wide) : NULL;
+    if (wide)
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, wide, wide_len);
+    struct _stat64 info;
+    bool found = wide && _wstat64(wide, &info) == 0;
+    bool regular = found && (info.st_mode & _S_IFMT) == _S_IFREG;
+    FILE *file = NULL;
+    if (regular && _wfopen_s(&file, wide, L"rb") != 0)
+        file = NULL;
+    free(wide);
+#else
+    struct stat info;
+    bool found = stat(name, &info) == 0;
+    bool regular = found && S_ISREG(info.st_mode); /* a pipe could wait for ever */
+    FILE *file = regular ? fopen(name, "rb") : NULL;
+#endif
+    free(name);
+    if (!found)
+        return "the file cannot be found";
+    if (!regular)
+        return "the path is not a file";
+    if (!file)
+        return "the file cannot be opened";
+
+    /* One byte more than allowed tells a file that is too large. */
+    uint8_t *data = hud_realloc(NULL, MAX_FILE + 1, 1);
+    size_t read = fread(data, 1, MAX_FILE + 1, file);
+    bool failed = ferror(file) != 0;
+    fclose(file);
+    if (failed || read > MAX_FILE) {
+        free(data);
+        return failed ? "the file cannot be read" : "the file is larger than 4 MB";
+    }
+    *bytes = data;
+    *len = read;
+    return NULL;
+}
+
+/* Does the waiting asset request: loads the image from its file, setting
+   its size, or unloads it. Returns NULL, or what is wrong. */
+static const char *change_asset(app *a, session_asset asset, float *width, float *height)
+{
+    if (!asset.load)
+        return image_unload(a->images, asset.name) ? NULL : "no image of this name is loaded";
+    uint8_t *bytes;
+    size_t len;
+    const char *error = read_file(asset.path, &bytes, &len);
+    if (!error)
+        error = image_load(a->images, asset.name, bytes, len);
+    free(bytes);
+    if (!error)
+        image_size(a->images, asset.name, width, height);
+    return error;
+}
+
 const char *app_send(app *a, hud_str line)
 {
     if (line.len && (fwrite(line.data, 1, line.len, a->out) != line.len || fflush(a->out) != 0))
@@ -238,6 +325,15 @@ const char *app_receive(app *a, hud_str bytes)
             reply = snapshot_reply(a, snapshot);
             if (!reply.len)
                 return "cannot encode a snapshot";
+        }
+        session_asset asset;
+        if (session_asset_pending(a->session, &asset)) {
+            float width = 0, height = 0;
+            const char *problem = change_asset(a, asset, &width, &height);
+            reply = session_asset_reply(a->session, problem, width, height);
+            /* Every window may show the image. */
+            for (size_t i = 0; !problem && a->platform && i < a->window_count; i++)
+                a->platform->window_repaint(a->windows[i].hal);
         }
         const char *error = app_send(a, reply);
         if (error)
@@ -280,6 +376,7 @@ int app_run(FILE *in, FILE *out, const hal_platform *platform)
         .layout = layout_new(),
         .paint = paint_new(),
         .text = text_new(),
+        .images = image_library_new(),
     };
     a.session = session_new(a.store);
 
@@ -287,6 +384,7 @@ int app_run(FILE *in, FILE *out, const hal_platform *platform)
     if (error)
         fprintf(stderr, "hud: %s\n", error);
 
+    image_library_free(a.images);
     text_free(a.text);
     paint_free(a.paint);
     layout_free(a.layout);

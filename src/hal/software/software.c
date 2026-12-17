@@ -92,6 +92,47 @@ static void glyph(uint32_t *pixels, int width, bounds b, const hud_draw *d, cons
     }
 }
 
+/* Draws a pixel, 0xAARRGGBB with premultiplied alpha, over another: the
+   pixel, and what it does not cover of the other. */
+static uint32_t over(uint32_t pixel, uint32_t source)
+{
+    uint32_t rest = 255 - (source >> 24);
+    uint32_t rb = (pixel & 0xFF00FF) * rest + 0x800080;
+    uint32_t ag = (pixel >> 8 & 0xFF00FF) * rest + 0x800080;
+    rb = ((rb + ((rb >> 8) & 0xFF00FF)) >> 8) & 0xFF00FF;
+    ag = ((ag + ((ag >> 8) & 0xFF00FF)) >> 8) & 0xFF00FF;
+    return (ag << 8 | rb) + source;
+}
+
+/* Draws an image, whose edges are whole pixels: its own pixels, or the
+   color with their alpha if tinted. */
+static void draw_image(uint32_t *pixels, int width, bounds b, const hud_draw *d, const hud_image *img)
+{
+    double left = d->rect.x, top = d->rect.y;
+    int x0 = to_pixel(left, b.x0, b.x1), x1 = to_pixel(left + img->width, b.x0, b.x1);
+    int y0 = to_pixel(top, b.y0, b.y1), y1 = to_pixel(top + img->height, b.y0, b.y1);
+    if (x0 >= x1 || y0 >= y1)
+        return;
+
+    /* Some of it is in the image, so its corner is within reach of an int. */
+    int to_image_x = -(int)left, to_image_y = -(int)top;
+    uint32_t alpha = d->color & 0xFF, rgb = d->color >> 8;
+    bool tinted = d->kind == HUD_DRAW_TINTED_IMAGE;
+    for (int y = y0; y < y1; y++) {
+        uint32_t *row = pixels + (size_t)y * (size_t)width;
+        const uint32_t *source = img->pixels + (size_t)(to_image_y + y) * (size_t)img->width;
+        for (int x = x0; x < x1; x++) {
+            uint32_t p = source[to_image_x + x];
+            if (!(p >> 24))
+                continue;
+            if (tinted)
+                fill(&row[x], 0, 1, rgb, (alpha * (p >> 24) + 127) / 255);
+            else
+                row[x] = over(row[x], p);
+        }
+    }
+}
+
 static void draw(uint32_t *pixels, int width, bounds b, const hud_draw *d)
 {
     uint32_t alpha = d->color & 0xFF, rgb = d->color >> 8;
@@ -520,7 +561,7 @@ static void enter(canvas *c, uint32_t clip)
 }
 
 void software_draw(uint32_t *pixels, int width, int height, const hud_draw *list, size_t count,
-                   const hud_clip *clips, const uint8_t *atlas, int atlas_width)
+                   const hud_clip *clips, const uint8_t *atlas, int atlas_width, const hud_image *images)
 {
     if (width <= 0 || height <= 0)
         return;
@@ -537,6 +578,8 @@ void software_draw(uint32_t *pixels, int width, int height, const hud_draw *list
             shadow(pixels, width, b, &list[i]);
         else if (list[i].kind == HUD_DRAW_OUTLINE)
             outline(pixels, width, b, &list[i]);
+        else if (list[i].kind == HUD_DRAW_IMAGE || list[i].kind == HUD_DRAW_TINTED_IMAGE)
+            draw_image(pixels, width, b, &list[i], &images[list[i].image]);
         else
             draw(pixels, width, b, &list[i]);
     }

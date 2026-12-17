@@ -18,8 +18,11 @@
 
    Glyphs read their coverage from the atlas, one byte per pixel in rows of
    atlas_width bytes, which must hold every glyph's rectangle. The coverage
-   scales the alpha directly, without a gamma step. */
+   scales the alpha directly, without a gamma step.
+
+   Images take their pixels from the image list, which must hold every image
+   the items name, each the size of its item. They are not scaled. */
 void software_draw(uint32_t *pixels, int width, int height, const hud_draw *list, size_t count,
-                   const hud_clip *clips, const uint8_t *atlas, int atlas_width);
+                   const hud_clip *clips, const uint8_t *atlas, int atlas_width, const hud_image *images);
 
 #endif

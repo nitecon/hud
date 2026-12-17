@@ -1,4 +1,5 @@
 #include "layout.h"
+#include "image.h"
 #include "paint.h"
 #include "primitives.h"
 #include "store.h"
@@ -133,11 +134,12 @@ static void test_types(void)
 #define NONE HUD_NO_HANDLE
 
 enum { ROW = HUD_LAYOUT_TYPES, COLUMN, PANEL, DOCK, CANVAS };
-enum { BUTTON = HUD_WIDGET_TYPES, BOX = HUD_PRIMITIVE_TYPES, TEXT, HEADING, DIVIDER };
+enum { BUTTON = HUD_WIDGET_TYPES, BOX = HUD_PRIMITIVE_TYPES, TEXT, HEADING, DIVIDER, IMAGE };
 
 static hud_store *s;
 static hud_layout *l;
 static text_engine *engine;
+static image_library *images;
 static const hud_placed *placed;
 static size_t count;
 
@@ -180,13 +182,13 @@ static void set(hud_handle node, uint16_t key, double value)
 /* Arranges for drawing at the scale. */
 static void arrange_at(hud_handle window, float scale)
 {
-    placed = layout_arrange(l, s, engine, scale, window, false, &count);
+    placed = layout_arrange(l, s, engine, images, scale, window, false, &count);
 }
 
 /* Arranges sections that open or close as they end. */
 static void arrange_final(hud_handle window)
 {
-    placed = layout_arrange(l, s, engine, 1, window, true, &count);
+    placed = layout_arrange(l, s, engine, images, 1, window, true, &count);
 }
 
 static void arrange(hud_handle window)
@@ -576,6 +578,40 @@ static void test_text(void)
     text_metrics longer = measure_text("Along a much longer row", 14);
     arrange(w);
     CHECK(longer.width > m2.width && is_near(3, along, 10, placed[3].rect.y, longer.width, m3.line_height));
+    end();
+}
+
+static hud_handle add_image(hud_handle parent, const char *name, double width, double height)
+{
+    hud_handle node = add_sized(parent, IMAGE, width, height);
+    store_set(s, node, HUD_KEY_IMAGE, hud_string((hud_str){name, strlen(name)}));
+    return node;
+}
+
+/* An image has its own size, and with one side set, the other follows it,
+   but not a side that is stretched or grows. One not loaded has no size. */
+static void test_image(void)
+{
+    begin();
+    hud_handle w = window_new("w", 300, 200);
+    hud_handle column = add(w, COLUMN);
+    hud_handle own = add_image(column, "hud.folder", -1, -1);
+    hud_handle wide = add_image(column, "hud.folder", 48, -1);
+    hud_handle row = add(column, ROW);
+    hud_handle high = add_image(row, "hud.folder", -1, 16);
+    hud_handle grows = add_image(row, "hud.folder", -1, -1);
+    set(grows, HUD_KEY_GROW, 1);
+    hud_handle missing = add_image(column, "missing", -1, -1);
+    hud_handle missing_wide = add_image(column, "missing", 30, -1);
+    arrange(w);
+    CHECK(count == 8);
+    CHECK(is_at(1, own, 10, 10, 280, 24));
+    CHECK(is_at(2, wide, 10, 44, 48, 48));
+    CHECK(is_at(3, row, 10, 102, 280, 24));
+    CHECK(is_at(4, high, 10, 102, 16, 16));
+    CHECK(is_at(5, grows, 36, 102, 254, 24));
+    CHECK(is_at(6, missing, 10, 136, 280, 0));
+    CHECK(is_at(7, missing_wide, 10, 146, 30, 0));
     end();
 }
 
@@ -1712,7 +1748,7 @@ static void test_line_thickness(void)
         for (size_t i = 0; i < count; i++) {
             paint_node(paint, placed, i);
             layout_draw(l, s, paint, i);
-            CHECK(primitives_draw(s, paint, engine, placed[i]));
+            CHECK(primitives_draw(s, paint, engine, images, placed[i]));
             if (store_type(s, placed[i].node) == BOX)
                 paint_box(paint, placed[i].rect, 0, 0x123456FF);
         }
@@ -2128,6 +2164,7 @@ int main(void)
     layout_free(NULL);
     l = layout_new();
     engine = text_new();
+    images = image_library_new();
     test_default_spacing();
     test_window_padding();
     test_set_spacing();
@@ -2136,6 +2173,7 @@ int main(void)
     test_single_area_types();
     test_button();
     test_text();
+    test_image();
     test_nested();
     test_edges();
     test_order_and_windows();
@@ -2174,6 +2212,7 @@ int main(void)
     test_draw_opacity();
     test_draw_open();
     paint_free(p);
+    image_library_free(images);
     text_free(engine);
     layout_free(l);
     return 0;

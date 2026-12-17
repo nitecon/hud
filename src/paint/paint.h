@@ -1,6 +1,7 @@
-/* paint: turns boxes, shadows, outlines and text into a draw list, a flat
-   array of rounded rectangles, shadows, outlines and glyphs in device
-   pixels, back to front, and the list of clips they are cut to or faded in. */
+/* paint: turns boxes, shadows, outlines, text and images into a draw list,
+   a flat array of rounded rectangles, shadows, outlines, glyphs and images
+   in device pixels, back to front, the list of clips they are cut to or
+   faded in, and the list of the images' pixels. */
 #ifndef HUD_PAINT_H
 #define HUD_PAINT_H
 
@@ -8,11 +9,12 @@
 
 typedef struct hud_paint hud_paint;
 struct text_engine;
+struct image_library;
 
 hud_paint *paint_new(void);
 void paint_free(hud_paint *paint); /* NULL is allowed */
 
-/* Starts an empty list, with no clips. scale is device pixels per logical
+/* Starts an empty list, with no clips or images. scale is device pixels per logical
    unit, above zero. */
 void paint_begin(hud_paint *paint, float scale);
 
@@ -80,11 +82,28 @@ void paint_outline(hud_paint *paint, hud_rect rect, float radius, float width, u
 bool paint_text(hud_paint *paint, struct text_engine *engine, hud_rect rect, hud_str string, float size,
                 uint32_t color);
 
+/* Adds the image of this name in the library, as large as fits the
+   rectangle, given in logical units, keeping its proportions, in the
+   middle: its size is worked out in whole pixels, a side that would round
+   to 0 being 1, and its top left is snapped as a box's edges are. In its own
+   colors, or if tinted, in the color, keeping only its alpha. Nothing is
+   added for an empty rectangle, a fully transparent tint, a name that is
+   not loaded, a side above
+   8192 pixels, or an image wholly outside the rectangle of its clip. The
+   pixels are the library's: the list is valid until the next image_trim, or
+   until the name is loaded again or unloaded. */
+void paint_image(hud_paint *paint, struct image_library *library, hud_rect rect, hud_str name, bool tinted,
+                 uint32_t color);
+
 /* The list so far, in the order added. Valid until the next call that changes it. */
 const hud_draw *paint_list(const hud_paint *paint, size_t *count);
 
 /* The clips so far, which the list's items name. Valid until the next call
    that changes them. */
 const hud_clip *paint_clips(const hud_paint *paint, size_t *count);
+
+/* The images so far, which the list's image items name. Valid until the
+   next call that changes them. */
+const hud_image *paint_images(const hud_paint *paint, size_t *count);
 
 #endif

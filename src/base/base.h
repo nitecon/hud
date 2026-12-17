@@ -77,6 +77,7 @@ typedef enum {
     HUD_KEY_DRAG_FILES,   /* paths, each followed by a NUL byte */
     HUD_KEY_OPEN_SIZE, HUD_KEY_OPEN, HUD_KEY_OPEN_AS, HUD_KEY_OPEN_ON, /* for a child of a dock */
     HUD_KEY_ON_OPEN_CHANGED,
+    HUD_KEY_IMAGE,        /* an image's name */
     /* Internal: never set or read by the host. */
     HUD_KEY_WIDGET_STATE, /* kept by input */
     HUD_KEY_WIDGET_PART,  /* kept by widgets: the part of a widget hovered or pressed */
@@ -102,6 +103,7 @@ typedef enum {
     HUD_PROPERTY_ELEVATION, /* a number from -HUD_MAX_ELEVATION to HUD_MAX_ELEVATION */
     HUD_PROPERTY_COLOR,     /* "#RRGGBB" or "#RRGGBBAA" */
     HUD_PROPERTY_STRING,    /* any string, including an empty one */
+    HUD_PROPERTY_NAME,      /* a non-empty string */
     HUD_PROPERTY_OPACITY,   /* a number from 0 to 1 */
     HUD_PROPERTY_KIND,      /* a kind of drag: a non-empty string without NUL, not starting with "hud." */
     HUD_PROPERTY_KINDS,     /* a list of kinds, which may also have HUD_KIND_FILES, kept as under HUD_KEY_DROP */
@@ -176,7 +178,10 @@ typedef struct {
 #define HUD_NO_CLIP SIZE_MAX
 
 /* What a draw list item is. */
-enum { HUD_DRAW_BOX, HUD_DRAW_GLYPH, HUD_DRAW_SHADOW, HUD_DRAW_INNER_SHADOW, HUD_DRAW_OUTLINE };
+enum {
+    HUD_DRAW_BOX, HUD_DRAW_GLYPH, HUD_DRAW_SHADOW, HUD_DRAW_INNER_SHADOW, HUD_DRAW_OUTLINE,
+    HUD_DRAW_IMAGE, HUD_DRAW_TINTED_IMAGE
+};
 
 /* One item to draw, in device pixels. The color is 0xRRGGBBAA.
 
@@ -198,6 +203,11 @@ enum { HUD_DRAW_BOX, HUD_DRAW_GLYPH, HUD_DRAW_SHADOW, HUD_DRAW_INNER_SHADOW, HUD
    pixels wide, a whole number: the rectangle less the same one inset by
    sigma on each side, whose radius is less by sigma, at least 0.
 
+   An image is a rectangle on whole pixels showing the pixels of entry
+   `image` of the image list, which are its size. Its own colors are drawn
+   over what is beneath; a tinted image is drawn in the color instead, each
+   pixel's alpha scaled by the image's alpha there.
+
    An item with a clip is cut to that clip and to every clip it is in.
 
    Every field is 32 bits, so a GPU renderer can use the list as it is. */
@@ -205,11 +215,20 @@ typedef struct {
     hud_rect rect;
     float radius;      /* the corner radius of a box or of a shadow's outline */
     uint32_t color;
-    uint32_t kind;     /* one of HUD_DRAW_BOX to HUD_DRAW_OUTLINE */
+    uint32_t kind;     /* one of HUD_DRAW_BOX to HUD_DRAW_TINTED_IMAGE */
     int32_t atlas_x, atlas_y; /* a glyph's coverage */
     uint32_t clip;     /* 0, or 1 + the index of its clip in the clip list */
     float shadow_x, shadow_y, sigma; /* a shadow's, and an outline's width in sigma */
+    uint32_t image;    /* an image's index in the image list */
 } hud_draw;
+
+/* The pixels an image item of a draw list shows, in the list that goes with
+   it: width x height, 0xAARRGGBB with premultiplied alpha, in rows from the
+   top without padding. */
+typedef struct {
+    const uint32_t *pixels;
+    int32_t width, height;
+} hud_image;
 
 /* A rounded rectangle that draw list items are cut to, in device pixels, with
    edges on whole pixels and a radius at most half the shorter side. Together,

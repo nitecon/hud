@@ -102,14 +102,15 @@ int main(void)
     CHECK(numbers[1] == 7);
     free(numbers);
 
-    /* Draw items are thirteen 32-bit fields with no padding, and one left at
+    /* Draw items are fourteen 32-bit fields with no padding, and one left at
        zero is a box in no clip. */
-    CHECK(sizeof(hud_draw) == 13 * sizeof(uint32_t));
-    hud_draw item = {{1, 2, 3, 4}, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    CHECK(sizeof(hud_draw) == 14 * sizeof(uint32_t));
+    hud_draw item = {{1, 2, 3, 4}, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     CHECK(item.kind == HUD_DRAW_BOX && HUD_DRAW_GLYPH != HUD_DRAW_BOX && item.clip == 0 && item.sigma == 0);
     CHECK(HUD_DRAW_SHADOW != HUD_DRAW_BOX && HUD_DRAW_SHADOW != HUD_DRAW_GLYPH &&
           HUD_DRAW_INNER_SHADOW != HUD_DRAW_SHADOW && HUD_DRAW_INNER_SHADOW != HUD_DRAW_BOX &&
-          HUD_DRAW_INNER_SHADOW != HUD_DRAW_GLYPH && HUD_DRAW_OUTLINE > HUD_DRAW_INNER_SHADOW);
+          HUD_DRAW_INNER_SHADOW != HUD_DRAW_GLYPH && HUD_DRAW_OUTLINE > HUD_DRAW_INNER_SHADOW &&
+          HUD_DRAW_IMAGE > HUD_DRAW_OUTLINE && HUD_DRAW_TINTED_IMAGE > HUD_DRAW_IMAGE);
     /* So are clips, four of them for the rectangle. */
     CHECK(sizeof(hud_clip) == 7 * sizeof(uint32_t));
 

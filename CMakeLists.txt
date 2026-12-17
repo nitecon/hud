@@ -243,14 +243,14 @@ set_source_files_properties(src/text/font.c PROPERTIES
   COMPILE_DEFINITIONS TEXT_INTER_PATH="${inter_font}"
   OBJECT_DEPENDS ${inter_font})
 
-hud_module(paint text)
-hud_module(primitives paint store text)
+hud_module(paint text image)
+hud_module(primitives paint store text image)
 hud_module(widgets primitives store state)
 hud_module(layout widgets primitives store)
 # These tests read the draw list that their module fills through primitives,
 # and the layout test measures text with an engine of its own.
 target_link_libraries(test_widgets PRIVATE paint text)
-target_link_libraries(test_layout PRIVATE paint text)
+target_link_libraries(test_layout PRIVATE paint text image)
 hud_module(session layout widgets primitives protocol store state)
 
 hud_module(input store state)
@@ -305,6 +305,8 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 elseif(APPLE)
   target_link_libraries(hud PRIVATE macos)
 endif()
+# The app test writes the files it loads in the build folder.
+target_compile_definitions(test_app PRIVATE HUD_TEST_DIR="${CMAKE_BINARY_DIR}")
 # The session and app tests compare the version in replies, so they need it too.
 set_property(TARGET hud session test_session test_app APPEND PROPERTY
   COMPILE_DEFINITIONS HUD_VERSION="${PROJECT_VERSION}")

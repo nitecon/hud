@@ -180,8 +180,7 @@ static bool is_absolute(hud_str path)
 #endif
 }
 
-/* Checks a path of a file to drag to another program. The path names it. */
-static bool check_path(hud_session *s, hud_value value)
+bool session_check_path(hud_session *s, hud_value value)
 {
     if (!session_is_string(value) || !is_absolute(value.as.string))
         return session_fail(s, PATH);
@@ -215,7 +214,7 @@ static bool set_list(hud_session *s, hud_handle node, const hud_property *proper
         if (protocol_kind_of(item) != PROTOCOL_SCALAR)
             ok = session_fail(s, paths ? PATH : SESSION_NAME);
         else
-            ok = paths ? check_path(s, value) : check_kind(s, value, true);
+            ok = paths ? session_check_path(s, value) : check_kind(s, value, true);
         if (ok) {
             list = hud_realloc(list, len + value.as.string.len + 1, 1);
             memcpy(list + len, value.as.string.data, value.as.string.len);
@@ -284,6 +283,10 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
         case HUD_PROPERTY_STRING:
             if (value.type != HUD_VALUE_STRING)
                 return session_fail(s, "must be a string");
+            break;
+        case HUD_PROPERTY_NAME:
+            if (!session_is_name(value))
+                return session_fail(s, SESSION_NAME);
             break;
         case HUD_PROPERTY_OPACITY:
             if (value.type != HUD_VALUE_NUMBER || !(value.as.number >= 0) || !(value.as.number <= 1))

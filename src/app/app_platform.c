@@ -518,7 +518,8 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
         [HAL_CAPTURE_LOST] = INPUT_CANCEL,
     };
     size_t count;
-    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, false, &count);
+    const hud_placed *placed =
+        layout_arrange(a->layout, a->store, a->text, a->images, w->scale, w->node, false, &count);
     /* The pointer is back, so a drag from the system whose end was missed
        has gone. */
     if (w->over != OVER_NOTHING) {
@@ -595,7 +596,8 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
 static const char *drag_event(app *a, app_window *w, const hal_event *event)
 {
     size_t count;
-    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, false, &count);
+    const hud_placed *placed =
+        layout_arrange(a->layout, a->store, a->text, a->images, w->scale, w->node, false, &count);
     bool over = event->type != HAL_DRAG_LEAVE;
     if (over && w->over == OVER_NOTHING) {
         step_drag(a, w, DRAG_CANCEL);
@@ -658,7 +660,8 @@ static const char *escape(app *a, app_window *w)
     step_drag(a, w, DRAG_CANCEL);
     size_t count;
     if (!cancels) {
-        const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, false, &count);
+        const hud_placed *placed =
+            layout_arrange(a->layout, a->store, a->text, a->images, w->scale, w->node, false, &count);
         return close_overlays(a, placed, true, 0, 0, HUD_NO_HANDLE);
     }
     if (!store_exists(a->store, w->held))
@@ -668,7 +671,8 @@ static const char *escape(app *a, app_window *w)
         store_set(a->store, w->sizes[i].node, HUD_KEY_OPEN_USER_SIZE, w->sizes[i].open_size);
     }
     w->held = HUD_NO_HANDLE;
-    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, false, &count);
+    const hud_placed *placed =
+        layout_arrange(a->layout, a->store, a->text, a->images, w->scale, w->node, false, &count);
     hud_handle active;
     input_pointer_event(a->store, placed, count, INPUT_CANCEL, -1, -1, HUD_NO_HANDLE, &active);
     show_cursor(a, w, HAL_CURSOR_ARROW);
@@ -752,7 +756,8 @@ static hal_part on_hit(void *context, hud_handle window, float x, float y)
     if (a->stopping || !w)
         return HAL_PART_CONTENT;
     size_t count;
-    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, false, &count);
+    const hud_placed *placed =
+        layout_arrange(a->layout, a->store, a->text, a->images, w->scale, w->node, false, &count);
     int axis;
     float offset;
     if (store_exists(a->store, layout_handle_at(a->layout, x, y, &axis, &offset)))

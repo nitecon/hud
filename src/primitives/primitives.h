@@ -8,6 +8,7 @@
 struct hud_store;
 struct hud_paint;
 struct text_engine;
+struct image_library;
 
 /* The color of text where none is given. */
 #define PRIMITIVES_TEXT_COLOR 0x111827FFu
@@ -20,16 +21,18 @@ const hud_type *primitives_type_by_id(uint16_t id);
 
 /* The size of the node's own content, in logical units, such as the width and
    line height of the text of a text or heading node, and line by line for a
-   divider, which a row or column stretches across. 0 by 0 for nodes without
-   any. */
-void primitives_measure(const struct hud_store *store, struct text_engine *engine, hud_handle node, float line,
-                        float *width, float *height);
+   divider, which a row or column stretches across. An image has its own
+   size, or with only its width or height set, that side and the other from
+   its proportions. 0 by 0 for nodes without any, as an image that is not
+   loaded. */
+void primitives_measure(const struct hud_store *store, struct text_engine *engine, struct image_library *images,
+                        hud_handle node, float line, float *width, float *height);
 
 /* Draws one node of this module at its place. Its children are separate nodes
    and are not drawn here. A node the module does not own draws nothing.
    Returns false if the text atlas is full, as paint_text does. */
 bool primitives_draw(const struct hud_store *store, struct hud_paint *paint, struct text_engine *engine,
-                     hud_placed placed);
+                     struct image_library *images, hud_placed placed);
 
 /* Draws what every surface shares: the node's background, with its radius,
    and its shadow. No background is drawn without one. An unset radius is 0.

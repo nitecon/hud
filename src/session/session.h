@@ -36,6 +36,27 @@ bool session_snapshot_pending(const hud_session *session, session_snapshot *snap
    string if no request is waiting. */
 hud_str session_snapshot_reply(hud_session *session, const uint8_t *png, size_t len);
 
+/* An asset.load or asset.unload request waiting for app to do it, for an
+   image, the only type there is yet. */
+typedef struct {
+    bool load;    /* or else unload */
+    hud_str name; /* not starting with "hud." */
+    hud_str path; /* of a load: absolute, in UTF-8, without NUL */
+} session_asset;
+
+/* True if the last session_receive returned no reply because an asset
+   request, with or without an id, is waiting to be done, which it describes
+   in *asset. The request, and its strings, are dropped by the next
+   session_receive or session_asset_reply. */
+bool session_asset_pending(const hud_session *session, session_asset *asset);
+
+/* Answers the waiting asset request: done if error is NULL, with the size
+   of the image loaded, and otherwise failed, the error being about the path
+   of a load or the name of an unload. Returns the complete reply line,
+   valid until the next call, or an empty string for a request without an
+   id, whose error is logged, or if none is waiting. */
+hud_str session_asset_reply(hud_session *session, const char *error, float width, float height);
+
 /* Events for the host. Each returns the complete line, valid until the next
    call, or an empty string if there is none. */
 

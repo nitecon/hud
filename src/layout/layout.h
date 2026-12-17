@@ -15,6 +15,7 @@ typedef struct hud_layout hud_layout;
 struct hud_store;
 struct hud_paint;
 struct text_engine;
+struct image_library;
 
 hud_layout *layout_new(void);
 void layout_free(hud_layout *layout); /* NULL is allowed */
@@ -47,9 +48,10 @@ void layout_free(hud_layout *layout); /* NULL is allowed */
 
    The result does not include the window itself, and is valid until the
    next call. An invalid or empty window gives a count of 0. Text is
-   measured with the engine. */
+   measured with the engine, and images with the library. */
 const hud_placed *layout_arrange(hud_layout *layout, const struct hud_store *store, struct text_engine *engine,
-                                 float scale, hud_handle window, bool final, size_t *count);
+                                 struct image_library *images, float scale, hud_handle window, bool final,
+                                 size_t *count);
 
 /* How thick lines are in the last layout_arrange, in logical units: a whole
    number of pixels at its scale, at least one. */

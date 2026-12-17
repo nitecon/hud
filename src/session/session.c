@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "state.h"
 
@@ -315,6 +316,49 @@ static bool window_snapshot(hud_session *s, const protocol_json *params)
     return true;
 }
 
+/* Checks an asset request, which app then does. */
+static bool asset(hud_session *s, const protocol_json *params, bool load)
+{
+    static const char *const load_members[] = {"type", "name", "path", NULL};
+    static const char *const unload_members[] = {"type", "name", NULL};
+    hud_value type, name, path = hud_none();
+
+    if (!session_only_members(s, params, load ? load_members : unload_members) ||
+        !session_scalar_member(s, params, "type", true, session_is_string, "must be a string", &type))
+        return false;
+    if (!hud_str_equal(type.as.string, HUD_STR("image"))) {
+        session_path_key(s, HUD_STR("type"));
+        return session_fail(s, "must be \"image\", the only type of asset there is yet");
+    }
+    if (!session_scalar_member(s, params, "name", true, session_is_name, SESSION_NAME, &name))
+        return false;
+    if (name.as.string.len >= 4 && memcmp(name.as.string.data, "hud.", 4) == 0) {
+        session_path_key(s, HUD_STR("name"));
+        return session_fail(s, "names starting with \"hud.\" are reserved for the built-in icons");
+    }
+    if (load) {
+        if (!session_scalar_member(s, params, "path", true, session_is_string, "must be an absolute path", &path))
+            return false;
+        size_t mark = session_path_key(s, HUD_STR("path"));
+        if (!session_check_path(s, path))
+            return false;
+        session_path_pop(s, mark);
+    }
+    s->asset = (session_asset){load, name.as.string, path.as.string};
+    s->asset_pending = true;
+    return true;
+}
+
+static bool asset_load(hud_session *s, const protocol_json *params)
+{
+    return asset(s, params, true);
+}
+
+static bool asset_unload(hud_session *s, const protocol_json *params)
+{
+    return asset(s, params, false);
+}
+
 typedef struct {
     const char *name;
     bool (*run)(hud_session *s, const protocol_json *params);
@@ -328,6 +372,8 @@ static const method methods[] = {
     {"view.patch", view_patch},
     {"state.get", state_get},
     {"window.snapshot", window_snapshot},
+    {"asset.load", asset_load},
+    {"asset.unload", asset_unload},
 };
 
 /* Messages */
@@ -386,6 +432,8 @@ void session_free(hud_session *s)
     if (!s)
         return;
     protocol_writer_free(s->writer);
+    if (s->asset_pending)
+        protocol_message_free(&s->asset_message);
     free(s);
 }
 
@@ -400,6 +448,9 @@ hud_str session_receive(hud_session *s, hud_str line)
 
     s->path.len = 0;
     s->snapshot_pending = false;
+    if (s->asset_pending)
+        protocol_message_free(&s->asset_message);
+    s->asset_pending = false;
     if (always_reply) {
         session_error_begin(s, status);
         session_add(s, status == PROTOCOL_PARSE_ERROR ? HUD_STR("not valid JSON")
@@ -413,7 +464,7 @@ hud_str session_receive(hud_session *s, hud_str line)
     if (!message.id)
         s->snapshot_pending = false;
     if (ok && message.id) {
-        if (!s->snapshot_pending)
+        if (!s->snapshot_pending && !s->asset_pending)
             reply = protocol_finish(s->writer);
     } else if (!ok && (message.id || always_reply)) {
         protocol_write_error(s->writer, message.id, s->code, (hud_str){s->message.data, s->message.len});
@@ -421,7 +472,11 @@ hud_str session_receive(hud_session *s, hud_str line)
     } else if (!ok) {
         fprintf(stderr, "hud: %.*s\n", (int)s->message.len, s->message.data);
     }
-    protocol_message_free(&message);
+    /* A waiting asset request keeps its message, for its id and strings. */
+    if (s->asset_pending)
+        s->asset_message = message;
+    else
+        protocol_message_free(&message);
     return reply;
 }
 
@@ -440,6 +495,46 @@ hud_str session_snapshot_reply(hud_session *s, const uint8_t *png, size_t len)
     protocol_base64(s->writer, png, len);
     protocol_end_object(s->writer);
     return protocol_finish(s->writer);
+}
+
+bool session_asset_pending(const hud_session *s, session_asset *asset)
+{
+    if (s->asset_pending)
+        *asset = s->asset;
+    return s->asset_pending;
+}
+
+hud_str session_asset_reply(hud_session *s, const char *error, float width, float height)
+{
+    hud_str reply = {"", 0};
+    if (!s->asset_pending)
+        return reply;
+    s->asset_pending = false;
+    const protocol_json *id = s->asset_message.id;
+    if (error) {
+        s->path.len = 0;
+        session_path_key(s, s->asset.load ? HUD_STR("path") : HUD_STR("name"));
+        session_fail(s, error);
+        if (id) {
+            protocol_write_error(s->writer, id, s->code, (hud_str){s->message.data, s->message.len});
+            reply = protocol_finish(s->writer);
+        } else {
+            fprintf(stderr, "hud: %.*s\n", (int)s->message.len, s->message.data);
+        }
+    } else if (id) {
+        protocol_begin_result(s->writer, id);
+        protocol_begin_object(s->writer);
+        if (s->asset.load) {
+            protocol_key(s->writer, HUD_STR("width"));
+            protocol_value(s->writer, size_value(width));
+            protocol_key(s->writer, HUD_STR("height"));
+            protocol_value(s->writer, size_value(height));
+        }
+        protocol_end_object(s->writer);
+        reply = protocol_finish(s->writer);
+    }
+    protocol_message_free(&s->asset_message);
+    return reply;
 }
 
 /* Events */

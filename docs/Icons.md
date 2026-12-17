@@ -9,10 +9,6 @@ its own name, such as `hud.folder`. They come from
 [the licence](../third_party/tabler/LICENSE)), and are SVG, so they stay sharp
 at any size.
 
-> **Not built yet.** The `image` node and `asset.load` are designed in
-> [section 8.5 of the architecture](Architecture.md#85-images-and-icons) and are
-> not available yet. The examples show how they will work.
-
 ## Showing an icon
 
 Put an `image` node where the icon goes, with the icon's name in `image`:
@@ -31,7 +27,8 @@ Put an `image` node where the icon goes, with the icon's name in `image`:
 - **Outline and filled:** most icons are outlines. Where an application often
   shows something selected or active, there is also a filled one named with
   `-filled`, such as `hud.star` and `hud.star-filled`.
-- **A name hud does not have** shows nothing and takes no room.
+- **A name hud does not have** shows nothing and takes no room, other than a
+  `width` or `height` set on the node.
 
 ## In a button
 
@@ -62,7 +59,12 @@ The path must be absolute. Names starting with `hud.` are reserved and refused.
 {"type":"image","image":"logo","width":24,"color":"#374151"}
 ```
 
-Loading a name again replaces the icon everywhere. `asset.unload` removes it.
+The reply gives the image's size, such as `{"width":24,"height":24}`. Loading
+a name again replaces the icon everywhere. `asset.unload` removes it:
+
+```json
+{"jsonrpc":"2.0","id":8,"method":"asset.unload","params":{"type":"image","name":"logo"}}
+```
 
 ## All icons
 
