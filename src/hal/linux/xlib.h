@@ -113,6 +113,13 @@ typedef struct {
     int state;
 } XPropertyEvent;
 
+/* Its window is the requestor. */
+typedef struct {
+    XLIB_EVENT_HEADER;
+    Atom selection, target, property;
+    Time time;
+} XSelectionEvent;
+
 typedef struct {
     XLIB_EVENT_HEADER;
     Atom message_type;
@@ -133,6 +140,7 @@ typedef union {
     XCrossingEvent xcrossing;
     XConfigureEvent xconfigure;
     XPropertyEvent xproperty;
+    XSelectionEvent xselection;
     XClientMessageEvent xclient;
     long pad[24];
 } XEvent;
@@ -160,11 +168,13 @@ enum {
     MapNotify = 19,
     ConfigureNotify = 22,
     PropertyNotify = 28,
+    SelectionNotify = 31,
     ClientMessage = 33,
     /* Crossing modes */
     NotifyNormal = 0,
     NotifyGrab = 1,
     /* Predefined atoms */
+    AnyPropertyType = 0,
     XA_ATOM = 4,
     XA_CARDINAL = 6,
     XA_STRING = 31,

@@ -140,11 +140,10 @@ static bool accepts(const hud_value *kinds, hud_str kind)
 }
 
 hud_handle input_drop_target(const hud_store *store, const hud_placed *placed, size_t count, float x, float y,
-                             hud_handle source)
+                             hud_str kind, hud_handle source)
 {
-    const hud_value *kind = store_get(store, source, HUD_KEY_DRAG);
     size_t i = topmost(store, placed, count, x, y);
-    if (!kind || kind->type != HUD_VALUE_STRING || i == count)
+    if (!kind.len || i == count)
         return HUD_NO_HANDLE;
     /* Up to the source, if the pointer is within it, and on from there. */
     hud_handle node = placed[i].node;
@@ -152,7 +151,7 @@ hud_handle input_drop_target(const hud_store *store, const hud_placed *placed, s
         if (hud_handle_equal(up, source))
             node = store_parent(store, source);
     for (; store_exists(store, node); node = store_parent(store, node))
-        if (accepts(store_get(store, node, HUD_KEY_DROP), kind->as.string))
+        if (accepts(store_get(store, node, HUD_KEY_DROP), kind))
             return node;
     return HUD_NO_HANDLE;
 }

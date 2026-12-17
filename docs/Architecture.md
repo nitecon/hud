@@ -556,14 +556,27 @@ Dragging has a source, a target and a **kind**, a name the host makes up, such a
 ```
 
 - `before` is sent only with `drop_between`. It is the child the drop lands before, or null for the end. The `move` and `insert` operations of `view.patch` take the same value as `before`.
-- `action` is `move`, or `copy` while the platform's copy key is held.
+- `action` is `move`, or `copy` while the platform's copy key is held. Files from other programs are always copied, as below.
 - A source and the children of a `drop_between` target must have an ID, as the event names them. `drop` needs no entry in `on`.
 - A drag starts once the pointer has moved 4 units with the button down, so a draggable button can still be clicked. Escape, or a release anywhere else, cancels it. Escape also cancels a resize ([§7.7](#77-resizing-sections)) and puts the sizes back.
 - The source may be several items: if the host gives a node `drag_label`, such as "3 files", that text is shown instead of the copy.
 
-**Other programs.** Dropping files from the desktop works like any other drop: the kind is `hud.files`, which hosts cannot use themselves, and the event has `paths` in place of `source`. Dragging between two hud windows uses the same OS mechanism, as does dragging files out to another program, for which the source has `drag_files`, a list of paths. The OS then reports where it landed.
+**Other programs.** Files dragged in from the desktop or a file manager drop like anything else. A target takes them by listing the kind `hud.files`, and the event has `paths` in place of `source`:
 
-Names starting with `hud.` are reserved for kinds that hud defines.
+```json
+{"jsonrpc":"2.0","method":"event","params":{
+  "window":"main","revision":45,"node":"folder-docs","type":"drop",
+  "kind":"hud.files","paths":["/home/ann/Notes.txt","/home/ann/Pictures"],"action":"copy"}}
+```
+
+- The paths are absolute, in UTF-8 and the OS's own form, and may be folders. A path that cannot be written in UTF-8, or a file on another machine, is left out, and a drop with none left sends nothing. Text or pictures without a file are refused.
+- While the files are over a window, hud marks the target or shows the line as for any drag, and opens sections on hover, but the OS draws what is dragged.
+- `action` is always `copy`. hud tells the other program that the files were copied, never moved, because a program told that its files moved may delete them. Moving them is up to the host.
+- On Linux this works under X11. A list of files too long for the other program to send in one piece is refused.
+
+Dragging between two hud windows, and dragging files out to another program, for which the source would have `drag_files`, a list of paths, are not built yet. They would use the same OS mechanism.
+
+Names starting with `hud.` are reserved for kinds that hud defines. A source may use none of them, and a target only `hud.files`.
 
 ### 7.10 How these are built
 

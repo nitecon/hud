@@ -1387,7 +1387,8 @@ static void test_drag_and_drop(void)
     FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'opacity':'1'}}]}",
          "ops[0].props.opacity: must be a number from 0 to 1");
 
-    /* A kind is a non-empty string, not starting with hud. and without NUL. */
+    /* A kind is a non-empty string, not starting with hud. and without NUL,
+       except that a target may take files from other programs. */
     FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'drag':''}}]}",
          "ops[0].props.drag: must be a non-empty string");
     FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'drag':3}}]}",
@@ -1396,8 +1397,10 @@ static void test_drag_and_drop(void)
          "ops[0].props.drag: kinds starting with 'hud.' are reserved for hud: 'hud.files'");
     FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'drag':'a\\u0000b'}}]}",
          "ops[0].props.drag: must not contain a NUL character");
-    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'c','props':{'drop':['card','hud.files']}}]}",
-         "ops[0].props.drop[1]: kinds starting with 'hud.' are reserved for hud: 'hud.files'");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'c','props':{'drop':['card','hud.file']}}]}",
+         "ops[0].props.drop[1]: kinds starting with 'hud.' are reserved for hud: 'hud.file'");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'c','props':{'drop':['hud.files','hud.text']}}]}",
+         "ops[0].props.drop[1]: kinds starting with 'hud.' are reserved for hud: 'hud.text'");
     FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'c','props':{'drop':['card',['x']]}}]}",
          "ops[0].props.drop[1]: must be a non-empty string");
     FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'c','props':{'drop':'card'}}]}",
@@ -1408,6 +1411,10 @@ static void test_drag_and_drop(void)
          "ops[0].props.drag_label: must be a string");
     /* A failed list leaves the one before. */
     CHECK(value("c", HUD_KEY_DROP) && value("c", HUD_KEY_DROP)->as.string.len == 0);
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'d','props':{'drop':['hud.files','card']}}]}",
+       "{'revision':19}");
+    kinds = value("d", HUD_KEY_DROP);
+    CHECK(kinds && kinds->as.string.len == 15 && memcmp(kinds->as.string.data, "hud.files\0card\0", 15) == 0);
 
     /* A source or target needs an ID, wherever it is given; null needs none. */
     FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'list','node':{'type':'box','drag':'card'}}]}",
@@ -1416,7 +1423,7 @@ static void test_drag_and_drop(void)
          "ops[0].node.drop: needs the node to have an id");
     OK("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'list','node':{'drop':['x'],'type':'box','id':'e'}},"
                      "{'op':'insert','parent':'list','node':{'type':'box','drag':null,'drop':null}}]}",
-       "{'revision':21}");
+       "{'revision':22}");
     CHECK(value("e", HUD_KEY_DROP));
 
     /* drop_between is only on rows and columns. */
@@ -1444,7 +1451,7 @@ static void test_drag_and_drop(void)
              "'kind':'card','source':'a','action':'move'}}", (int)revision);
     EVENT(session_drop(session, node("main", "c"), a, false, node("main", "d"), false), line);
     /* The last child without an ID is the end. */
-    OK("view.patch", "{'window':'main','ops':[{'op':'remove','node':'e'},{'op':'remove','node':'d'}]}", "{'revision':23}");
+    OK("view.patch", "{'window':'main','ops':[{'op':'remove','node':'e'},{'op':'remove','node':'d'}]}", "{'revision':24}");
     hud_handle last = store_first_child(store, list);
     while (store_exists(store, store_next_sibling(store, last)))
         last = store_next_sibling(store, last);
@@ -1454,8 +1461,23 @@ static void test_drag_and_drop(void)
              "'kind':'card','source':'a','before':null,'action':'move'}}", (int)revision);
     EVENT(session_drop(session, list, a, true, last, false), line);
 
+    /* Files from another program: their paths in place of a source, and
+       always copied. */
+    static const hud_str paths[] = {{"/tmp/a b", 8}, {"C:\\x\\caf\xC3\xA9 100%", 15}, {"/\"q\"/", 5}};
+    snprintf(line, sizeof line,
+             "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':%d,'node':'list','type':'drop',"
+             "'kind':'hud.files','paths':['/tmp/a b','C:\\\\x\\\\caf\xC3\xA9 100%%','/\\'q\\'/'],'before':'c',"
+             "'action':'copy'}}", (int)revision);
+    EVENT(session_drop_files(session, list, true, unnamed, paths, 3), line);
+    snprintf(line, sizeof line,
+             "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':%d,'node':'c','type':'drop',"
+             "'kind':'hud.files','paths':['/tmp/a b'],'action':'copy'}}", (int)revision);
+    EVENT(session_drop_files(session, node("main", "c"), false, unnamed, paths, 1), line);
+    EVENT(session_drop_files(session, list, false, HUD_NO_HANDLE, paths, 0), "");
+    EVENT(session_drop_files(session, HUD_NO_HANDLE, false, HUD_NO_HANDLE, paths, 1), "");
+
     /* Nothing if either is gone, or the source no longer drags. */
-    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'drag':null}}]}", "{'revision':24}");
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'drag':null}}]}", "{'revision':25}");
     EVENT(session_drop(session, list, a, false, HUD_NO_HANDLE, false), "");
     EVENT(session_drop(session, HUD_NO_HANDLE, a, false, HUD_NO_HANDLE, false), "");
     EVENT(session_drop(session, list, HUD_NO_HANDLE, false, HUD_NO_HANDLE, false), "");

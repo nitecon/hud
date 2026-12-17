@@ -500,20 +500,20 @@ hud_str session_open_changed(hud_session *s, hud_handle node, bool open)
     return protocol_finish(s->writer);
 }
 
-hud_str session_drop(hud_session *s, hud_handle target, hud_handle source, bool between, hud_handle before,
-                     bool copy)
+/* Writes a drop event on the target up to its kind. */
+static void begin_drop(hud_session *s, hud_handle target, hud_value kind)
 {
-    const hud_value *kind = store_get(s->store, source, HUD_KEY_DRAG);
-    if (!store_exists(s->store, target) || !kind || kind->type != HUD_VALUE_STRING)
-        return (hud_str){"", 0};
     begin_event(s, store_root(s->store, target));
     protocol_key(s->writer, HUD_STR("node"));
     protocol_value(s->writer, hud_string(store_id(s->store, target)));
     write_type(s, HUD_STR("drop"));
     protocol_key(s->writer, HUD_STR("kind"));
-    protocol_value(s->writer, *kind);
-    protocol_key(s->writer, HUD_STR("source"));
-    protocol_value(s->writer, hud_string(store_id(s->store, source)));
+    protocol_value(s->writer, kind);
+}
+
+/* Ends a drop event with where it lands and its action. */
+static hud_str end_drop(hud_session *s, bool between, hud_handle before, bool copy)
+{
     if (between) {
         /* A child without an ID is named by the next one with one. */
         while (store_exists(s->store, before) && !store_id(s->store, before).len)
@@ -525,6 +525,30 @@ hud_str session_drop(hud_session *s, hud_handle target, hud_handle source, bool 
     protocol_value(s->writer, hud_string(copy ? HUD_STR("copy") : HUD_STR("move")));
     protocol_end_object(s->writer);
     return protocol_finish(s->writer);
+}
+
+hud_str session_drop(hud_session *s, hud_handle target, hud_handle source, bool between, hud_handle before,
+                     bool copy)
+{
+    const hud_value *kind = store_get(s->store, source, HUD_KEY_DRAG);
+    if (!store_exists(s->store, target) || !kind || kind->type != HUD_VALUE_STRING)
+        return (hud_str){"", 0};
+    begin_drop(s, target, *kind);
+    protocol_key(s->writer, HUD_STR("source"));
+    protocol_value(s->writer, hud_string(store_id(s->store, source)));
+    return end_drop(s, between, before, copy);
+}
+
+hud_str session_drop_files(hud_session *s, hud_handle target, bool between, hud_handle before, const hud_str *paths,
+                           size_t count)
+{
+    if (!store_exists(s->store, target) || !count)
+        return (hud_str){"", 0};
+    begin_drop(s, target, hud_string(HUD_STR(HUD_KIND_FILES)));
+    protocol_key(s->writer, HUD_STR("paths"));
+    protocol_strings(s->writer, paths, count);
+    /* The files stay where they are: a program told they moved may delete them. */
+    return end_drop(s, between, before, true);
 }
 
 hud_str session_close_requested(hud_session *s, hud_handle window)

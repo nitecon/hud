@@ -174,8 +174,8 @@ target_link_libraries(hal INTERFACE base)
 
 if(WIN32)
   hud_module(hal/win32 hal)
-  target_link_libraries(win32 PRIVATE user32 gdi32 shell32 dwmapi)
-  target_link_libraries(test_win32 PRIVATE user32 gdi32 shell32 dwmapi)
+  target_link_libraries(win32 PRIVATE user32 gdi32 shell32 dwmapi ole32 uuid)
+  target_link_libraries(test_win32 PRIVATE user32 gdi32 shell32 dwmapi ole32 uuid)
 endif()
 
 # libX11 is loaded at run time, so the build needs neither it nor its headers.

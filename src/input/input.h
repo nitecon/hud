@@ -51,10 +51,11 @@ hud_handle input_hit(const struct hud_store *store, const hud_placed *placed, si
 hud_handle input_drag_source(const struct hud_store *store, const hud_placed *placed, size_t count, float x,
                              float y);
 
-/* Where the source, dragged to x, y, would be dropped: from the topmost node
-   there upwards, the first whose drop lists the source's kind, leaving out
-   the source and everything in it. HUD_NO_HANDLE if there is none. */
+/* Where something of the kind, dragged to x, y, would be dropped: from the
+   topmost node there upwards, the first whose drop lists the kind, leaving
+   out the source and everything in it. The source is HUD_NO_HANDLE for
+   files from another program. HUD_NO_HANDLE if there is none. */
 hud_handle input_drop_target(const struct hud_store *store, const hud_placed *placed, size_t count, float x,
-                             float y, hud_handle source);
+                             float y, hud_str kind, hud_handle source);
 
 #endif

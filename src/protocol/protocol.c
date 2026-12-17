@@ -352,6 +352,14 @@ void protocol_value(protocol_writer *writer, hud_value value)
     add_value(writer, json);
 }
 
+void protocol_strings(protocol_writer *writer, const hud_str *strings, size_t count)
+{
+    yyjson_mut_val *list = yyjson_mut_arr(writer->doc);
+    for (size_t i = 0; i < count; i++)
+        yyjson_mut_arr_append(list, copy_string(writer, strings[i]));
+    add_value(writer, list);
+}
+
 void protocol_base64(protocol_writer *writer, const uint8_t *bytes, size_t len)
 {
     static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

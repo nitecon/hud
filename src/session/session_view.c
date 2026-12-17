@@ -150,15 +150,16 @@ static bool set_shadow(hud_session *s, hud_handle node, const protocol_json *jso
     return true;
 }
 
-/* Checks a kind of drag. The path names it. */
-static bool check_kind(hud_session *s, hud_value value)
+/* Checks a kind of drag. A target may also take files from other programs.
+   The path names it. */
+static bool check_kind(hud_session *s, hud_value value, bool target)
 {
     if (!session_is_name(value))
         return session_fail(s, SESSION_NAME);
     hud_str kind = value.as.string;
     if (memchr(kind.data, 0, kind.len))
         return session_fail(s, "must not contain a NUL character");
-    if (kind.len >= 4 && memcmp(kind.data, "hud.", 4) == 0)
+    if (kind.len >= 4 && memcmp(kind.data, "hud.", 4) == 0 && !(target && hud_str_equal(kind, HUD_STR(HUD_KIND_FILES))))
         return session_fail_quoted(s, "kinds starting with \"hud.\" are reserved for hud: ", kind);
     return true;
 }
@@ -183,7 +184,7 @@ static bool set_kinds(hud_session *s, hud_handle node, const protocol_json *json
     for (size_t i = 0; ok && protocol_next(&items, &key, &item); i++) {
         size_t mark = session_path_index(s, i);
         hud_value kind = protocol_scalar(item);
-        ok = protocol_kind_of(item) == PROTOCOL_SCALAR ? check_kind(s, kind) : session_fail(s, SESSION_NAME);
+        ok = protocol_kind_of(item) == PROTOCOL_SCALAR ? check_kind(s, kind, true) : session_fail(s, SESSION_NAME);
         if (ok) {
             kinds = hud_realloc(kinds, len + kind.as.string.len + 1, 1);
             memcpy(kinds + len, kind.as.string.data, kind.as.string.len);
@@ -258,7 +259,7 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
                 return session_fail(s, "must be a number from 0 to 1");
             break;
         case HUD_PROPERTY_KIND:
-            if (!check_kind(s, value))
+            if (!check_kind(s, value, false))
                 return false;
             break;
         case HUD_PROPERTY_AREA:

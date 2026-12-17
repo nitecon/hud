@@ -280,6 +280,8 @@ static void handler(void *context, const hal_event *e)
         t.ended = true;
         p->stop();
         break;
+    default:
+        CHECK(false);
     }
 }
 
@@ -604,6 +606,191 @@ static void test_wake(void)
     fclose(in);
 }
 
+/* Files dragged in from another program. The test calls the view's
+   dragging methods as AppKit would, outside the handler, with a stand-in
+   for the drag and a pasteboard of its own, so no real drag takes place. */
+@interface TestDrag : NSObject
+@property NSPoint draggingLocation; /* in the window */
+@property NSDragOperation draggingSourceOperationMask;
+@property NSPasteboard *draggingPasteboard;
+@end
+
+@implementation TestDrag
+@end
+
+static struct {
+    int write;
+    hal_window *window;
+    NSWindow *ns;
+    hal_cursor answer; /* what the handler asks for while files move */
+    bool close_on_move;
+    int moves, leaves, drops;
+    float x, y;
+    char paths[2048]; /* the last drop's, each followed by | */
+    bool scheduled, checked, ended;
+} f;
+
+/* A drag at x, y in the content, of these objects, that the source lets be
+   copied or not. */
+static id<NSDraggingInfo> drag_of(NSArray *objects, double x, double y, bool copy)
+{
+    TestDrag *drag = [[TestDrag alloc] init];
+    drag.draggingLocation = [f.ns.contentView convertPoint:NSMakePoint(x, y) toView:nil];
+    drag.draggingSourceOperationMask = copy ? NSDragOperationEvery : NSDragOperationMove;
+    drag.draggingPasteboard = [NSPasteboard pasteboardWithUniqueName];
+    [drag.draggingPasteboard clearContents];
+    CHECK([drag.draggingPasteboard writeObjects:objects]);
+    return (id<NSDraggingInfo>)drag;
+}
+
+static void move_drag(id<NSDraggingInfo> drag, double x, double y)
+{
+    ((TestDrag *)drag).draggingLocation = [f.ns.contentView convertPoint:NSMakePoint(x, y) toView:nil];
+}
+
+static void forget(id<NSDraggingInfo> drag)
+{
+    [drag.draggingPasteboard releaseGlobally];
+}
+
+static void check_files(void)
+{
+    NSView<NSDraggingDestination> *view = (NSView<NSDraggingDestination> *)f.ns.contentView;
+    CHECK([view.registeredDraggedTypes containsObject:NSPasteboardTypeFileURL]);
+    NSURL *one = [NSURL fileURLWithPath:@"/tmp/a.txt"];
+
+    /* Text and other URLs without files are refused, and the handler hears
+       nothing of them. */
+    id<NSDraggingInfo> text = drag_of(@[ @"text", [NSURL URLWithString:@"https://example.com/x"] ], 10, 20, true);
+    CHECK([view draggingEntered:text] == NSDragOperationNone);
+    CHECK([view draggingUpdated:text] == NSDragOperationNone);
+    [view draggingExited:text];
+    forget(text);
+    /* Files the source would only move are refused too. */
+    id<NSDraggingInfo> moved = drag_of(@[ one ], 10, 20, false);
+    CHECK([view draggingEntered:moved] == NSDragOperationNone);
+    [view draggingExited:moved];
+    forget(moved);
+    CHECK(f.moves == 0 && f.leaves == 0);
+
+    /* The cursor the handler asks for is the answer, and it is always a
+       copy. Leaving is told, once. */
+    id<NSDraggingInfo> drag = drag_of(@[ one ], 10, 20, true);
+    f.answer = HAL_CURSOR_NOT_ALLOWED;
+    CHECK([view draggingEntered:drag] == NSDragOperationNone);
+    CHECK(f.moves == 1 && same(f.x, 10) && same(f.y, 20));
+    f.answer = HAL_CURSOR_COPY;
+    move_drag(drag, 30, 40);
+    CHECK([view draggingUpdated:drag] == NSDragOperationCopy);
+    CHECK(f.moves == 2 && same(f.x, 30) && same(f.y, 40));
+    f.answer = HAL_CURSOR_MOVE;
+    CHECK([view draggingUpdated:drag] == NSDragOperationCopy);
+    [view draggingExited:drag];
+    [view draggingEnded:drag];
+    CHECK(f.moves == 3 && f.leaves == 1);
+    forget(drag);
+
+    /* Several files and a folder, with spaces, accents and percent signs,
+       in their form on disk. Other URLs are left out. */
+    NSArray<NSString *> *names = @[ @"/tmp/My Files/caf\u00e9 100%.txt", @"/tmp/folder" ];
+    drag = drag_of(@[ [NSURL fileURLWithPath:names[0]], [NSURL URLWithString:@"https://example.com/x"],
+                      [NSURL fileURLWithPath:names[1] isDirectory:YES] ], 10, 20, true);
+    f.answer = HAL_CURSOR_COPY;
+    CHECK([view draggingEntered:drag] == NSDragOperationCopy);
+    move_drag(drag, 50, 60);
+    CHECK([view performDragOperation:drag]);
+    [view draggingEnded:drag];
+    char want[1024];
+    snprintf(want, sizeof want, "%s|%s|", names[0].fileSystemRepresentation, names[1].fileSystemRepresentation);
+    CHECK(f.drops == 1 && f.leaves == 1 && same(f.x, 50) && same(f.y, 60) && strcmp(f.paths, want) == 0);
+    forget(drag);
+
+    /* Without a file left, a drop is a leave. */
+    drag = drag_of(@[ one ], 10, 20, true);
+    CHECK([view draggingEntered:drag] == NSDragOperationCopy);
+    [drag.draggingPasteboard clearContents];
+    CHECK(![view performDragOperation:drag]);
+    CHECK(f.drops == 1 && f.leaves == 2);
+    forget(drag);
+
+    /* The handler closing the window, and AppKit calling on after it closed. */
+    drag = drag_of(@[ one ], 10, 20, true);
+    f.close_on_move = true;
+    CHECK([view draggingEntered:drag] == NSDragOperationNone);
+    CHECK(!f.ns.visible);
+    CHECK([view draggingUpdated:drag] == NSDragOperationNone);
+    CHECK(![view performDragOperation:drag]);
+    [view draggingExited:drag];
+    CHECK(f.moves == 6 && f.drops == 1 && f.leaves == 2);
+    forget(drag);
+    f.checked = true;
+    close(f.write); /* the end of the input */
+}
+
+static void files_handler(void *context, const hal_event *e)
+{
+    CHECK(context == &f);
+    switch (e->type) {
+    case HAL_INPUT:
+        f.window = p->window_open(node, HUD_STR("hud test_macos files"), 300, 200, true);
+        CHECK(f.window);
+        for (NSWindow *window in NSApp.windows)
+            if ([window.title isEqualToString:@"hud test_macos files"])
+                f.ns = window;
+        CHECK(f.ns);
+        break;
+    case HAL_PAINT:
+        if (!f.scheduled)
+            soon(^{
+                check_files();
+            });
+        f.scheduled = true;
+        break;
+    case HAL_FILES_MOVE:
+        f.moves++;
+        f.x = e->x;
+        f.y = e->y;
+        p->window_cursor(f.window, f.answer);
+        if (f.close_on_move)
+            p->window_close(f.window);
+        break;
+    case HAL_FILES_LEAVE:
+        f.leaves++;
+        p->window_cursor(f.window, HAL_CURSOR_ARROW);
+        break;
+    case HAL_FILES_DROP: {
+        f.drops++;
+        f.x = e->x;
+        f.y = e->y;
+        size_t len = 0;
+        for (size_t i = 0; i < e->path_count; i++) {
+            CHECK(len + e->paths[i].len + 1 < sizeof f.paths);
+            memcpy(f.paths + len, e->paths[i].data, e->paths[i].len);
+            len += e->paths[i].len;
+            f.paths[len++] = '|';
+        }
+        f.paths[len] = 0;
+        p->window_cursor(f.window, HAL_CURSOR_ARROW);
+        break;
+    }
+    case HAL_INPUT_ENDED:
+        f.ended = true;
+        p->stop();
+        break;
+    default:
+        break;
+    }
+}
+
+static void test_files(void)
+{
+    FILE *in = pipe_input(&f.write);
+    put(f.write, "x");
+    CHECK(p->run(in, files_handler, NULL, &f));
+    CHECK(f.ended && f.checked);
+    fclose(in);
+}
+
 static void *watchdog(void *unused)
 {
     (void)unused;
@@ -639,6 +826,7 @@ int main(void)
         test_read_fails();
         test_no_title_bar();
         test_wake();
+        test_files();
     }
     return 0;
 }

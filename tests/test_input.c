@@ -370,6 +370,8 @@ static void set_string(hud_handle node, uint16_t key, const char *data, size_t l
    panel cut off at the list's rounded corner takes cards too. */
 static void test_drag_and_drop(void)
 {
+#define CARD HUD_STR("card")
+#define FILES HUD_STR(HUD_KIND_FILES)
     bool drag;
     s = store_new();
     count = 0;
@@ -381,7 +383,7 @@ static void test_drag_and_drop(void)
     hud_handle other = add(list, PANEL, 0, 50, 100, 50);
     hud_handle corner = add(list, PANEL, 150, 0, 50, 50);
     placed[count - 1].clip = 0;
-    hud_handle raised = add(window, BOX, 120, 60, 40, 40);
+    add(window, BOX, 120, 60, 40, 40);
     store_set(s, list, HUD_KEY_RADIUS, hud_number(20));
     set_string(card, HUD_KEY_DRAG, "card", 4);
     set_string(other, HUD_KEY_DRAG, "card", 4);
@@ -408,39 +410,46 @@ static void test_drag_and_drop(void)
 
     /* The target is the first from the topmost node up whose drop lists the
        kind, leaving out the source and what is in it. */
-    SAME(input_drop_target(s, placed, count, 50, 70, card), list);
-    SAME(input_drop_target(s, placed, count, 20, 20, card), list);
-    SAME(input_drop_target(s, placed, count, 60, 20, card), list);
+    SAME(input_drop_target(s, placed, count, 50, 70, CARD, card), list);
+    SAME(input_drop_target(s, placed, count, 20, 20, CARD, card), list);
+    SAME(input_drop_target(s, placed, count, 60, 20, CARD, card), list);
     set_string(inside, HUD_KEY_DROP, "card\0", 5);
-    SAME(input_drop_target(s, placed, count, 60, 20, card), list);
-    SAME(input_drop_target(s, placed, count, 60, 20, other), inside);
+    SAME(input_drop_target(s, placed, count, 60, 20, CARD, card), list);
+    SAME(input_drop_target(s, placed, count, 60, 20, CARD, other), inside);
     set_string(card, HUD_KEY_DROP, "card\0", 5);
-    SAME(input_drop_target(s, placed, count, 20, 20, card), list);
-    SAME(input_drop_target(s, placed, count, 20, 20, other), card);
+    SAME(input_drop_target(s, placed, count, 20, 20, CARD, card), list);
+    SAME(input_drop_target(s, placed, count, 20, 20, CARD, other), card);
 
     /* A raised node over the list hides it, and where its rounded corner
        cuts off a node, the node is not there. */
-    SAME(input_drop_target(s, placed, count, 130, 70, card), NONE);
-    SAME(input_drop_target(s, placed, count, 110, 70, card), list);
+    SAME(input_drop_target(s, placed, count, 130, 70, CARD, card), NONE);
+    SAME(input_drop_target(s, placed, count, 110, 70, CARD, card), list);
     set_string(corner, HUD_KEY_DROP, "card\0", 5);
-    SAME(input_drop_target(s, placed, count, 170, 20, card), corner);
-    SAME(input_drop_target(s, placed, count, 198, 2, card), list); /* the panel is not there */;
+    SAME(input_drop_target(s, placed, count, 170, 20, CARD, card), corner);
+    SAME(input_drop_target(s, placed, count, 198, 2, CARD, card), list); /* the panel is not there */;
 
-    /* Another kind, an empty list, no list, no pointer, and a source without
-       drag accept nothing. */
-    set_string(other, HUD_KEY_DRAG, "car", 3);
-    SAME(input_drop_target(s, placed, count, 110, 20, other), NONE);
-    set_string(other, HUD_KEY_DRAG, "cards", 5);
-    SAME(input_drop_target(s, placed, count, 110, 20, other), NONE);
-    set_string(other, HUD_KEY_DRAG, "card", 4);
-    SAME(input_drop_target(s, placed, count, 110, 20, other), list);
+    /* Another kind, no kind, an empty list, no list, and no pointer accept
+       nothing. */
+    SAME(input_drop_target(s, placed, count, 110, 20, HUD_STR("car"), other), NONE);
+    SAME(input_drop_target(s, placed, count, 110, 20, HUD_STR("cards"), other), NONE);
+    SAME(input_drop_target(s, placed, count, 110, 20, HUD_STR("ard"), other), NONE);
+    SAME(input_drop_target(s, placed, count, 110, 20, (hud_str){"", 0}, other), NONE);
+    SAME(input_drop_target(s, placed, count, 110, 20, CARD, other), list);
     set_string(list, HUD_KEY_DROP, "", 0);
-    SAME(input_drop_target(s, placed, count, 110, 20, other), NONE);
+    SAME(input_drop_target(s, placed, count, 110, 20, CARD, other), NONE);
     store_set(s, list, HUD_KEY_DROP, hud_none());
-    SAME(input_drop_target(s, placed, count, 110, 20, other), NONE);
-    SAME(input_drop_target(s, placed, count, 300, 20, other), NONE);
-    SAME(input_drop_target(s, placed, count, 170, 20, raised), NONE);
-    SAME(input_drop_target(s, placed, count, 170, 20, NONE), NONE);
+    SAME(input_drop_target(s, placed, count, 110, 20, CARD, other), NONE);
+    SAME(input_drop_target(s, placed, count, 300, 20, CARD, other), NONE);
+
+    /* Files from another program have no source, so nothing is left out,
+       and only nodes that list their kind take them. */
+    set_string(list, HUD_KEY_DROP, "card\0" HUD_KIND_FILES "\0", 15);
+    SAME(input_drop_target(s, placed, count, 20, 20, FILES, NONE), list);
+    SAME(input_drop_target(s, placed, count, 20, 20, CARD, NONE), card);
+    set_string(card, HUD_KEY_DROP, HUD_KIND_FILES "\0", 10);
+    SAME(input_drop_target(s, placed, count, 20, 20, FILES, NONE), card);
+    SAME(input_drop_target(s, placed, count, 110, 20, FILES, NONE), list);
+    SAME(input_drop_target(s, placed, count, 130, 70, FILES, NONE), NONE);
     store_free(s);
 }
 

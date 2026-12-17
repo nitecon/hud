@@ -339,6 +339,7 @@ typedef struct {
     bool failed;       /* HAL_INPUT_ENDED */
     bool hit;          /* instead of an event, asks hit at x, y and checks it gives part */
     hal_part part;
+    const char *paths[4]; /* HAL_FILES_DROP, up to the first NULL */
 } step;
 
 struct hal_window {
@@ -381,9 +382,15 @@ static bool fake_run(FILE *in, hal_handler handler, hal_hit hit, void *context)
             }
             continue;
         }
+        hud_str paths[4];
+        size_t path_count = 0;
+        while (path_count < 4 && s->paths[path_count]) {
+            paths[path_count] = (hud_str){s->paths[path_count], strlen(s->paths[path_count])};
+            path_count++;
+        }
         hal_event e = {.type = s->type, .failed = s->failed, .width = s->width, .height = s->height,
                        .scale = s->scale, .maximized = s->maximized, .x = s->x, .y = s->y, .time = s->time,
-                       .copy = s->copy};
+                       .copy = s->copy, .paths = paths, .path_count = path_count};
         if (s->type == HAL_INPUT) {
             snprintf(text, sizeof text, "%s", s->input);
             unquote(text);
@@ -1087,6 +1094,164 @@ static void test_platform_drag_picture(void)
     CHECK(pixel_near(w, 300, 120, 0, 255, 0)); /* no outline */
 }
 
+/* Files from another program, over the drop view where the list and the
+   bin take them as well, but not the inner panel. */
+#define FILES_PATCH "{'jsonrpc':'2.0','id':4,'method':'view.patch','params':{'window':'main','ops':[" \
+    "{'op':'set','node':'list','props':{'drop':['item','hud.files']}},{'op':'set','node':'bin','props':{'drop':['hud.files']}}]}}\n"
+#define FILES_START INPUT(INIT DND_OPEN DND_VIEW FILES_PATCH), \
+    {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1}
+#define FILES_DROP(px, py, ...) {.type = HAL_FILES_DROP, .window = 0, .x = px, .y = py, .paths = {__VA_ARGS__}}
+#define FILES(rev, target, paths, rest) "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':" #rev \
+    ",'node':'" target "','type':'drop','kind':'hud.files','paths':[" paths "]" rest ",'action':'copy'}}\n"
+#define FILES_REPLY INIT_REPLY DND_REPLY "{'jsonrpc':'2.0','id':4,'result':{'revision':79}}\n"
+
+/* Each run ends with files over x, y after a paint, and returns the window. */
+static hal_window *files_at(float x, float y)
+{
+    const step steps[] = {
+        FILES_START,
+        AT(HAL_FILES_MOVE, 0, x, y),
+        ON(HAL_PAINT, 0),
+        ENDED,
+    };
+    CHECK(run_fake(steps, sizeof steps / sizeof *steps) == 0);
+    return &fake_windows[0];
+}
+
+/* The platform is told by the cursor whether files can be dropped, and the
+   target is marked as for a drag, without a picture of what is dragged. */
+static void test_platform_files_over(void)
+{
+    hal_window *w = files_at(400, 300);
+    CHECK(w->cursor == HAL_CURSOR_NOT_ALLOWED);
+    CHECK(pixel_near(w, 100, 20, 255, 0, 0)); /* nothing faded */
+    w = files_at(230, 20);
+    CHECK(w->cursor == HAL_CURSOR_COPY); /* the bin, through the inner panel */
+    CHECK(pixel_near(w, 221, 120, 30, 130, 188) && pixel_near(w, 223, 120, 0, 255, 0));
+    CHECK(pixel_near(w, 100, 20, 255, 0, 0) && pixel_near(w, 400, 300, 255, 255, 255));
+    w = files_at(100, 150);
+    CHECK(w->cursor == HAL_CURSOR_COPY);
+    CHECK(pixel_near(w, 100, 159, 81, 130, 239) && pixel_near(w, 100, 161, 255, 255, 255));
+    w = files_at(300, 250); /* deep takes items only */
+    CHECK(w->cursor == HAL_CURSOR_NOT_ALLOWED);
+
+    /* Leaving removes the mark, and the cursor is the content's again. */
+    static const step leave[] = {
+        FILES_START,
+        AT(HAL_FILES_MOVE, 0, 230, 20),
+        ON(HAL_PAINT, 0),
+        ON(HAL_FILES_LEAVE, 0),
+        ON(HAL_PAINT, 0),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(leave, FILES_REPLY) == 0);
+    w = &fake_windows[0];
+    CHECK(w->cursor == HAL_CURSOR_ARROW && w->presents == 2);
+    CHECK(pixel_near(w, 221, 120, 0, 255, 0));
+}
+
+/* A drop on a target sends the paths, always as a copy, also where a drag
+   of the window's own would change nothing. Elsewhere, or without paths,
+   nothing is sent. */
+static void test_platform_files_drop(void)
+{
+    static const step steps[] = {
+        FILES_START,
+        AT(HAL_FILES_MOVE, 0, 230, 20),
+        FILES_DROP(230, 20, "/tmp/a b", "C:\\caf\xC3\xA9 100%"),
+        AT(HAL_FILES_MOVE, 0, 100, 150),
+        FILES_DROP(100, 195, "/x/"),
+        FILES_DROP(400, 300, "/y"),
+        FILES_DROP(100, 150),
+        FILES_DROP(300, 250, "/z"),
+        /* After a drag of a, before b lands where a was. */
+        DRAG(100, 20, 100, 150),
+        FILES_DROP(100, 30, "/w"),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(steps, FILES_REPLY FILES(79, "bin", "'/tmp/a b','C:\\\\caf\xC3\xA9 100%'", "")
+                                FILES(79, "list", "'/x/'", ",'before':null")
+                                DROP(79, "list", "a", BEFORE("e")) FILES(79, "list", "'/w'", ",'before':'b'")) == 0);
+    CHECK(fake_windows[0].cursor == HAL_CURSOR_ARROW);
+
+    /* The view changing under them, and the window closing, with a second
+       window that sees none of it. */
+    static const step changes[] = {
+        FILES_START,
+        INPUT("{'jsonrpc':'2.0','id':5,'method':'window.open','params':{'window':'other','title':'O','width':100,'height':100}}\n"),
+        AT(HAL_FILES_MOVE, 0, 230, 20),
+        INPUT("{'jsonrpc':'2.0','id':6,'method':'view.patch','params':{'window':'main','ops':[{'op':'remove','node':'bin'}]}}\n"),
+        ON(HAL_PAINT, 0),
+        FILES_DROP(230, 20, "/a"),
+        AT(HAL_FILES_MOVE, 0, 100, 150),
+        INPUT(DND_VIEW),
+        FILES_DROP(100, 150, "/b"),
+        AT(HAL_FILES_MOVE, 0, 100, 150),
+        INPUT("{'jsonrpc':'2.0','id':7,'method':'window.close','params':{'window':'main'}}\n"),
+        FILES_DROP(100, 150, "/c"),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(changes, FILES_REPLY "{'jsonrpc':'2.0','id':5,'result':{'revision':4}}\n"
+                                  "{'jsonrpc':'2.0','id':6,'result':{'revision':80}}\n"
+                                  "{'jsonrpc':'2.0','id':3,'result':{'revision':153}}\n"
+                                  "{'jsonrpc':'2.0','id':7,'result':{}}\n") == 0);
+    CHECK(fake_windows[1].cursors == 0 && fake_windows[1].repaints == 0);
+}
+
+/* Files coming in end the window's own press and drag, so the release
+   after them clicks nothing and drops nothing, and leave nothing hovered.
+   The pointer coming back ends files whose end was missed. */
+static void test_platform_files_press(void)
+{
+    static const step pressed[] = {
+        FILES_START,
+        AT(HAL_POINTER_MOVE, 0, 400, 20),
+        AT(HAL_POINTER_DOWN, 0, 400, 20),
+        AT(HAL_FILES_MOVE, 0, 230, 20),
+        ON(HAL_FILES_LEAVE, 0),
+        AT(HAL_POINTER_UP, 0, 230, 20),
+        AT(HAL_POINTER_DOWN, 0, 100, 20),
+        AT(HAL_POINTER_MOVE, 0, 230, 80),
+        AT(HAL_FILES_MOVE, 0, 230, 20),
+        AT(HAL_POINTER_UP, 0, 230, 80),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(pressed, FILES_REPLY) == 0);
+
+    /* Hover shows on window_buttons. */
+#define BUTTONS_START INPUT(INIT OPEN BAR_VIEW), {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1}
+    static const step plain[] = {BUTTONS_START, ON(HAL_PAINT, 0), ENDED};
+    run_fake(plain, sizeof plain / sizeof *plain);
+    size_t size = 480 * 320 * sizeof(uint32_t);
+    uint32_t *normal = malloc(size);
+    CHECK(normal);
+    memcpy(normal, fake_windows[0].image, size);
+    static const step hovered[] = {BUTTONS_START, AT(HAL_POINTER_MOVE, 0, 360, 16), ON(HAL_PAINT, 0), ENDED};
+    run_fake(hovered, sizeof hovered / sizeof *hovered);
+    CHECK(memcmp(fake_windows[0].image, normal, size) != 0);
+    static const step left[] = {
+        BUTTONS_START,
+        AT(HAL_POINTER_MOVE, 0, 360, 16),
+        AT(HAL_FILES_MOVE, 0, 360, 16),
+        ON(HAL_FILES_LEAVE, 0),
+        ON(HAL_PAINT, 0),
+        ENDED,
+    };
+    run_fake(left, sizeof left / sizeof *left);
+    CHECK(memcmp(fake_windows[0].image, normal, size) == 0);
+    free(normal);
+
+    static const step missed[] = {
+        FILES_START,
+        AT(HAL_FILES_MOVE, 0, 230, 20),
+        AT(HAL_POINTER_MOVE, 0, 10, 300),
+        ON(HAL_PAINT, 0),
+        ENDED,
+    };
+    run_fake(missed, sizeof missed / sizeof *missed);
+    CHECK(pixel_near(&fake_windows[0], 221, 120, 0, 255, 0) && fake_windows[0].cursor == HAL_CURSOR_ARROW);
+}
+
 /* Escape during a handle's drag puts back the size from before it. The
    handle wins over the section it is on, which can be dragged and dropped
    on the body. */
@@ -1367,6 +1532,26 @@ static void test_platform_open_drag(void)
     CHECK(RUN_OPEN(steps, OPEN_REPLIES OPENED("rail", "true")) == 0);
 }
 
+/* Files resting on a section that opens on hover open it, and it closes
+   after they leave. */
+static void test_platform_files_open(void)
+{
+    static const step steps[] = {
+        OPEN_START,
+        TIMED(HAL_FILES_MOVE, 20, 100, 1.1),
+        TIMED(HAL_PAINT, 0, 0, 1.2),
+        TIMED(HAL_PAINT, 0, 0, 1.36),
+        TIMED(HAL_PAINT, 0, 0, 1.6),
+        TIMED(HAL_FILES_LEAVE, 0, 0, 2),
+        TIMED(HAL_PAINT, 0, 0, 2.3),
+        TIMED(HAL_PAINT, 0, 0, 2.4),
+        TIMED(HAL_PAINT, 0, 0, 2.6),
+        ENDED,
+    };
+    CHECK(RUN_OPEN(steps, OPEN_REPLIES OPENED("rail", "true") SIZED("rail", 160, MOVING) OPENED("rail", "false")
+                              SIZED("rail", 40, MOVING)) == 0);
+}
+
 /* A press outside an open overlay closes it, and still does what it does.
    One inside it, or on its handle, does not, nor does one outside a
    displacing section. Escape closes it, after cancelling a drag of its
@@ -1522,11 +1707,15 @@ int main(void)
     test_platform_handle_header();
     test_platform_drop();
     test_platform_drag_picture();
+    test_platform_files_over();
+    test_platform_files_drop();
+    test_platform_files_press();
     test_platform_handle_escape();
     test_platform_open_host();
     test_platform_open_changes();
     test_platform_open_hover();
     test_platform_open_drag();
+    test_platform_files_open();
     test_platform_open_overlay();
     test_platform_open_snapshot();
     test_platform_windows();

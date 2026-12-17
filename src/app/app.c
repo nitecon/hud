@@ -29,17 +29,27 @@ static size_t index_of(const hud_placed *placed, size_t count, hud_handle node)
     return i;
 }
 
+hud_str app_drag_kind(app *a, const app_window *w)
+{
+    if (w->files)
+        return HUD_STR(HUD_KIND_FILES);
+    const hud_value *kind = store_get(a->store, w->source, HUD_KEY_DRAG);
+    return kind && kind->type == HUD_VALUE_STRING ? kind->as.string : (hud_str){"", 0};
+}
+
 app_drop app_drop_at(app *a, const app_window *w, const hud_placed *placed, size_t count)
 {
-    app_drop d = {.target = input_drop_target(a->store, placed, count, w->x, w->y, w->source)};
+    /* Files have no source here. */
+    hud_handle source = w->files ? HUD_NO_HANDLE : w->source;
+    app_drop d = {.target = input_drop_target(a->store, placed, count, w->x, w->y, app_drag_kind(a, w), source)};
     d.index = index_of(placed, count, d.target);
     const hud_value *between = store_get(a->store, d.target, HUD_KEY_DROP_BETWEEN);
     d.between = between && between->type == HUD_VALUE_BOOL && between->as.boolean;
     if (!d.between)
         return d;
     d.before = layout_drop_before(a->layout, d.index, w->x, w->y, &d.line);
-    if (hud_handle_equal(store_parent(a->store, w->source), d.target) &&
-        (hud_handle_equal(d.before, w->source) || hud_handle_equal(d.before, store_next_sibling(a->store, w->source)))) {
+    if (store_exists(a->store, source) && hud_handle_equal(store_parent(a->store, source), d.target) &&
+        (hud_handle_equal(d.before, source) || hud_handle_equal(d.before, store_next_sibling(a->store, source)))) {
         d.target = HUD_NO_HANDLE;
         d.index = count;
     }
@@ -69,14 +79,16 @@ static bool paint_nodes(app *a, const hud_placed *placed, size_t from, size_t to
 
 /* Paints the window, with its drag if one is under way: the source faded in
    its place, the mark of where it would be dropped, and above everything
-   its copy, or its label, at the pointer. Returns false if the text atlas
+   its copy, or its label, at the pointer. Files from another program get
+   only the mark, as the system draws them. Returns false if the text atlas
    filled up. */
 static bool paint_window(app *a, const app_window *w, const hud_placed *placed, size_t count, float scale)
 {
     paint_begin(a->paint, scale);
-    size_t source = w && w->drag == DRAG_DRAGGING ? index_of(placed, count, w->source) : count;
+    bool files = w && w->files;
+    size_t source = w && w->drag == DRAG_DRAGGING && !files ? index_of(placed, count, w->source) : count;
     bool complete = paint_nodes(a, placed, 0, count, source, DRAGGED_OPACITY);
-    if (source == count)
+    if (source == count && !files)
         return complete;
 
     app_drop drop = app_drop_at(a, w, placed, count);
@@ -84,6 +96,8 @@ static bool paint_window(app *a, const app_window *w, const hud_placed *placed, 
         primitives_draw_drop_line(a->paint, placed, drop.index, drop.line);
     else if (drop.index < count)
         primitives_draw_drop_target(a->store, a->paint, placed, drop.index);
+    if (files)
+        return complete;
 
     const hud_value *label = store_get(a->store, w->source, HUD_KEY_DRAG_LABEL);
     if (label && label->type == HUD_VALUE_STRING) {

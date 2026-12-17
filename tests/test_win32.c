@@ -1,10 +1,13 @@
 /* Runs the Windows backend with a real window and real pipe input. Pointer
    input is posted to the window, so the real mouse is never used. */
 #define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
 #include <windows.h>
 #include <fcntl.h>
 #include <io.h>
+#include <ole2.h>
 #include <shellapi.h>
+#include <shlobj.h>
 
 #include "test.h"
 #include "win32.h"
@@ -217,6 +220,8 @@ static void handler(void *context, const hal_event *e)
         t.ended = true;
         p->stop();
         break;
+    default:
+        CHECK(false);
     }
 }
 
@@ -510,6 +515,319 @@ static void test_wake(void)
     CHECK(p->reduce_motion() == !animate);
 }
 
+/* Files dragged in from another program. The test calls the window's drop
+   target as OLE would, from a timer outside the handler, with a data object
+   of its own, so no real drag takes place. */
+typedef struct {
+    IDataObject object;
+    const wchar_t *files; /* each ended by a NUL, and the list by another; NULL for text only */
+    size_t size;          /* of files, in bytes */
+} data;
+
+static HRESULT STDMETHODCALLTYPE data_query(IDataObject *object, REFIID id, void **out)
+{
+    if (!IsEqualIID(id, &IID_IUnknown) && !IsEqualIID(id, &IID_IDataObject)) {
+        *out = NULL;
+        return E_NOINTERFACE;
+    }
+    *out = object;
+    return S_OK;
+}
+
+/* It lives on the test's stack. */
+static ULONG STDMETHODCALLTYPE data_add_ref(IDataObject *object)
+{
+    (void)object;
+    return 2;
+}
+
+static ULONG STDMETHODCALLTYPE data_release(IDataObject *object)
+{
+    (void)object;
+    return 1;
+}
+
+static bool offers(const data *d, const FORMATETC *format)
+{
+    return d->files && format->cfFormat == CF_HDROP && (format->tymed & TYMED_HGLOBAL);
+}
+
+/* A new DROPFILES each time, as the caller releases it. */
+static HRESULT STDMETHODCALLTYPE data_get(IDataObject *object, FORMATETC *format, STGMEDIUM *medium)
+{
+    const data *d = (const data *)object;
+    if (!offers(d, format))
+        return DV_E_FORMATETC;
+    HGLOBAL global = GlobalAlloc(GHND, sizeof(DROPFILES) + d->size);
+    CHECK(global);
+    DROPFILES *drop = GlobalLock(global);
+    drop->pFiles = sizeof(DROPFILES);
+    drop->fWide = TRUE;
+    memcpy(drop + 1, d->files, d->size);
+    GlobalUnlock(global);
+    *medium = (STGMEDIUM){.tymed = TYMED_HGLOBAL, .hGlobal = global};
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE data_get_here(IDataObject *object, FORMATETC *format, STGMEDIUM *medium)
+{
+    (void)object, (void)format, (void)medium;
+    return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE data_query_get(IDataObject *object, FORMATETC *format)
+{
+    return offers((const data *)object, format) ? S_OK : DV_E_FORMATETC;
+}
+
+static HRESULT STDMETHODCALLTYPE data_canonical(IDataObject *object, FORMATETC *in, FORMATETC *out)
+{
+    (void)object, (void)in;
+    out->ptd = NULL;
+    return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE data_set(IDataObject *object, FORMATETC *format, STGMEDIUM *medium, BOOL release)
+{
+    (void)object, (void)format, (void)medium, (void)release;
+    return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE data_enum(IDataObject *object, DWORD direction, IEnumFORMATETC **out)
+{
+    (void)object, (void)direction;
+    *out = NULL;
+    return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE data_advise(IDataObject *object, FORMATETC *format, DWORD flags, IAdviseSink *sink,
+                                             DWORD *connection)
+{
+    (void)object, (void)format, (void)flags, (void)sink, (void)connection;
+    return OLE_E_ADVISENOTSUPPORTED;
+}
+
+static HRESULT STDMETHODCALLTYPE data_unadvise(IDataObject *object, DWORD connection)
+{
+    (void)object, (void)connection;
+    return OLE_E_ADVISENOTSUPPORTED;
+}
+
+static HRESULT STDMETHODCALLTYPE data_enum_advise(IDataObject *object, IEnumSTATDATA **out)
+{
+    (void)object;
+    *out = NULL;
+    return OLE_E_ADVISENOTSUPPORTED;
+}
+
+static IDataObjectVtbl data_methods = {data_query,     data_add_ref,   data_release, data_get,
+                                       data_get_here,  data_query_get, data_canonical, data_set,
+                                       data_enum,      data_advise,    data_unadvise, data_enum_advise};
+
+static struct {
+    HANDLE write;
+    hal_window *window;
+    HWND hwnd;
+    float scale;
+    hal_cursor answer; /* what the handler asks for while files move */
+    bool close_on_move;
+    int moves, leaves, drops;
+    float x, y;
+    char paths[2048]; /* the last drop's, each followed by | */
+    bool ended;
+} f;
+
+static data files_with(const wchar_t *files, size_t size)
+{
+    return (data){.object = {.lpVtbl = &data_methods}, .files = files, .size = size};
+}
+
+#define FILE_LIST(literal) files_with(literal, sizeof literal)
+
+/* The screen point of the content's pixel. */
+static POINTL screen_point(int x, int y)
+{
+    POINT at = {x, y};
+    ClientToScreen(f.hwnd, &at);
+    return (POINTL){at.x, at.y};
+}
+
+static DWORD enter(IDropTarget *target, data *d, DWORD allowed, int x, int y)
+{
+    DWORD effect = allowed;
+    CHECK(IDropTarget_DragEnter(target, &d->object, MK_LBUTTON, screen_point(x, y), &effect) == S_OK);
+    return effect;
+}
+
+static DWORD over(IDropTarget *target, int x, int y)
+{
+    DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+    CHECK(IDropTarget_DragOver(target, MK_LBUTTON, screen_point(x, y), &effect) == S_OK);
+    return effect;
+}
+
+static DWORD drop(IDropTarget *target, data *d, int x, int y)
+{
+    DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+    CHECK(IDropTarget_Drop(target, &d->object, 0, screen_point(x, y), &effect) == S_OK);
+    return effect;
+}
+
+static void CALLBACK check_files(HWND hwnd, UINT message, UINT_PTR id, DWORD time)
+{
+    (void)hwnd, (void)message, (void)time;
+    KillTimer(NULL, id);
+    const DWORD any = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+    /* OLE keeps the window's target where it finds it in this process. */
+    IDropTarget *target = GetPropW(f.hwnd, L"OleDropTargetInterface");
+    CHECK(target);
+
+    /* Text without files is refused, and the handler hears nothing of it. */
+    data text = files_with(NULL, 0);
+    CHECK(enter(target, &text, any, 10, 20) == DROPEFFECT_NONE);
+    CHECK(over(target, 10, 20) == DROPEFFECT_NONE);
+    CHECK(drop(target, &text, 10, 20) == DROPEFFECT_NONE);
+    CHECK(IDropTarget_DragLeave(target) == S_OK);
+    CHECK(f.moves == 0 && f.leaves == 0 && f.drops == 0);
+
+    /* Files the source would only move are refused too. */
+    data one = FILE_LIST(L"C:\\a.txt\0");
+    CHECK(enter(target, &one, DROPEFFECT_MOVE, 10, 20) == DROPEFFECT_NONE);
+    CHECK(over(target, 10, 20) == DROPEFFECT_NONE);
+    CHECK(IDropTarget_DragLeave(target) == S_OK);
+    CHECK(f.moves == 0 && f.leaves == 0);
+
+    /* The cursor the handler asks for is the answer, and it is always a
+       copy. Leaving is told. */
+    f.answer = HAL_CURSOR_NOT_ALLOWED;
+    CHECK(enter(target, &one, any, 10, 20) == DROPEFFECT_NONE);
+    CHECK(f.moves == 1 && same(f.x, 10.5f / f.scale) && same(f.y, 20.5f / f.scale));
+    f.answer = HAL_CURSOR_COPY;
+    CHECK(over(target, 30, 40) == DROPEFFECT_COPY);
+    CHECK(f.moves == 2 && same(f.x, 30.5f / f.scale) && same(f.y, 40.5f / f.scale));
+    f.answer = HAL_CURSOR_MOVE;
+    CHECK(over(target, 30, 40) == DROPEFFECT_COPY);
+    CHECK(IDropTarget_DragLeave(target) == S_OK);
+    CHECK(f.moves == 3 && f.leaves == 1);
+
+    /* Several files and a folder, with spaces, accents, percent signs and a
+       path longer than MAX_PATH. One that is not UTF-16 is left out. */
+    static wchar_t list[1024];
+    static char want[1024];
+    wchar_t *at = list;
+    char *want_at = want;
+    static const wchar_t *const names[] = {L"C:\\My Files\\caf\u00e9 100%.txt", L"D:\\folder", L"C:\\bad\xD800x"};
+    static const char *const wanted[] = {"C:\\My Files\\caf\xC3\xA9 100%.txt|", "D:\\folder|", ""};
+    for (size_t i = 0; i < 3; i++) {
+        size_t len = wcslen(names[i]) + 1;
+        memcpy(at, names[i], len * sizeof *at);
+        at += len;
+        want_at += snprintf(want_at, sizeof want - (size_t)(want_at - want), "%s", wanted[i]);
+    }
+    /* \\?\ and 300 more characters. */
+    memcpy(at, L"\\\\?\\C:\\", 7 * sizeof *at);
+    memcpy(want_at, "\\\\?\\C:\\", 7);
+    at += 7;
+    want_at += 7;
+    for (int i = 0; i < 300; i++) {
+        *at++ = i % 50 == 49 ? L'\\' : L'x';
+        *want_at++ = i % 50 == 49 ? '\\' : 'x';
+    }
+    *at++ = 0;
+    *at++ = 0;
+    *want_at++ = '|';
+    data many = files_with(list, (size_t)(at - list) * sizeof *list);
+    CHECK(enter(target, &many, any, 10, 20) == DROPEFFECT_COPY);
+    CHECK(drop(target, &many, 50, 60) == DROPEFFECT_COPY);
+    CHECK(f.moves == 4 && f.drops == 1 && f.leaves == 1 && same(f.x, 50.5f / f.scale) && same(f.y, 60.5f / f.scale));
+    CHECK(strcmp(f.paths, want) == 0);
+
+    /* Dropped where the handler said no: it hears of it, but OLE is told no. */
+    f.answer = HAL_CURSOR_NOT_ALLOWED;
+    CHECK(enter(target, &one, any, 10, 20) == DROPEFFECT_NONE);
+    CHECK(drop(target, &one, 10, 20) == DROPEFFECT_NONE);
+    CHECK(f.drops == 2 && strcmp(f.paths, "C:\\a.txt|") == 0);
+
+    /* With no path left, it is a leave. */
+    f.answer = HAL_CURSOR_COPY;
+    data bad = FILE_LIST(L"C:\\\xDC00\0");
+    CHECK(enter(target, &bad, any, 10, 20) == DROPEFFECT_COPY);
+    CHECK(drop(target, &bad, 10, 20) == DROPEFFECT_NONE);
+    CHECK(f.drops == 2 && f.leaves == 2);
+
+    /* The handler closing the window, and OLE calling on after it closed. */
+    IDropTarget_AddRef(target);
+    f.close_on_move = true;
+    CHECK(enter(target, &one, any, 10, 20) == DROPEFFECT_NONE);
+    CHECK(!IsWindow(f.hwnd));
+    CHECK(over(target, 10, 20) == DROPEFFECT_NONE);
+    CHECK(drop(target, &one, 10, 20) == DROPEFFECT_NONE);
+    CHECK(IDropTarget_DragLeave(target) == S_OK);
+    CHECK(f.moves == 7 && f.drops == 2 && f.leaves == 2);
+    IDropTarget_Release(target);
+    CloseHandle(f.write); /* the end of the input */
+}
+
+static void files_handler(void *context, const hal_event *e)
+{
+    CHECK(context == &f);
+    switch (e->type) {
+    case HAL_INPUT:
+        f.window = p->window_open(node, HUD_STR("hud test_win32 files"), 300, 200, true);
+        CHECK(f.window);
+        f.hwnd = FindWindowW(L"hud", L"hud test_win32 files");
+        CHECK(f.hwnd);
+        break;
+    case HAL_RESIZED:
+        if (f.scale == 0)
+            SetTimer(NULL, 0, 10, check_files);
+        f.scale = e->scale;
+        break;
+    case HAL_FILES_MOVE:
+        f.moves++;
+        f.x = e->x;
+        f.y = e->y;
+        p->window_cursor(f.window, f.answer);
+        if (f.close_on_move)
+            p->window_close(f.window);
+        break;
+    case HAL_FILES_LEAVE:
+        f.leaves++;
+        p->window_cursor(f.window, HAL_CURSOR_ARROW);
+        break;
+    case HAL_FILES_DROP: {
+        f.drops++;
+        f.x = e->x;
+        f.y = e->y;
+        size_t len = 0;
+        for (size_t i = 0; i < e->path_count; i++) {
+            CHECK(len + e->paths[i].len + 1 < sizeof f.paths);
+            memcpy(f.paths + len, e->paths[i].data, e->paths[i].len);
+            len += e->paths[i].len;
+            f.paths[len++] = '|';
+        }
+        f.paths[len] = 0;
+        p->window_cursor(f.window, HAL_CURSOR_ARROW);
+        break;
+    }
+    case HAL_INPUT_ENDED:
+        f.ended = true;
+        p->stop();
+        break;
+    default:
+        break;
+    }
+}
+
+static void test_files(void)
+{
+    FILE *in = pipe_input(&f.write);
+    put(f.write, "x");
+    CHECK(p->run(in, files_handler, NULL, &f));
+    CHECK(f.ended && f.moves == 7);
+    fclose(in);
+}
+
 static DWORD WINAPI watchdog(void *unused)
 {
     (void)unused;
@@ -526,5 +844,6 @@ int main(void)
     test_read_fails();
     test_no_title_bar();
     test_wake();
+    test_files();
     return 0;
 }

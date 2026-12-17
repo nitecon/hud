@@ -58,6 +58,12 @@ hud_str session_open_changed(hud_session *session, hud_handle node, bool open);
 hud_str session_drop(hud_session *session, hud_handle target, hud_handle source, bool between, hud_handle before,
                      bool copy);
 
+/* Files from another program, at these absolute paths in UTF-8, were dropped
+   on the target, which accepts HUD_KIND_FILES, as session_drop says. They are
+   always copied. Nothing if the target is gone or there are no paths. */
+hud_str session_drop_files(hud_session *session, hud_handle target, bool between, hud_handle before,
+                           const hud_str *paths, size_t count);
+
 /* The user asked to close the window. hud leaves it open: the host decides. */
 hud_str session_close_requested(hud_session *session, hud_handle window);
 

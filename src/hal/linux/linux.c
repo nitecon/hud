@@ -45,7 +45,10 @@
     X(Status, XIconifyWindow, (Display *, Window, int))                                                   \
     X(Cursor, XCreateFontCursor, (Display *, unsigned))                                                   \
     X(int, XDefineCursor, (Display *, Window, Cursor))                                                    \
-    X(unsigned char, XKeysymToKeycode, (Display *, XID))
+    X(unsigned char, XKeysymToKeycode, (Display *, XID))                                                  \
+    X(int, XConvertSelection, (Display *, Atom, Atom, Atom, Window, Time))                                \
+    X(Bool, XTranslateCoordinates, (Display *, Window, Window, int, int, int *, int *, Window *))         \
+    X(int, XDeleteProperty, (Display *, Window, Atom))
 
 #define DECLARE(result, name, params) result(*name) params;
 #define LOAD(result, name, params) &&(x.name = (result(*) params)dlsym(library, #name))
@@ -62,7 +65,19 @@
     X(NET_WM_STATE_MAXIMIZED_HORZ, "_NET_WM_STATE_MAXIMIZED_HORZ") \
     X(NET_WM_STATE_MAXIMIZED_VERT, "_NET_WM_STATE_MAXIMIZED_VERT") \
     X(MOTIF_WM_HINTS, "_MOTIF_WM_HINTS")                           \
-    X(GTK_SHOW_WINDOW_MENU, "_GTK_SHOW_WINDOW_MENU")
+    X(GTK_SHOW_WINDOW_MENU, "_GTK_SHOW_WINDOW_MENU")               \
+    X(XDND_AWARE, "XdndAware")                                     \
+    X(XDND_ENTER, "XdndEnter")                                     \
+    X(XDND_POSITION, "XdndPosition")                               \
+    X(XDND_STATUS, "XdndStatus")                                   \
+    X(XDND_LEAVE, "XdndLeave")                                     \
+    X(XDND_DROP, "XdndDrop")                                       \
+    X(XDND_FINISHED, "XdndFinished")                               \
+    X(XDND_SELECTION, "XdndSelection")                             \
+    X(XDND_TYPE_LIST, "XdndTypeList")                              \
+    X(XDND_ACTION_COPY, "XdndActionCopy")                          \
+    X(URI_LIST, "text/uri-list")                                   \
+    X(INCR, "INCR")
 
 #define ATOM_ENUM(name, text) name,
 #define ATOM_NAME(name, text) text,
@@ -71,6 +86,11 @@ enum { ATOMS(ATOM_ENUM) ATOM_COUNT };
 /* _NET_WM_MOVERESIZE directions: 0 to 7 resize at the edges, clockwise from
    the top left corner, and MOVE moves. NOWHERE is the content. */
 enum { NOWHERE = -1, MOVE = 8 };
+
+/* The version of XDND spoken, for files from another program, and how
+   long, in seconds, a source has to give the files' names after a drop. */
+enum { XDND_VERSION = 5 };
+#define DROP_WAIT 2.0
 
 struct hal_window {
     hal_window *next;
@@ -93,6 +113,13 @@ struct hal_window {
     enum { NO_CLICK, HELD, CLICKED } click;
     Time click_at;
     int click_x, click_y;
+    /* An XDND drag over the window: its source, or 0, whether it offers
+       files, where it is in pixels, and after a drop, until when its names
+       are waited for, or 0. */
+    Window source;
+    bool files;
+    int files_x, files_y;
+    double drop_until;
 };
 
 /* The connection to the display. The first run that succeeds opens it, and it
@@ -361,6 +388,234 @@ static void show_cursor(hal_window *w)
     w->shown = cursor;
 }
 
+/* Files from another program, over XDND (architecture 7.9) */
+
+/* Sends an XDND message about the window to the source. */
+static void tell(hal_window *w, Window source, int atom, long l1, long l2, long l4)
+{
+    XEvent e = {.xclient = {.type = ClientMessage,
+                            .window = source,
+                            .message_type = x.atoms[atom],
+                            .format = 32,
+                            .data.l = {(long)w->id, l1, l2, 0, l4}}};
+    x.XSendEvent(x.display, source, 0, 0, &e);
+    x.XFlush(x.display);
+}
+
+/* Whether the cursor the window last asked for lets files be dropped. */
+static bool allows_drop(const hal_window *w)
+{
+    return w->content == HAL_CURSOR_COPY || w->content == HAL_CURSOR_MOVE;
+}
+
+/* Whether XdndEnter says its source offers text/uri-list, among the three
+   types it names or in the source's XdndTypeList. */
+static bool offers_files(const XClientMessageEvent *m)
+{
+    Atom want = x.atoms[URI_LIST];
+    if (!(m->data.l[1] & 1))
+        return (Atom)m->data.l[2] == want || (Atom)m->data.l[3] == want || (Atom)m->data.l[4] == want;
+    Atom type;
+    int format;
+    unsigned long count = 0, after;
+    unsigned char *data = NULL;
+    bool found = false;
+    if (x.XGetWindowProperty(x.display, (Window)m->data.l[0], x.atoms[XDND_TYPE_LIST], 0, 1024, 0, XA_ATOM, &type,
+                             &format, &count, &after, &data) != Success)
+        return false;
+    for (unsigned long i = 0; data && format == 32 && i < count; i++)
+        found |= ((const Atom *)data)[i] == want; /* Xlib gives 32 bit items as longs */
+    if (data)
+        x.XFree(data);
+    return found;
+}
+
+static int hex(char c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+/* Whether the bytes are UTF-8, without NUL. */
+static bool is_utf8(const unsigned char *s, size_t len)
+{
+    for (size_t i = 0; i < len;) {
+        unsigned c = s[i++];
+        if (c == 0)
+            return false;
+        if (c < 0x80)
+            continue;
+        size_t more = c >= 0xC2 && c <= 0xDF ? 1 : c >= 0xE0 && c <= 0xEF ? 2 : c >= 0xF0 && c <= 0xF4 ? 3 : 0;
+        if (!more || len - i < more)
+            return false;
+        uint32_t code = c & (0x3Fu >> more);
+        for (size_t k = 0; k < more; k++) {
+            if ((s[i] & 0xC0) != 0x80)
+                return false;
+            code = code << 6 | (s[i++] & 0x3Fu);
+        }
+        /* Not a longer form than needed, a surrogate, or beyond Unicode. */
+        if ((more == 2 && code < 0x800) || (more == 3 && code < 0x10000) || (code >= 0xD800 && code <= 0xDFFF) ||
+            code > 0x10FFFF)
+            return false;
+    }
+    return true;
+}
+
+/* Whether a file URI's host is this machine. */
+static bool this_host(const char *host, size_t len)
+{
+    char name[256] = "";
+    if (len == 0 || (len == 9 && memcmp(host, "localhost", 9) == 0))
+        return true;
+    return gethostname(name, sizeof name - 1) == 0 && strlen(name) == len && memcmp(name, host, len) == 0;
+}
+
+/* The path of a file URI of this machine, decoded in place, or an empty
+   string if it is another URI or the path is not UTF-8. */
+static hud_str uri_path(char *uri, size_t len)
+{
+    static const hud_str none = {"", 0};
+    if (len < 5 || memcmp(uri, "file:", 5) != 0)
+        return none;
+    char *at = uri + 5, *end = uri + len;
+    if (end - at >= 2 && at[0] == '/' && at[1] == '/') {
+        char *host = at + 2;
+        at = memchr(host, '/', (size_t)(end - host));
+        if (!at || !this_host(host, (size_t)(at - host)))
+            return none;
+    }
+    if (at == end || *at != '/')
+        return none;
+    char *path = at, *out = at;
+    for (; at < end; at++) {
+        if (*at != '%') {
+            *out++ = *at;
+            continue;
+        }
+        if (end - at < 3 || hex(at[1]) < 0 || hex(at[2]) < 0)
+            return none;
+        *out++ = (char)(hex(at[1]) * 16 + hex(at[2]));
+        at += 2;
+    }
+    hud_str decoded = {path, (size_t)(out - path)};
+    return is_utf8((const unsigned char *)decoded.data, decoded.len) ? decoded : none;
+}
+
+/* The paths of the file URIs of a text/uri-list, decoded in place. Lines
+   end with CR LF, or LF alone, and those starting with # are comments.
+   Release the result with free(). */
+static hud_str *uri_paths(char *text, size_t len, size_t *count)
+{
+    size_t lines = 1;
+    for (size_t i = 0; i < len; i++)
+        if (text[i] == '\n')
+            lines++;
+    hud_str *paths = hud_realloc(NULL, lines, sizeof *paths);
+    *count = 0;
+    for (char *line = text, *end = text + len; line < end;) {
+        char *next = memchr(line, '\n', (size_t)(end - line));
+        size_t n = (size_t)((next ? next : end) - line);
+        if (n && line[n - 1] == '\r')
+            n--;
+        hud_str path = n && line[0] != '#' ? uri_path(line, n) : (hud_str){"", 0};
+        if (path.len)
+            paths[(*count)++] = path;
+        if (!next)
+            break;
+        line = next + 1;
+    }
+    return paths;
+}
+
+/* Ends a drop: tells the source whether the files were taken, which they
+   are if there are paths, and then delivers those, or a leave. The window
+   may be closed after. */
+static void finish_drop(hal_window *w, const hud_str *paths, size_t count)
+{
+    bool files = w->files;
+    tell(w, w->source, XDND_FINISHED, count > 0, count > 0 ? (long)x.atoms[XDND_ACTION_COPY] : 0, 0);
+    w->source = 0;
+    w->files = false;
+    w->drop_until = 0;
+    if (files)
+        deliver((hal_event){.type = count ? HAL_FILES_DROP : HAL_FILES_LEAVE,
+                            .window = w->node,
+                            .x = ((float)w->files_x + 0.5f) / x.scale,
+                            .y = ((float)w->files_y + 0.5f) / x.scale,
+                            .paths = paths,
+                            .path_count = count});
+}
+
+/* Reads the names the source gave after a drop, as a text/uri-list in the
+   property, and ends the drop. A list too large for one property, which the
+   source would send in parts (INCR), is refused. */
+static void receive_drop(hal_window *w, Atom property)
+{
+    Atom type = 0;
+    int format = 0;
+    unsigned long len = 0, after = 0;
+    unsigned char *data = NULL;
+    if (property)
+        x.XGetWindowProperty(x.display, w->id, property, 0, 1L << 24, 0, AnyPropertyType, &type, &format, &len,
+                             &after, &data);
+    size_t count = 0;
+    hud_str *paths = data && format == 8 && type != x.atoms[INCR] && after == 0
+                         ? uri_paths((char *)data, len, &count)
+                         : NULL;
+    if (property && type != x.atoms[INCR])
+        x.XDeleteProperty(x.display, w->id, property);
+    finish_drop(w, paths, count);
+    free(paths);
+    if (data)
+        x.XFree(data);
+}
+
+/* Follows an XDND message to the window. Each position is answered with
+   whether the cursor the handler then asks for lets files be dropped there,
+   as a copy, never a move, as a source told they moved may delete them. A
+   drop asks the source for the names, which arrive later, and messages
+   from it wait meanwhile. */
+static void xdnd(hal_window *w, const XClientMessageEvent *m)
+{
+    Atom type = m->message_type;
+    Window source = (Window)m->data.l[0];
+    if (w->drop_until > 0)
+        return;
+    if (type == x.atoms[XDND_ENTER]) {
+        w->source = source;
+        w->files = offers_files(m);
+        return;
+    }
+    if (source != w->source || !source)
+        return;
+    if (type == x.atoms[XDND_POSITION]) {
+        unsigned long at = (unsigned long)m->data.l[2];
+        Window child;
+        if (!x.XTranslateCoordinates(x.display, x.root, w->id, (int)(at >> 16 & 0xFFFF), (int)(at & 0xFFFF),
+                                     &w->files_x, &w->files_y, &child))
+            w->files = false;
+        if (w->files)
+            pointer(w, HAL_FILES_MOVE, w->files_x, w->files_y, 0);
+        bool yes = w->files && allows_drop(w);
+        tell(w, source, XDND_STATUS, yes, 0, yes ? (long)x.atoms[XDND_ACTION_COPY] : 0);
+    } else if (type == x.atoms[XDND_LEAVE]) {
+        bool files = w->files;
+        w->source = 0;
+        w->files = false;
+        if (files)
+            deliver((hal_event){.type = HAL_FILES_LEAVE, .window = w->node});
+    } else if (type == x.atoms[XDND_DROP]) {
+        if (!w->files || !allows_drop(w)) {
+            finish_drop(w, NULL, 0);
+            return;
+        }
+        x.XConvertSelection(x.display, x.atoms[XDND_SELECTION], x.atoms[URI_LIST], x.atoms[XDND_SELECTION], w->id,
+                            (Time)m->data.l[2]);
+        x.XFlush(x.display);
+        w->drop_until = now() + DROP_WAIT;
+    }
+}
+
 /* Delivers what an X event means at once, except sizes and paints, which
    wait for deliver_pending so that many become one. */
 static void handle(const XEvent *e)
@@ -435,14 +690,26 @@ static void handle(const XEvent *e)
         if (e->xclient.message_type == x.atoms[WM_PROTOCOLS] &&
             (Atom)e->xclient.data.l[0] == x.atoms[WM_DELETE_WINDOW])
             deliver((hal_event){.type = HAL_CLOSE_REQUESTED, .window = w->node}); /* the host decides */
+        else
+            xdnd(w, &e->xclient);
+        break;
+    case SelectionNotify:
+        if (w->drop_until > 0 && e->xselection.selection == x.atoms[XDND_SELECTION])
+            receive_drop(w, e->xselection.property);
         break;
     }
 }
 
 /* Delivers one waiting size, or else one waiting paint, and returns whether
-   there was one. A window's sizes merge, so a resize draws only the newest. */
+   there was one. A window's sizes merge, so a resize draws only the newest.
+   A drop whose source did not give the names in time ends first. */
 static bool deliver_pending(void)
 {
+    for (hal_window *w = x.windows; w; w = w->next)
+        if (w->drop_until > 0 && w->drop_until <= now()) {
+            finish_drop(w, NULL, 0);
+            return true;
+        }
     for (hal_window *w = x.windows; w; w = w->next)
         if (w->width != w->reported_width || w->height != w->reported_height ||
             w->maximized != w->reported_maximized) {
@@ -472,13 +739,17 @@ static bool deliver_pending(void)
     return false;
 }
 
-/* Milliseconds until the first wake that is due, for poll: -1 for none. */
+/* Milliseconds until the first wake, or the end of a wait for a drop, that
+   is due, for poll: -1 for none. */
 static int until_wake(void)
 {
     double first = 0;
-    for (hal_window *w = x.windows; w; w = w->next)
+    for (hal_window *w = x.windows; w; w = w->next) {
         if (w->mapped && w->wake_at > 0 && (first == 0 || w->wake_at < first))
             first = w->wake_at;
+        if (w->drop_until > 0 && (first == 0 || w->drop_until < first))
+            first = w->drop_until;
+    }
     if (first == 0)
         return -1;
     double ms = (first - now()) * 1000;
@@ -587,6 +858,8 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
                       (const unsigned char *)&pid, 1);
     x.XChangeProperty(d, w->id, x.atoms[WM_PROTOCOLS], XA_ATOM, 32, PropModeReplace,
                       (const unsigned char *)&x.atoms[WM_DELETE_WINDOW], 1);
+    long version = XDND_VERSION;
+    x.XChangeProperty(d, w->id, x.atoms[XDND_AWARE], XA_ATOM, 32, PropModeReplace, (const unsigned char *)&version, 1);
     if (!title_bar)
         x.XChangeProperty(d, w->id, x.atoms[MOTIF_WM_HINTS], x.atoms[MOTIF_WM_HINTS], 32, PropModeReplace,
                           (const unsigned char *)no_decorations, 5);
@@ -596,6 +869,9 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
 
 static void window_close(hal_window *w)
 {
+    /* A source waiting to hear whether its drop was taken is told no. */
+    if (w->drop_until > 0)
+        tell(w, w->source, XDND_FINISHED, 0, 0, 0);
     hal_window **link = &x.windows;
     while (*link != w)
         link = &(*link)->next;

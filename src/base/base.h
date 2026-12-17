@@ -102,7 +102,7 @@ typedef enum {
     HUD_PROPERTY_STRING,    /* any string, including an empty one */
     HUD_PROPERTY_OPACITY,   /* a number from 0 to 1 */
     HUD_PROPERTY_KIND,      /* a kind of drag: a non-empty string without NUL, not starting with "hud." */
-    HUD_PROPERTY_KINDS,     /* a list of kinds, kept as under HUD_KEY_DROP */
+    HUD_PROPERTY_KINDS,     /* a list of kinds, which may also have HUD_KIND_FILES, kept as under HUD_KEY_DROP */
     HUD_PROPERTY_AREA,      /* a hud_area, given by name */
     HUD_PROPERTY_OPEN_AS,   /* a hud_open_as, given by name */
     HUD_PROPERTY_OPEN_ON,   /* a hud_open_on, given by name */
@@ -110,6 +110,9 @@ typedef enum {
                                three keys after it, or false for none, kept as a color
                                without alpha */
 } hud_property_kind;
+
+/* The kind of files dropped from another program (architecture 7.9). */
+#define HUD_KIND_FILES "hud.files"
 
 /* How far a surface may stand above or below what it sits on (architecture 7.5). */
 enum { HUD_MAX_ELEVATION = 24 };

@@ -25,7 +25,12 @@ typedef enum {
     HAL_POINTER_UP,      /* x, y: the primary button went up */
     HAL_CAPTURE_LOST,    /* a press ended without the button going up */
     HAL_CLOSE_REQUESTED, /* the user asked to close the window */
-    HAL_ESCAPE           /* the user pressed Escape in the window */
+    HAL_ESCAPE,          /* the user pressed Escape in the window */
+    /* Files dragged in from another program (architecture 7.9). The backend
+       refuses anything else itself. */
+    HAL_FILES_MOVE,      /* x, y: they are over the window */
+    HAL_FILES_LEAVE,     /* they left the window, the drag was cancelled, or a drop gave no paths */
+    HAL_FILES_DROP       /* x, y, paths: they were dropped, which ends their drag as leaving does */
 } hal_event_type;
 
 typedef struct {
@@ -39,6 +44,10 @@ typedef struct {
     double time;       /* of a window event, in seconds, all from one steady clock; only differences count */
     bool copy;         /* of a pointer event: the copy key, Option on macOS and Ctrl elsewhere, is held */
     bool maximized;
+    /* Of HAL_FILES_DROP: at least one absolute path, in UTF-8 and the
+       system's own form, of a file or folder. Valid during the handler. */
+    const hud_str *paths;
+    size_t path_count;
 } hal_event;
 
 typedef void (*hal_handler)(void *context, const hal_event *event);
@@ -97,7 +106,10 @@ typedef struct hal_platform {
     void (*window_control)(hal_window *window, hal_control control);
     /* Shows the cursor over the content, from now on and also while a
        button is held, until changed. The window's own resize edges keep
-       their cursors. */
+       their cursors. While files from another program are over the window,
+       the system shows its own, and the last one asked for tells it whether
+       they can be dropped there: HAL_CURSOR_COPY or HAL_CURSOR_MOVE for yes.
+       The system is then always told they would be copied. */
     void (*window_cursor)(hal_window *window, hal_cursor cursor);
     /* Asks for HAL_PAINT after this many seconds, or at the display's next
        frame for 0, also while the system moves or resizes the window. It

@@ -40,7 +40,12 @@ static const char title[] = "hud test_linux \xC3\xA9";
     X(Status, XGetGeometry,                                                                                     \
       (Display *, Drawable, Window *, int *, int *, unsigned *, unsigned *, unsigned *, unsigned *))            \
     X(int, XChangeProperty, (Display *, Window, Atom, Atom, int, int, const unsigned char *, int))             \
-    X(unsigned char, XKeysymToKeycode, (Display *, XID))
+    X(unsigned char, XKeysymToKeycode, (Display *, XID))                                                        \
+    X(Window, XCreateSimpleWindow,                                                                              \
+      (Display *, Window, int, int, unsigned, unsigned, unsigned, unsigned long, unsigned long))                \
+    X(int, XDestroyWindow, (Display *, Window))                                                                 \
+    X(int, XSetSelectionOwner, (Display *, Atom, Window, Time))                                                 \
+    X(Bool, XTranslateCoordinates, (Display *, Window, Window, int, int, int *, int *, Window *))
 
 #define DECLARE(result, name, params) result(*name) params;
 #define LOAD(result, name, params) &&(x.name = (result(*) params)dlsym(library, #name))
@@ -343,6 +348,8 @@ static void handler(void *context, const hal_event *e)
         t.ended = true;
         p->stop();
         break;
+    default:
+        CHECK(false);
     }
 }
 
@@ -815,6 +822,314 @@ static void test_wake(void)
     fclose(in);
 }
 
+/* Files dragged in from another program. The test's connection is the
+   source, speaking XDND to the window as a file manager would, so no real
+   drag takes place. It runs a step at each paint, which it keeps asking
+   for, as the window answers between paints. */
+typedef struct {
+    int type;
+    unsigned long serial;
+    Bool send_event;
+    Display *display;
+    Window owner, requestor;
+    Atom selection, target, property;
+    Time time;
+} XSelectionRequestEvent;
+
+/* How the source answers a request for the names. */
+enum { NAMES, NO_FILES, IN_PARTS, REFUSED, SILENT };
+
+static struct {
+    int write;
+    hal_window *window;
+    Window id, source;
+    float scale;
+    hal_cursor answer; /* what the handler asks for while files move */
+    int step, answers;
+    int moves, leaves, drops, requests;
+    int statuses, finishes; /* messages the source got, and the last of each */
+    long status[5], finished[5];
+    float x, y;
+    char paths[1024]; /* the last drop's, each followed by | */
+    double dropped_at;
+    bool ended;
+} d;
+
+/* Sends an XDND message from the source to the window. */
+static void xdnd(const char *type, long l1, long l2, long l3, long l4)
+{
+    send_to(d.id, (XEvent){.xclient = {.type = ClientMessage,
+                                       .message_type = atom(type),
+                                       .format = 32,
+                                       .data.l = {(long)d.source, l1, l2, l3, l4}}});
+}
+
+/* Enters with up to three types, or with more in XdndTypeList. */
+static void enter(Atom type)
+{
+    xdnd("XdndEnter", (long)5 << 24, (long)type, 0, 0);
+}
+
+static void position(int px, int py)
+{
+    int rx, ry;
+    Window child;
+    CHECK(x.XTranslateCoordinates(x.display, d.id, x.root, px, py, &rx, &ry, &child));
+    xdnd("XdndPosition", 0, (long)rx << 16 | ry, 0, (long)atom("XdndActionMove"));
+}
+
+static void drop_now(void)
+{
+    xdnd("XdndDrop", 0, 0, 0, 0);
+}
+
+/* Answers a request for the names as the mode says. */
+static void answer(const XSelectionRequestEvent *r)
+{
+    static char names[512];
+    char host[256] = "";
+    CHECK(gethostname(host, sizeof host - 1) == 0);
+    snprintf(names, sizeof names,
+             "file:///tmp/a%%20b.txt\r\n# a comment\r\nfile://localhost/tmp/caf%%C3%%A9\r\nfile:///tmp/100%%25\r\n"
+             "https://example.com/x\r\nfile://elsewhere.invalid/tmp/x\r\nfile:///tmp/bad%%FF\r\nfile:///tmp/bad%%2\r\n"
+             "file:///tmp/nul%%00\r\n\r\nfile:///tmp/folder/\r\nfile://%s/tmp/here\nfile:/tmp/short",
+             host);
+    static const char no_files[] = "https://example.com/x\r\nfile://elsewhere.invalid/tmp/x\r\n";
+    d.requests++;
+    CHECK(r->requestor == d.id && r->selection == atom("XdndSelection") && r->target == atom("text/uri-list"));
+    Atom property = r->property;
+    if (d.answers == SILENT)
+        return;
+    if (d.answers == NAMES || d.answers == NO_FILES) {
+        const char *text = d.answers == NAMES ? names : no_files;
+        x.XChangeProperty(x.display, r->requestor, property, r->target, 8, PropModeReplace, (const unsigned char *)text,
+                          (int)strlen(text));
+    } else if (d.answers == IN_PARTS) {
+        long size = 100000;
+        x.XChangeProperty(x.display, r->requestor, property, atom("INCR"), 32, PropModeReplace,
+                          (const unsigned char *)&size, 1);
+    } else {
+        property = 0;
+    }
+    send_to(r->requestor, (XEvent){.xselection = {.type = SelectionNotify,
+                                                  .selection = r->selection,
+                                                  .target = r->target,
+                                                  .property = property,
+                                                  .time = r->time}});
+}
+
+/* Takes what came to the source. */
+static void receive(void)
+{
+    x.XSync(x.display, 0);
+    while (x.XPending(x.display)) {
+        XEvent e;
+        x.XNextEvent(x.display, &e);
+        if (e.type == 30) { /* SelectionRequest */
+            answer((const XSelectionRequestEvent *)&e);
+        } else if (e.type == ClientMessage && e.xclient.window == d.source) {
+            CHECK(e.xclient.data.l[0] == (long)d.id && e.xclient.format == 32);
+            if (e.xclient.message_type == atom("XdndStatus")) {
+                d.statuses++;
+                memcpy(d.status, e.xclient.data.l, sizeof d.status);
+            } else if (e.xclient.message_type == atom("XdndFinished")) {
+                d.finishes++;
+                memcpy(d.finished, e.xclient.data.l, sizeof d.finished);
+            }
+        }
+    }
+    x.XSync(x.display, 0);
+}
+
+static bool at(float logical_x, float logical_y, int px, int py)
+{
+    return same(logical_x, ((float)px + 0.5f) / d.scale) && same(logical_y, ((float)py + 0.5f) / d.scale);
+}
+
+/* A drop of files, with the source answering as the mode says. */
+static void drop_files(int mode, hal_cursor cursor)
+{
+    d.answers = mode;
+    d.answer = cursor;
+    enter(atom("text/uri-list"));
+    position(50, 60);
+    drop_now();
+}
+
+/* Runs the next step once what the last one waits for has come. */
+static void files_step(void)
+{
+    long copy = (long)atom("XdndActionCopy");
+    receive();
+    switch (d.step) {
+    case 0: {
+        /* The window says it speaks XDND 5. */
+        unsigned long len;
+        long *version = (long *)property(d.id, "XdndAware", XA_ATOM, &len);
+        CHECK(version && len == 1 && version[0] == 5);
+        x.XFree(version);
+        /* Text without files is refused, and the handler hears nothing. */
+        enter(atom("UTF8_STRING"));
+        position(10, 20);
+        break;
+    }
+    case 1:
+        if (d.statuses < 1)
+            return;
+        CHECK(d.status[1] == 0 && d.status[4] == 0 && d.moves == 0);
+        xdnd("XdndLeave", 0, 0, 0, 0);
+        /* Files among more than three types. The handler's cursor is the
+           answer. */
+        {
+            Atom types[] = {atom("UTF8_STRING"), atom("STRING"), atom("TEXT"), atom("text/uri-list")};
+            x.XChangeProperty(x.display, d.source, atom("XdndTypeList"), XA_ATOM, 32, PropModeReplace,
+                              (const unsigned char *)types, 4);
+        }
+        xdnd("XdndEnter", (long)5 << 24 | 1, (long)atom("UTF8_STRING"), (long)atom("STRING"), (long)atom("TEXT"));
+        d.answer = HAL_CURSOR_NOT_ALLOWED;
+        position(10, 20);
+        break;
+    case 2:
+        if (d.statuses < 2)
+            return;
+        CHECK(d.status[1] == 0 && d.status[4] == 0 && d.moves == 1 && d.leaves == 0 && at(d.x, d.y, 10, 20));
+        d.answer = HAL_CURSOR_COPY;
+        position(30, 40);
+        break;
+    case 3:
+        if (d.statuses < 3)
+            return;
+        /* Always a copy, though the source asked for a move. */
+        CHECK(d.status[1] == 1 && d.status[4] == copy && d.moves == 2 && at(d.x, d.y, 30, 40));
+        xdnd("XdndLeave", 0, 0, 0, 0);
+        /* Dropped: the names are asked for, and those of this machine's
+           files given, decoded. */
+        x.XSetSelectionOwner(x.display, atom("XdndSelection"), d.source, 0);
+        drop_files(NAMES, HAL_CURSOR_COPY);
+        break;
+    case 4:
+        if (d.finishes < 1)
+            return;
+        CHECK(d.leaves == 1 && d.drops == 1 && d.requests == 1 && at(d.x, d.y, 50, 60));
+        CHECK(d.finished[1] == 1 && d.finished[2] == copy);
+        CHECK(strcmp(d.paths, "/tmp/a b.txt|/tmp/caf\xC3\xA9|/tmp/100%|/tmp/folder/|/tmp/here|/tmp/short|") == 0);
+        /* Where the handler said no, the names are not asked for. */
+        drop_files(NAMES, HAL_CURSOR_NOT_ALLOWED);
+        break;
+    case 5:
+        if (d.finishes < 2)
+            return;
+        CHECK(d.finished[1] == 0 && d.finished[2] == 0 && d.leaves == 2 && d.drops == 1 && d.requests == 1);
+        /* No files of this machine, a list in parts, and a refusal end as
+           leaving does. */
+        drop_files(NO_FILES, HAL_CURSOR_COPY);
+        break;
+    case 6:
+    case 7:
+    case 8:
+        if (d.finishes < d.step - 3)
+            return;
+        CHECK(d.finished[1] == 0 && d.finished[2] == 0 && d.leaves == d.step - 3 && d.drops == 1);
+        CHECK(d.requests == d.step - 4);
+        if (d.step < 8) {
+            drop_files(d.step == 6 ? IN_PARTS : REFUSED, HAL_CURSOR_COPY);
+            break;
+        }
+        /* A source that never gives the names is not waited for long. */
+        drop_files(SILENT, HAL_CURSOR_COPY);
+        d.dropped_at = now();
+        break;
+    case 9:
+        if (d.finishes < 6)
+            return;
+        CHECK(d.finished[1] == 0 && d.leaves == 6 && d.drops == 1 && d.requests == 5);
+        CHECK(now() - d.dropped_at >= 1.9 && now() - d.dropped_at < 4);
+        /* The window closing while the names are waited for. */
+        drop_files(SILENT, HAL_CURSOR_COPY);
+        break;
+    case 10:
+        if (d.requests < 6)
+            return;
+        p->window_close(d.window);
+        d.window = NULL;
+        receive();
+        CHECK(d.finishes == 7 && d.finished[1] == 0 && d.leaves == 6);
+        close(d.write); /* the end of the input */
+        break;
+    }
+    d.step++;
+}
+
+static void files_handler(void *context, const hal_event *e)
+{
+    CHECK(context == &d);
+    switch (e->type) {
+    case HAL_INPUT:
+        d.window = p->window_open(node, (hud_str){title, sizeof title - 1}, 300, 200, true);
+        CHECK(d.window);
+        break;
+    case HAL_RESIZED:
+        d.scale = e->scale;
+        break;
+    case HAL_PAINT:
+        if (!d.window)
+            break;
+        if (!d.id) {
+            d.id = find(x.root);
+            CHECK(d.id);
+        }
+        files_step();
+        if (d.window)
+            p->window_wake(d.window, 0.02);
+        break;
+    case HAL_FILES_MOVE:
+        d.moves++;
+        d.x = e->x;
+        d.y = e->y;
+        p->window_cursor(d.window, d.answer);
+        break;
+    case HAL_FILES_LEAVE:
+        d.leaves++;
+        p->window_cursor(d.window, HAL_CURSOR_ARROW);
+        break;
+    case HAL_FILES_DROP: {
+        d.drops++;
+        d.x = e->x;
+        d.y = e->y;
+        size_t len = 0;
+        for (size_t i = 0; i < e->path_count; i++) {
+            CHECK(len + e->paths[i].len + 1 < sizeof d.paths);
+            memcpy(d.paths + len, e->paths[i].data, e->paths[i].len);
+            len += e->paths[i].len;
+            d.paths[len++] = '|';
+        }
+        d.paths[len] = 0;
+        p->window_cursor(d.window, HAL_CURSOR_ARROW);
+        break;
+    }
+    case HAL_INPUT_ENDED:
+        d.ended = true;
+        p->stop();
+        break;
+    default:
+        break;
+    }
+}
+
+static void test_files(void)
+{
+    d.source = x.XCreateSimpleWindow(x.display, x.root, 0, 0, 1, 1, 0, 0, 0);
+    CHECK(d.source);
+    FILE *in = pipe_input(&d.write);
+    put(d.write, "x");
+    CHECK(p->run(in, files_handler, NULL, &d));
+    CHECK(d.ended && d.step == 11);
+    x.XSetSelectionOwner(x.display, atom("XdndSelection"), 0, 0);
+    x.XDestroyWindow(x.display, d.source);
+    x.XSync(x.display, 0);
+    fclose(in);
+}
+
 static void timed_out(int number)
 {
     (void)number;
@@ -840,5 +1155,6 @@ int main(void)
     test_stop_while_reading();
     test_read_fails();
     test_wake();
+    test_files();
     return 0;
 }

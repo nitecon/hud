@@ -261,14 +261,15 @@ static app_hover *find_hover(app_window *w, hud_handle node)
     return NULL;
 }
 
-/* Follows the pointer over the sections of the last arrangement that open
-   on hover. It is in one within what shows of it, on its handle, or holding
-   that. handle: the section whose handle is at the pointer. */
+/* Follows the pointer, or files from another program, over the sections of
+   the last arrangement that open on hover. It is in one within what shows
+   of it, on its handle, or holding that. handle: the section whose handle
+   is at the pointer. */
 static void follow_hover(app *a, app_window *w, const hal_event *event, const hud_placed *placed, hud_handle handle)
 {
     size_t count;
     const size_t *openings = layout_openings(a->layout, &count);
-    bool at = event->type != HAL_POINTER_LEAVE && event->type != HAL_CAPTURE_LOST;
+    bool at = event->type != HAL_POINTER_LEAVE && event->type != HAL_CAPTURE_LOST && event->type != HAL_FILES_LEAVE;
     for (size_t k = 0; k < count; k++) {
         hud_handle node = placed[openings[k]].node;
         if (!is(a->store, node, HUD_KEY_OPEN_ON, HUD_OPEN_ON_HOVER))
@@ -467,6 +468,12 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
     };
     size_t count;
     const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, false, &count);
+    /* The pointer is back, so files from another program whose end was
+       missed have gone. */
+    if (w->files) {
+        w->files = false;
+        a->platform->window_repaint(w->hal);
+    }
     /* Leaving and losing the capture have no position. */
     bool at = event->type != HAL_POINTER_LEAVE && event->type != HAL_CAPTURE_LOST;
     float x = at ? event->x : -1, y = at ? event->y : -1, offset = 0;
@@ -482,7 +489,8 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
     if (error || w->drag == DRAG_DRAGGING) {
         if (w->drag == DRAG_DRAGGING) {
             /* Also at the source's own place, where a drop would change nothing. */
-            bool accepted = store_exists(a->store, input_drop_target(a->store, placed, count, w->x, w->y, w->source));
+            bool accepted = store_exists(
+                a->store, input_drop_target(a->store, placed, count, w->x, w->y, app_drag_kind(a, w), w->source));
             show_cursor(a, w, !accepted ? HAL_CURSOR_NOT_ALLOWED : w->copy ? HAL_CURSOR_COPY : HAL_CURSOR_MOVE);
         }
         return error;
@@ -522,6 +530,44 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
     if (part == WIDGETS_CLOSE)
         return app_send(a, session_close_requested(a->session, w->node));
     return app_send(a, session_click(a->session, clicked));
+}
+
+/* Follows files dragged in from another program (architecture 7.9). Where
+   they are, the target is marked as for a drag, sections that open on
+   hover follow them, and the cursor tells the platform whether they can be
+   dropped. When they come in, the window's own drag and press end, and
+   nothing stays hovered. A drop on a target is sent to the host. */
+static const char *files_event(app *a, app_window *w, const hal_event *event)
+{
+    size_t count;
+    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, false, &count);
+    bool over = event->type != HAL_FILES_LEAVE;
+    if (over && !w->files) {
+        step_drag(a, w, DRAG_CANCEL);
+        w->held = HUD_NO_HANDLE;
+        hud_handle active;
+        input_pointer_event(a->store, placed, count, INPUT_CANCEL, -1, -1, HUD_NO_HANDLE, &active);
+        input_pointer_event(a->store, placed, count, INPUT_LEAVE, -1, -1, HUD_NO_HANDLE, &active);
+        widgets_pointer(a->store, placed, count, -1, -1, HUD_NO_HANDLE);
+    }
+    follow_hover(a, w, event, placed, HUD_NO_HANDLE);
+    a->platform->window_repaint(w->hal);
+    w->files = over;
+    w->x = event->x;
+    w->y = event->y;
+    app_drop drop = {.target = HUD_NO_HANDLE};
+    if (over)
+        drop = app_drop_at(a, w, placed, count);
+    if (event->type == HAL_FILES_MOVE) {
+        show_cursor(a, w, store_exists(a->store, drop.target) ? HAL_CURSOR_COPY : HAL_CURSOR_NOT_ALLOWED);
+        return NULL;
+    }
+    w->files = false;
+    show_cursor(a, w, HAL_CURSOR_ARROW);
+    if (!store_exists(a->store, drop.target))
+        return NULL;
+    return app_send(a, session_drop_files(a->session, drop.target, drop.between, drop.before, event->paths,
+                                          event->path_count));
 }
 
 /* Escape cancels a drag, and a handle's drag, putting back the sizes from
@@ -578,9 +624,13 @@ static const char *window_event(app *a, const hal_event *event)
     case HAL_POINTER_LEAVE:
     case HAL_POINTER_DOWN:
     case HAL_POINTER_UP:
-    case HAL_CAPTURE_LOST: {
+    case HAL_CAPTURE_LOST:
+    case HAL_FILES_MOVE:
+    case HAL_FILES_LEAVE:
+    case HAL_FILES_DROP: {
+        bool files = event->type == HAL_FILES_MOVE || event->type == HAL_FILES_LEAVE || event->type == HAL_FILES_DROP;
         double wake = DBL_MAX;
-        const char *error = pointer_event(a, w, event);
+        const char *error = files ? files_event(a, w, event) : pointer_event(a, w, event);
         if (!error)
             error = decide_hover(a, w, event->time, &wake);
         schedule(a, w, event->time, wake);

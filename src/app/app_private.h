@@ -72,6 +72,8 @@ typedef struct {
     hud_handle source;
     float press_x, press_y, x, y;
     bool copy;
+    /* Files from another program are over the window, at x, y. */
+    bool files;
     app_resized *resized; /* for each node that asks for resized */
     size_t resized_count, resized_capacity;
     app_move *moves; /* the sections that open or close */
@@ -109,9 +111,14 @@ typedef struct {
 /* The window's record, or NULL if it is not shown. */
 app_window *app_find(app *a, hud_handle node);
 
-/* Where the window's drag, at its pointer, would be dropped, in the placed
-   list of its last layout_arrange. The source's own places among its
-   siblings change nothing, so nothing accepts it there. */
+/* The kind of what is dragged in the window: HUD_KIND_FILES while files
+   from another program are over it, or else its source's. Empty if there
+   is none. */
+hud_str app_drag_kind(app *a, const app_window *w);
+
+/* Where the window's drag, or the files over it, at x, y, would be dropped,
+   in the placed list of its last layout_arrange. The source's own places
+   among its siblings change nothing, so nothing accepts it there. */
 app_drop app_drop_at(app *a, const app_window *w, const hud_placed *placed, size_t count);
 
 /* Each returns NULL, or a description of what went wrong. */

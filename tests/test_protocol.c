@@ -477,6 +477,22 @@ static void test_write_results(void)
     IS_LINE(protocol_finish(w),
             "{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":{\"a\":{\"b\":true,\"c\":{},\"e\":1},\"d\":\"x\"}}\n");
 
+    /* Lists of strings, in an object and empty. */
+    static const hud_str strings[] = {{"a b", 3}, {"\"\xC3\xA9", 3}, {"", 0}};
+    protocol_begin_result(w, NULL);
+    protocol_begin_object(w);
+    protocol_key(w, S("a"));
+    protocol_strings(w, strings, 3);
+    protocol_key(w, S("b"));
+    protocol_strings(w, strings, 0);
+    protocol_end_object(w);
+    IS_LINE(protocol_finish(w),
+            "{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":{\"a\":[\"a b\",\"\\\"\xC3\xA9\",\"\"],\"b\":[]}}\n");
+    /* As with any string, one that is not UTF-8 spoils the message. */
+    protocol_begin_result(w, NULL);
+    protocol_strings(w, (hud_str[]){{"\xFF", 1}}, 1);
+    CHECK(protocol_finish(w).len == 0);
+
     /* Deeply nested, with no limit of its own. */
     protocol_begin_result(w, NULL);
     for (int i = 0; i < 1000; i++) {

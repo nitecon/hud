@@ -1,8 +1,10 @@
 #define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
 #include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <io.h>
+#include <ole2.h>
 #include <shellapi.h>
 
 #include "win32.h"
@@ -21,6 +23,8 @@ enum { WAKE_TIMER = 1 };
 
 static const wchar_t class_name[] = L"hud";
 
+typedef struct drop_target drop_target;
+
 struct hal_window {
     HWND hwnd;
     hud_handle node;
@@ -31,7 +35,9 @@ struct hal_window {
     float scale;
     bool maximized;    /* as last reported */
     HCURSOR cursor;    /* over the client area */
+    hal_cursor shape;  /* the one asked for */
     bool frame;        /* wants a paint at the display's next frame */
+    drop_target *drop; /* registered with OLE, or NULL */
 };
 
 /* The one platform of the process: the main thread's, while run runs. */
@@ -95,6 +101,204 @@ static void send(hal_window *w, hal_event_type type, LPARAM lparam, bool copy)
     event.x = ((float)GET_X_LPARAM(lparam) + 0.5f) / w->scale;
     event.y = ((float)GET_Y_LPARAM(lparam) + 0.5f) / w->scale;
     deliver(event);
+}
+
+/* Files dragged in from another program, through OLE (architecture 7.9).
+   OLE may hold the target after the window has gone, so it is counted and
+   forgets the window when that closes. */
+struct drop_target {
+    IDropTarget target; /* first, so that OLE's pointer is the whole */
+    LONG refs;
+    hal_window *window; /* NULL once closed */
+    bool files;         /* what is over the window is files */
+};
+
+static drop_target *drop_of(IDropTarget *target)
+{
+    return (drop_target *)target;
+}
+
+static HRESULT STDMETHODCALLTYPE drop_query(IDropTarget *target, REFIID id, void **object)
+{
+    if (!IsEqualIID(id, &IID_IUnknown) && !IsEqualIID(id, &IID_IDropTarget)) {
+        *object = NULL;
+        return E_NOINTERFACE;
+    }
+    *object = target;
+    IDropTarget_AddRef(target);
+    return S_OK;
+}
+
+static ULONG STDMETHODCALLTYPE drop_add_ref(IDropTarget *target)
+{
+    return (ULONG)InterlockedIncrement(&drop_of(target)->refs);
+}
+
+static ULONG STDMETHODCALLTYPE drop_release(IDropTarget *target)
+{
+    LONG refs = InterlockedDecrement(&drop_of(target)->refs);
+    if (refs == 0)
+        free(drop_of(target));
+    return (ULONG)refs;
+}
+
+static const FORMATETC hdrop_format = {CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+
+/* Whether the cursor the window last asked for lets files be dropped. */
+static bool allows_drop(const hal_window *w)
+{
+    return w->shape == HAL_CURSOR_COPY || w->shape == HAL_CURSOR_MOVE;
+}
+
+/* Delivers files moving to the screen point, or leaving, and answers OLE
+   with the cursor the handler then asks for: a copy, never a move, as a
+   source told it moved may delete the files. The target is held meanwhile,
+   as the handler may close the window. */
+static DWORD files_event(drop_target *d, hal_event_type type, POINTL point)
+{
+    hal_window *w = d->window;
+    if (!w || !d->files || platform.busy)
+        return DROPEFFECT_NONE;
+    POINT p = {point.x, point.y};
+    ScreenToClient(w->hwnd, &p);
+    send(w, type, MAKELPARAM(p.x, p.y), false);
+    return d->window && allows_drop(d->window) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+}
+
+/* Only files are taken, and only if the source lets them be copied. */
+static HRESULT STDMETHODCALLTYPE drop_enter(IDropTarget *target, IDataObject *data, DWORD keys, POINTL point,
+                                            DWORD *effect)
+{
+    (void)keys;
+    drop_target *d = drop_of(target);
+    FORMATETC format = hdrop_format;
+    IDropTarget_AddRef(target);
+    d->files = (*effect & DROPEFFECT_COPY) && IDataObject_QueryGetData(data, &format) == S_OK;
+    *effect = files_event(d, HAL_FILES_MOVE, point);
+    IDropTarget_Release(target);
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE drop_over(IDropTarget *target, DWORD keys, POINTL point, DWORD *effect)
+{
+    (void)keys;
+    IDropTarget_AddRef(target);
+    *effect = files_event(drop_of(target), HAL_FILES_MOVE, point);
+    IDropTarget_Release(target);
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE drop_leave(IDropTarget *target)
+{
+    drop_target *d = drop_of(target);
+    IDropTarget_AddRef(target);
+    files_event(d, HAL_FILES_LEAVE, (POINTL){0, 0});
+    d->files = false;
+    IDropTarget_Release(target);
+    return S_OK;
+}
+
+/* Each file's path as UTF-8, any length. One that cannot be written as
+   UTF-8 is left out. Sets *count, and *text to the block the paths are in,
+   which is released with the result by free(). */
+static hud_str *drop_paths(HDROP drop, size_t *count, char **text)
+{
+    UINT files = DragQueryFileW(drop, 0xFFFFFFFF, NULL, 0);
+    hud_str *paths = hud_realloc(NULL, files ? files : 1, sizeof *paths);
+    size_t *ends = hud_realloc(NULL, files ? files : 1, sizeof *ends);
+    size_t len = 0;
+    *text = NULL;
+    *count = 0;
+    for (UINT i = 0; i < files; i++) {
+        UINT wide_len = DragQueryFileW(drop, i, NULL, 0);
+        wchar_t *wide = hud_realloc(NULL, (size_t)wide_len + 1, sizeof *wide);
+        int size = wide_len && DragQueryFileW(drop, i, wide, wide_len + 1) == wide_len
+                       ? WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, (int)wide_len, NULL, 0, NULL, NULL)
+                       : 0;
+        if (size > 0) {
+            *text = hud_realloc(*text, len + (size_t)size, 1);
+            WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, (int)wide_len, *text + len, size, NULL, NULL);
+            len += (size_t)size;
+            ends[(*count)++] = len;
+        }
+        free(wide);
+    }
+    /* The block may have moved while growing, so the paths are made last. */
+    for (size_t i = 0, start = 0; i < *count; start = ends[i++])
+        paths[i] = (hud_str){*text + start, ends[i] - start};
+    free(ends);
+    return paths;
+}
+
+/* Delivers the paths, or a leave if there are none, and answers OLE as for
+   the last move. */
+static HRESULT STDMETHODCALLTYPE drop_drop(IDropTarget *target, IDataObject *data, DWORD keys, POINTL point,
+                                           DWORD *effect)
+{
+    (void)keys;
+    drop_target *d = drop_of(target);
+    hal_window *w = d->window;
+    bool files = d->files;
+    d->files = false;
+    *effect = DROPEFFECT_NONE;
+    if (!w || !files || platform.busy)
+        return S_OK;
+    bool allowed = allows_drop(w);
+
+    FORMATETC format = hdrop_format;
+    STGMEDIUM medium;
+    size_t count = 0;
+    char *text = NULL;
+    hud_str *paths = NULL;
+    if (IDataObject_GetData(data, &format, &medium) == S_OK) {
+        if (medium.tymed == TYMED_HGLOBAL)
+            paths = drop_paths((HDROP)medium.hGlobal, &count, &text);
+        ReleaseStgMedium(&medium);
+    }
+    POINT p = {point.x, point.y};
+    ScreenToClient(w->hwnd, &p);
+    hal_event event = {.type = count ? HAL_FILES_DROP : HAL_FILES_LEAVE,
+                       .window = w->node,
+                       .time = now(),
+                       .x = ((float)p.x + 0.5f) / w->scale,
+                       .y = ((float)p.y + 0.5f) / w->scale,
+                       .paths = paths,
+                       .path_count = count};
+    deliver(event);
+    free(paths);
+    free(text);
+    *effect = count && allowed ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+    return S_OK;
+}
+
+static IDropTargetVtbl drop_methods = {drop_query, drop_add_ref, drop_release, drop_enter, drop_over, drop_leave,
+                                       drop_drop};
+
+/* Lets files be dropped on the window, if OLE can be used on this thread. */
+static void register_drop(hal_window *w)
+{
+    static HRESULT ole = E_FAIL;
+    if (FAILED(ole))
+        ole = OleInitialize(NULL);
+    if (FAILED(ole))
+        return;
+    drop_target *d = hud_realloc(NULL, 1, sizeof *d);
+    *d = (drop_target){.target = {.lpVtbl = &drop_methods}, .refs = 1, .window = w};
+    if (FAILED(RegisterDragDrop(w->hwnd, &d->target))) {
+        free(d);
+        return;
+    }
+    w->drop = d;
+}
+
+static void revoke_drop(hal_window *w)
+{
+    if (!w->drop)
+        return;
+    RevokeDragDrop(w->hwnd);
+    w->drop->window = NULL;
+    IDropTarget_Release(&w->drop->target);
+    w->drop = NULL;
 }
 
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
@@ -323,6 +527,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
     case WM_CLOSE:
         send(w, HAL_CLOSE_REQUESTED, 0, false); /* the host decides */
         return 0;
+    case WM_DESTROY:
+        revoke_drop(w);
+        break;
     case WM_NCDESTROY:
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         free(w);
@@ -469,6 +676,7 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
                           .scale = (float)dpi / 96,
                           .cursor = LoadCursorW(NULL, (const wchar_t *)IDC_ARROW)};
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)w);
+        register_drop(w);
 
         /* The size asked for is the content, rounded as a snapshot is.
            Without a title bar, the content is the top of the window. The
@@ -554,6 +762,10 @@ static void window_cursor(hal_window *w, hal_cursor cursor)
         [HAL_CURSOR_NOT_ALLOWED] = (const wchar_t *)IDC_NO,
     };
     w->cursor = LoadCursorW(NULL, shapes[cursor]);
+    w->shape = cursor;
+    /* While files are dragged over it, OLE shows its own. */
+    if (w->drop && w->drop->files)
+        return;
     POINT p;
     if (GetCapture() == w->hwnd ||
         (GetCursorPos(&p) && WindowFromPoint(p) == w->hwnd &&

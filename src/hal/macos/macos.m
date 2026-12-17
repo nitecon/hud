@@ -22,6 +22,7 @@
     float scale;
     bool maximized;    /* as last reported */
     hal_cursor cursor; /* over the content */
+    bool files;        /* files from another program are over it */
     NSTimer *timer;    /* a wake after some time */
     CADisplayLink *link; /* a wake at the display's next frame, paused when none is asked for */
 }
@@ -140,6 +141,33 @@ static NSCursor *cursor_for(hal_cursor cursor)
         break;
     }
     return NSCursor.arrowCursor;
+}
+
+/* The file URLs that a drag offers, and nothing else. */
+static NSArray<NSURL *> *file_urls(id<NSDraggingInfo> info)
+{
+    return [info.draggingPasteboard readObjectsForClasses:@[ NSURL.class ]
+                                                  options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+}
+
+/* Delivers files moving over the view, or leaving it, and answers AppKit
+   with the cursor the handler then asks for: a copy, never a move, as a
+   source told it moved may delete the files. Only files are taken, and
+   only if the source lets them be copied. */
+static NSDragOperation files_moved(HudView *view, hal_event_type type, id<NSDraggingInfo> info)
+{
+    /* The handler may close the window, which lets the view go. */
+    __attribute__((objc_precise_lifetime)) HudView *held = view;
+    (void)held;
+    if (type == HAL_FILES_MOVE && !view->files)
+        view->files = (info.draggingSourceOperationMask & NSDragOperationCopy) && file_urls(info).count > 0;
+    if (!view->files || platform.busy)
+        return NSDragOperationNone;
+    if (type == HAL_FILES_LEAVE)
+        view->files = false;
+    notify(view, type, [view convertPoint:info.draggingLocation fromView:nil], 0, false);
+    return view->open && (view->cursor == HAL_CURSOR_COPY || view->cursor == HAL_CURSOR_MOVE) ? NSDragOperationCopy
+                                                                                                : NSDragOperationNone;
 }
 
 /* What a double click on a title bar does, by the user's setting. */
@@ -287,6 +315,55 @@ static void double_click(NSWindow *window)
 {
     (void)notification;
     notify(self, HAL_RESIZED, NSZeroPoint, 0, false);
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info
+{
+    files = false;
+    return files_moved(self, HAL_FILES_MOVE, info);
+}
+
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info
+{
+    return files_moved(self, HAL_FILES_MOVE, info);
+}
+
+- (void)draggingExited:(id<NSDraggingInfo>)info
+{
+    files_moved(self, HAL_FILES_LEAVE, info);
+}
+
+/* As after a drop that was refused. */
+- (void)draggingEnded:(id<NSDraggingInfo>)info
+{
+    files_moved(self, HAL_FILES_LEAVE, info);
+}
+
+/* AppKit asks only after the last move was answered with a copy. The paths
+   are each file's own name on disk. A drop without any is a leave. */
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info
+{
+    if (!files || platform.busy || !open)
+        return NO;
+    files = false;
+    NSArray<NSURL *> *urls = file_urls(info);
+    hud_str *paths = hud_realloc(NULL, urls.count ? urls.count : 1, sizeof *paths);
+    size_t count = 0;
+    for (NSURL *url in urls) {
+        const char *path = url.fileSystemRepresentation;
+        if (path)
+            paths[count++] = (hud_str){path, strlen(path)};
+    }
+    NSPoint at = [self convertPoint:info.draggingLocation fromView:nil];
+    deliver((hal_event){.type = count ? HAL_FILES_DROP : HAL_FILES_LEAVE,
+                        .window = node,
+                        .x = (float)at.x,
+                        .y = (float)at.y,
+                        .time = NSProcessInfo.processInfo.systemUptime,
+                        .paths = paths,
+                        .path_count = count});
+    free(paths);
+    return count > 0;
 }
 
 - (BOOL)windowShouldClose:(NSWindow *)window
@@ -458,6 +535,7 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
                                                                NSTrackingActiveAlways | NSTrackingInVisibleRect
                                                          owner:view
                                                       userInfo:nil]];
+    [view registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
     window.contentView = view;
     window.delegate = view;
     [window makeFirstResponder:view];
@@ -555,6 +633,9 @@ static void window_cursor(hal_window *window, hal_cursor cursor)
 {
     HudView *view = (__bridge HudView *)window;
     view->cursor = cursor;
+    /* While files are dragged over it, AppKit shows its own. */
+    if (view->files)
+        return;
     [view.window invalidateCursorRectsForView:view];
     [cursor_for(cursor) set];
 }
