@@ -170,7 +170,7 @@ hud is built from small modules. Each has one job and knows nothing about the mo
 | | `access` | Build the description that screen readers use | `store` |
 | **Foundation** | `state` | Define states and the transitions between them | `base` |
 | | `store` | Create, read, update and delete nodes, windows and assets | `base` |
-| | `style` | Resolve style inheritance, tokens and themes | `base` |
+| | `style` | Give the value of a node's property, from the node, its style or the default | `base`, `store` |
 | | `text` | Turn text and fonts into positioned glyphs | `base` |
 | | `image` | Convert between image formats and pixels | `base` |
 | | `protocol` | Convert between bytes and JSON-RPC messages | `base` |
@@ -181,7 +181,7 @@ Every module may use `base`. The HAL backends sit behind the interface in [§10]
 **Rules**
 
 1. **One job.** If a module's job cannot be stated in one short sentence, split it.
-2. **Downward only.** A module uses only what the table lists. Modules never use others in their own layer, except that `app` uses `session`.
+2. **Downward only.** A module uses only what the table lists. Modules never use others in their own layer, except that `app` uses `session`, and `style` reads nodes from `store`.
 3. **No circular dependencies**, direct or indirect.
 4. **No hidden links.** A module does not call back into higher layers or share global variables. It takes data in and returns results. The one exception is how the platform delivers events ([§10](#10-hardware-abstraction-layer-hal)).
 5. **Logic stays in its own module.** `store` does not decide whether a change is allowed. `state` does not save anything. `protocol` does not know what any method does.
@@ -257,7 +257,7 @@ The host reaches all of this through the protocol methods in [§6.2](#62-message
 
 - **JSON-RPC 2.0** in UTF-8, one message per line, separated by `\n`. JSON escapes newlines inside strings, so a line break always ends a message.
 - **stdout carries only protocol messages.** Logs go to stderr. GPU drivers sometimes print to stdout, so at startup hud keeps a private copy of the real stdout and points the standard one at stderr.
-- **Binary assets go by file path.** Images, SVGs and fonts are never sent to hud through the pipe. Style sheets are JSON, so they may be sent inline or by path.
+- **Binary assets go by file path.** Images, SVGs and fonts are never sent to hud through the pipe. Style sheets are JSON and, like views, are always sent in messages.
 - **Views are always sent in messages.** hud never reads them from files, so there is no views folder and the host decides how to keep its own. It can build them into its program, which avoids shipping them as readable files. That is not protection: anyone determined can still extract them, so a view must never contain a secret.
 - **A view can be loaded once and used by name.** `asset.load` takes it in the same form as `view.set`, and `view.set` can then name it instead of sending it again. Each window gets its own copy, so patching one does not affect another.
 - **Snapshots are the one binary exception.** `window.snapshot` returns a PNG as base64 text in its reply, so hud never writes image files.
@@ -268,8 +268,9 @@ The host reaches all of this through the protocol methods in [§6.2](#62-message
 
 | Method | Purpose |
 |---|---|
-| `hud.initialize` | Must be first. Sends the protocol version and application identity. Returns hud's version, platform, displays and active renderer. |
+| `hud.initialize` | Must be first. Sends the protocol version, application identity and, optionally, the theme and style sheets ([§7.3](#73-styles)). Returns hud's version, platform, displays, active renderer and the theme in use. |
 | `asset.load` / `asset.unload` | Add or remove a font, image (including SVG), style sheet or view. |
+| `style.set` | Change the theme, or which style sheet is in use. |
 | `window.open` / `window.update` / `window.close` | Manage windows. `window.open` takes `title_bar` ([§7.6](#76-title-bars)) and `transparent` ([§7.5](#75-surfaces-sections-and-depth)), both optional. |
 | `view.set` | Replace a window's whole view, with one given in the message or a loaded one by name. |
 | `view.patch` | Apply a list of changes to a view. |
@@ -395,45 +396,81 @@ A style is a named set of visual properties. Styles live in style sheets, which 
 
 ```json
 {
-  "imports": {"base": "base-styles"},
-  "tokens": {"accent": "#2563EB"},
+  "imports": {"base": "hud"},
+  "tokens": {"base.accent": "#0F766E", "warning": "#B45309"},
   "themes": {
-    "dark": {"accent": "#60A5FA"}
+    "dark": {"base.accent": "#2DD4BF", "warning": "#FBBF24"}
   },
   "styles": {
-    "button.primary": {
-      "extends": "base.button",
-      "background": "$accent",
-      "radius": 6,
-      "hover":   {"opacity": 0.9},
-      "focused": {"border": {"width": 2, "color": "$accent"}},
-      "transition": {"opacity": 120}
+    "button": {"extends": "base.button", "radius": 4},
+    "button.warning": {
+      "extends": "button",
+      "background": "$warning",
+      "hover": {"opacity": 0.9}
     }
   }
 }
 ```
 
-- **Inheritance:** `extends` names one parent style. The child overrides only what it sets.
-- **Import:** `imports` gives a local name to a style sheet that is already loaded. Importing by asset ID rather than file path works the same whether the host loads sheets from disk or embeds them.
-- **Tokens:** `$name` refers to a shared value. A sheet can override an imported token, such as `base.accent`, to re-theme everything built on it.
-- **Themes:** token values can differ between light and dark. hud follows the OS setting unless the host chooses one.
-- **States:** `hover`, `pressed`, `focused`, `disabled` and `selected` are applied by hud without contacting the host.
+**Set at the start.** An application's styles are part of `hud.initialize`, so they are in place before any window exists:
 
-A property's value comes from the first place that defines it:
+```json
+{"jsonrpc":"2.0","id":1,"method":"hud.initialize","params":{
+  "protocol":1,"app":{"id":"com.example.notes","name":"Notes"},
+  "style":{"theme":"system","sheets":[{"name":"notes","sheet":{}}],"use":"notes"}}}
+```
+
+- `style` and everything in it is optional. Without it, hud uses its own sheet, `hud`, and follows the system's theme.
+- `sheets` are loaded in order, so a sheet can import those before it. `use` names the one sheet that nodes take their styles from. Others are reached through its imports.
+- If any part is wrong, `hud.initialize` fails as a whole and can be sent again.
+- Later, `asset.load` with the type `style` adds or replaces a sheet, and `style.set` takes `theme` and `use`. Open windows follow at once. `asset.unload` refuses a sheet that is in use or imported.
+
+**What a sheet can say**
+
+- **Inheritance:** `extends` names one parent style. The child overrides only what it sets.
+- **Import:** `imports` gives a local name to a sheet that is already loaded. Its styles and tokens are then used with that name in front, such as `base.button`. Circular imports and circular `extends` are errors.
+- **Tokens:** `$name` refers to a shared value. A sheet can override an imported token, such as `base.accent`, to re-theme everything it imports. The imported sheet itself does not change.
+- **Themes:** `themes.light` and `themes.dark` replace token values. Nothing else differs between themes.
+- **Properties:** `background`, `color`, `border`, `radius`, `padding`, `gap`, `margin`, `elevation`, `shadow`, `opacity` and `size`. Content and behaviour are never part of a style.
+- **States:** `hover`, `pressed`, `focused`, `disabled` and `selected` are applied by hud without contacting the host. They cannot set `padding`, `gap`, `margin` or `size`, so moving the pointer never moves the layout.
+
+**hud's own sheet.** `hud` is built in, light and dark, so a view with no styling looks finished. It cannot be replaced, only imported, and sheet names starting with `hud` are reserved. A style named after a node type, such as `button` or `window`, is the default for that type. The one in the sheet in use comes before hud's.
+
+**Finding a value.** A property's value comes from the first place that defines it:
 
 1. The node itself
-2. The node's style, then its `extends` chain
-3. hud's default for that node type
+2. The node's `style`, including what it extends
+3. The style named after the node's type, in the sheet in use
+4. The style named after the node's type, in `hud`
+5. The type's own default, such as its spacing ([§7.2](#72-measuring-and-arranging))
 
-That is the whole rule. There are no selectors, specificity or cascade. The one exception is text colour and font, which pass from a parent to its children so that a button's label can follow the button's state.
+Within 2 to 4, a state's value comes before the plain one. That is the whole rule. There are no selectors, specificity or cascade.
 
-Inheritance is flattened when a sheet loads, so deep style chains cost nothing while drawing. Loading a sheet again under the same ID updates every window, which gives live style editing.
+The one exception is `color`, which passes from parent to child. Text, and images that are built-in icons, take the colour of the nearest parent that has one, so a button's label and icon follow the button. Other images are tinted only when they have a `color` of their own.
+
+**Tokens in views.** A node may use a token for any colour, as in `"background":"$surface"`. Prefer this to a fixed colour: default text turns light in the dark theme, and would be unreadable on a background fixed to white. An unknown style or token in a message is an error. One that disappears when a sheet is replaced counts as not set.
+
+**Light and dark.** The theme is `system` by default: hud starts in the system's theme and changes with it while running. `light` or `dark` fixes it, which turns this off. The system's own title bar follows hud's theme. If the system states no preference, or with `--headless`, `system` means light.
+
+| System | Where the setting comes from |
+|---|---|
+| Windows | The "app mode" colour setting, and the message sent when it changes |
+| macOS | The application's effective appearance |
+| Linux | The desktop portal's `color-scheme`, over D-Bus |
+
+**Borders.** `border` is `{"width","color"}`. It is drawn inside the node's edge and takes no space, so adding one never moves anything.
+
+Inheritance and tokens are worked out when a sheet is loaded or the theme changes, so deep style chains cost nothing while drawing.
+
+**In the code.** `session` reads sheets, checking values exactly as it does for nodes, and gives them to `style`. `layout`, `widgets` and `primitives` ask `style` for every styled value and never read one from `store` themselves. `layout` puts the corner radius in what it places, so `input` needs nothing from `style`. The platform reports the system's theme, and `app` passes it on.
+
+**Order of building:** sheets, themes and hud's own sheet first; then `hover`, `pressed` and `disabled`; then following the system, before which `system` means light. `focused` comes with keyboard focus, `selected` with lists, and transitions with animation.
 
 ### 7.4 Animation
 
 The host starts animations but never drives them.
 
-- **Transitions** are part of a style. When the property changes, hud moves smoothly to the new value.
+- **Transitions** are part of a style, such as `"transition":{"opacity":120}` in milliseconds. When the property changes, hud moves smoothly to the new value.
 - **Keyframes** are sent with `animation.play` as a list of times, values and easing curves. hud sends an event on completion if asked.
 
 v1 animates opacity, colour, offset, scale and rotation. None of these affect layout, so animation stays cheap. The one exception is a section that opens or closes ([§7.8](#78-sections-that-open)), which hud moves itself. If the OS asks for reduced motion, hud jumps straight to the final value.
