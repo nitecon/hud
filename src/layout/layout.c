@@ -53,7 +53,8 @@ typedef struct {
     bool centre;     /* a button: its children, as a group, are centred */
     bool cuts;       /* a panel or dock: cuts what is in it at its outline */
     bool dock, canvas;
-    float elevation;
+    float elevation, opacity;
+    size_t nodes;    /* how many nodes it is, with everything in it */
     int area;        /* in a dock: a hud_area */
     float at[2];     /* in a canvas: where it is, from the canvas's top left within its padding */
     unsigned lines;  /* in a dock: LINE_AT each side with a divider line */
@@ -232,6 +233,8 @@ static void add(hud_layout *layout, const hud_store *store, struct text_engine *
         .dock = id == layout_dock_type.id,
         .canvas = id == layout_canvas_type.id,
         .elevation = number(store, node, HUD_KEY_ELEVATION, 0),
+        .opacity = number(store, node, HUD_KEY_OPACITY, 1),
+        .nodes = 1,
         .area = (int)number(store, node, HUD_KEY_AREA, HUD_AREA_CENTER),
         .padding = number(store, node, HUD_KEY_PADDING, type ? type->padding : 0),
         .gap = number(store, node, HUD_KEY_GAP, type ? type->gap : 0),
@@ -341,6 +344,7 @@ static void measure(hud_layout *layout, size_t count)
         if (!p)
             continue;
         p->children++;
+        p->nodes += it->nodes;
         if (it->grow > 0)
             p->grow_total += it->grow;
         if (p->dock) {
@@ -681,12 +685,9 @@ static void find_highlight(hud_layout *layout, size_t count)
     for (size_t i = 0; layout->active && i < count; i++) {
         if (!layout->items[i].active || !handle_of(layout, i, &axis, &at, &layout->highlight_line))
             continue;
-        size_t dock = layout->items[i].parent, end = dock;
-        /* In the list, everything within a node follows it. */
-        while (end + 1 < count && layout->items[end + 1].parent != NO_PARENT && layout->items[end + 1].parent >= dock)
-            end++;
+        size_t dock = layout->items[i].parent;
         layout->highlight = i;
-        layout->highlight_after = end;
+        layout->highlight_after = dock + layout->items[dock].nodes - 1;
         return;
     }
 }
@@ -724,6 +725,54 @@ float layout_line(const hud_layout *layout)
     return layout->line;
 }
 
+size_t layout_end(const hud_layout *layout, size_t index)
+{
+    return index < layout->count ? index + layout->items[index].nodes : index;
+}
+
+hud_handle layout_drop_before(const hud_layout *layout, size_t index, float x, float y, hud_rect *line)
+{
+    *line = (hud_rect){0, 0, 0, 0};
+    if (index >= layout->count || layout->items[index].direction < 0 || layout->items[index].centre)
+        return HUD_NO_HANDLE;
+    const item *it = &layout->items[index];
+    int d = it->direction;
+    hud_rect r = layout->placed[index].rect;
+    float start = d ? r.y : r.x, length = d ? r.height : r.width, at = d ? y : x;
+    /* The children around the pointer: the first whose middle it has not
+       passed, and the last whose middle it has. */
+    size_t before = NO_PARENT, after = NO_PARENT;
+    float before_start = 0, after_end = 0, before_middle = 0, after_middle = 0;
+    for (size_t k = index + 1; k < index + it->nodes; k++) {
+        if (layout->items[k].parent != index)
+            continue;
+        hud_rect c = layout->placed[k].rect;
+        float c_start = d ? c.y : c.x, c_length = d ? c.height : c.width, middle = c_start + c_length / 2;
+        if (middle > at && (before == NO_PARENT || middle < before_middle)) {
+            before = k;
+            before_start = c_start;
+            before_middle = middle;
+        } else if (middle <= at && (after == NO_PARENT || middle > after_middle)) {
+            after = k;
+            after_end = c_start + c_length;
+            after_middle = middle;
+        }
+    }
+    /* Midway between them, or half a gap beyond the one there is, kept a
+       unit inside the row or column. */
+    float place = start + it->padding;
+    if (before != NO_PARENT && after != NO_PARENT)
+        place = (after_end + before_start) / 2;
+    else if (before != NO_PARENT)
+        place = before_start - it->gap / 2;
+    else if (after != NO_PARENT)
+        place = after_end + it->gap / 2;
+    place = max_of(start + 1, min_of(place, start + length - 1));
+    float across = (d ? r.x : r.y) + it->padding, span = max_of(0, (d ? r.width : r.height) - 2 * it->padding);
+    *line = d ? (hud_rect){across, place, span, 0} : (hud_rect){place, across, 0, span};
+    return before == NO_PARENT ? HUD_NO_HANDLE : layout->placed[before].node;
+}
+
 /* Drawing */
 
 /* Draws the lines, each line thick, on the sides of a dock's child. The top
@@ -747,6 +796,8 @@ void layout_draw(const hud_layout *layout, const hud_store *store, struct hud_pa
     if (index >= layout->count)
         return;
     const item *it = &layout->items[index];
+    if (it->opacity < 1)
+        primitives_draw_fade(paint, it->opacity, index + it->nodes);
     if (it->lines)
         draw_lines(paint, it->lines, layout->placed[index].rect, layout->line);
     if (it->cuts)

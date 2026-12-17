@@ -410,6 +410,57 @@ static void test_draw_highlight(void)
     CHECK(d[1].rect.x == 0 && d[1].rect.y == 17 && d[1].rect.width == 40 && d[1].rect.height == 6);
 }
 
+/* A drop's line is 2 units thick in the accent color, its target an outline
+   2 units wide with the node's radius, and its label a raised white box
+   holding the text, below and right of the pointer. */
+static void test_draw_drop(void)
+{
+    size_t count, clip_count;
+    const hud_draw *d;
+    hud_handle window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("drop"));
+    hud_handle panel = store_create(s, window, HUD_NO_HANDLE, HUD_LAYOUT_TYPES + 2, HUD_STR(""));
+    hud_placed placed = {panel, {1, 2, 30, 40}, HUD_NO_CLIP};
+
+    paint_begin(p, 2);
+    primitives_draw_drop_line(p, &placed, 0, (hud_rect){10, 0, 0, 20});
+    primitives_draw_drop_line(p, &placed, 0, (hud_rect){0, 10, 20, 0});
+    d = paint_list(p, &count);
+    CHECK(count == 2 && d[0].color == 0x2563EBCC && d[1].color == 0x2563EBCC);
+    CHECK(d[0].rect.x == 18 && d[0].rect.y == 0 && d[0].rect.width == 4 && d[0].rect.height == 40);
+    CHECK(d[1].rect.x == 0 && d[1].rect.y == 18 && d[1].rect.width == 40 && d[1].rect.height == 4);
+
+    paint_begin(p, 2);
+    primitives_draw_drop_target(s, p, &placed, 0);
+    store_set(s, panel, HUD_KEY_RADIUS, hud_number(5));
+    primitives_draw_drop_target(s, p, &placed, 0);
+    d = paint_list(p, &count);
+    CHECK(count == 2 && d[0].kind == HUD_DRAW_OUTLINE && d[0].color == 0x2563EBCC && d[0].sigma == 4);
+    CHECK(d[0].radius == 0 && d[0].rect.x == 2 && d[0].rect.y == 4 && d[0].rect.width == 60 && d[0].rect.height == 80);
+    CHECK(d[1].radius == 10);
+
+    paint_begin(p, 2);
+    CHECK(primitives_draw_drag_label(p, engine, 100, 50, HUD_STR("Move me")));
+    d = paint_list(p, &count);
+    text_metrics m = text_measure(engine, HUD_STR("Move me"), 14);
+    CHECK(count > 2 && d[0].kind == HUD_DRAW_SHADOW && d[1].kind == HUD_DRAW_BOX && d[1].color == 0xFFFFFFFF);
+    CHECK(d[1].rect.x == 224 && d[1].rect.y == 140 && d[1].radius == 12);
+    CHECK(d[1].rect.width >= 2 * (m.width + 20) - 1 && d[1].rect.width <= 2 * (m.width + 20) + 1);
+    for (size_t i = 2; i < count; i++)
+        CHECK(d[i].kind == HUD_DRAW_GLYPH && d[i].rect.x >= 244 && d[i].rect.y >= 140);
+
+    /* A fade of the node being painted, and none at 1. */
+    paint_begin(p, 1);
+    paint_node(p, &placed, 0);
+    primitives_draw_fade(p, 1, 1);
+    paint_clips(p, &clip_count);
+    CHECK(clip_count == 0);
+    primitives_draw_fade(p, 0.4f, 1);
+    primitives_draw_rect(p, (hud_rect){0, 0, 4, 4}, 0x000000FF);
+    d = paint_list(p, &count);
+    const hud_clip *c = paint_clips(p, &clip_count);
+    CHECK(clip_count == 1 && c->opacity == 0.4f && count == 1 && d->clip == 1);
+}
+
 /* Draws the node with primitives_draw_box at scale 2 and returns the list. */
 static const hud_draw *draw_box(hud_handle node, size_t *count)
 {
@@ -532,6 +583,7 @@ int main(void)
     test_draw_divider();
     test_draw_cutting_box();
     test_draw_highlight();
+    test_draw_drop();
     test_draw_shadow();
     test_draw_cutting_shadow();
     text_free(engine);

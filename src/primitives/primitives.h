@@ -47,6 +47,10 @@ void primitives_draw_box(const struct hud_store *store, struct hud_paint *paint,
    drawn before the cut, so only what the node is in cuts it. */
 void primitives_draw_cutting_box(const struct hud_store *store, struct hud_paint *paint, hud_placed placed);
 
+/* Fades what is drawn next for the node being painted, and for the nodes
+   after it up to end, as one picture, as paint_fade does. */
+void primitives_draw_fade(struct hud_paint *paint, float opacity, size_t end);
+
 /* Draws a divider line filling the rectangle, in the divider's default color. */
 void primitives_draw_line(struct hud_paint *paint, hud_rect rect);
 
@@ -55,6 +59,22 @@ void primitives_draw_line(struct hud_paint *paint, hud_rect rect);
    color. It is cut as node `index` of the placed list is, from
    layout_arrange. */
 void primitives_draw_highlight(struct hud_paint *paint, const hud_placed *placed, size_t index, hud_rect line);
+
+/* Draws where a drop between children would land, over the line given
+   without thickness: 2 units thick, centred on it, in the accent color of
+   primitives_draw_highlight, cut as node `index` of the placed list is. */
+void primitives_draw_drop_line(struct hud_paint *paint, const hud_placed *placed, size_t index, hud_rect line);
+
+/* Marks node `index` of the placed list as the target of a drop: an outline
+   2 units wide along the inside of its rectangle, with its radius, in the
+   accent color, cut as the node is. */
+void primitives_draw_drop_target(const struct hud_store *store, struct hud_paint *paint, const hud_placed *placed,
+                                 size_t index);
+
+/* Draws the label of a drag, below and right of the pointer at x, y: the
+   text in a small raised box. Returns false if the text atlas is full, as
+   paint_text does. */
+bool primitives_draw_drag_label(struct hud_paint *paint, struct text_engine *engine, float x, float y, hud_str text);
 
 /* Draws the rectangle filled with the color, each edge on the nearest whole
    pixel: a highlight, or a stroke of a symbol. */

@@ -192,6 +192,10 @@ bool session_node_member(hud_session *s, const protocol_json *object, const char
     hud_value id = hud_none();
 
     *node = HUD_NO_HANDLE;
+    /* An optional one may be null, as in the events that the host gets. */
+    const protocol_json *given = protocol_member(object, session_cstr(name));
+    if (!required && given && protocol_kind_of(given) == PROTOCOL_SCALAR && protocol_scalar(given).type == HUD_VALUE_NONE)
+        return true;
     if (!session_scalar_member(s, object, name, required, session_is_name, SESSION_NAME, &id))
         return false;
     if (id.type == HUD_VALUE_NONE)

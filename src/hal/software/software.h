@@ -10,8 +10,9 @@
    the nearest whole pixel; the parts outside the image are left out. The same
    input gives the same pixels on every platform.
 
-   Items are cut to their clips in the clip list, which must hold every clip
-   they name, and every clip a clip names as its parent must come before it.
+   Items are cut to their clips in the clip list, and faded with those that
+   have an opacity below 1. The list must hold every clip they name, and
+   every clip a clip names as its parent must come before it.
    The items of a clip and of the clips in it must follow one another.
 
    Glyphs read their coverage from the atlas, one byte per pixel in rows of

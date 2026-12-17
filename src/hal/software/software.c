@@ -129,7 +129,10 @@ static void draw(uint32_t *pixels, int width, bounds b, const hud_draw *d)
    corners, the pixels are saved when the group begins, the items are drawn
    there in full, and when it ends each pixel is mixed back with what was
    saved by how much of it the clip covers. So colors that meet at the
-   outline show nothing of what is beneath them, whatever their number. */
+   outline show nothing of what is beneath them, whatever their number.
+
+   A clip with an opacity below 1 saves every pixel of its rectangle instead,
+   and when it ends mixes each with what was saved by the opacity. */
 
 /* An open group. */
 typedef struct {
@@ -195,6 +198,18 @@ static void begin_group(canvas *c, size_t depth)
                          to_pixel(top + clip->rect.height, outer.y0, outer.y1)};
     g->saved = c->saved_count;
 
+    if (clip->opacity < 1) {
+        bounds w = g->within;
+        size_t need = c->saved_count + (size_t)(w.x1 - w.x0) * (size_t)(w.y1 - w.y0);
+        if (need > c->saved_capacity) {
+            c->saved_capacity = need * 2;
+            c->saved = hud_realloc(c->saved, c->saved_capacity, sizeof *c->saved);
+        }
+        for (int py = w.y0; py < w.y1; py++)
+            for (int px = w.x0; px < w.x1; px++)
+                c->saved[c->saved_count++] = c->pixels[(size_t)py * (size_t)c->width + (size_t)px];
+        return;
+    }
     int x[4], y[4];
     corners(c, clip, x, y);
     size_t need = c->saved_count + (size_t)(x[1] - x[0] + x[3] - x[2]) * (size_t)(y[1] - y[0] + y[3] - y[2]);
@@ -217,6 +232,18 @@ static void end_group(canvas *c)
     group *g = &c->groups[--c->depth];
     const hud_clip *clip = &c->clips[g->clip - 1];
     size_t saved = g->saved;
+    if (clip->opacity < 1) {
+        uint32_t alpha = clip->opacity > 0 ? (uint32_t)(clip->opacity * 255 + 0.5f) : 0;
+        bounds w = g->within;
+        for (int py = w.y0; py < w.y1; py++) {
+            for (int px = w.x0; px < w.x1; px++) {
+                uint32_t *pixel = &c->pixels[(size_t)py * (size_t)c->width + (size_t)px];
+                *pixel = blend(c->saved[saved++], *pixel & 0xFFFFFF, alpha);
+            }
+        }
+        c->saved_count = g->saved;
+        return;
+    }
     int x[4], y[4];
     corners(c, clip, x, y);
     for (int band = 0; band < 4; band += 2) {
@@ -372,7 +399,7 @@ static void shadow(uint32_t *pixels, int width, bounds b, const hud_draw *d)
     if (alpha == 0 || !(d->rect.width > 0 && d->rect.height > 0))
         return;
     double sigma = d->sigma >= 0.5f ? d->sigma : 0.5, reach = 3 * sigma;
-    hud_clip outline = {d->rect, d->radius, 0};
+    hud_clip outline = {d->rect, d->radius, 0, 1};
     rounded o = rounded_of(d->rect, d->radius, 0, 0), s = rounded_of(d->rect, d->radius, d->shadow_x, d->shadow_y);
     double finite = (2 * cdf(d->rect.width / sigma) - 1) * (2 * cdf(d->rect.height / sigma) - 1);
 
@@ -418,6 +445,38 @@ static void shadow(uint32_t *pixels, int width, bounds b, const hud_draw *d)
                 double cover = clip_coverage(&outline, x, y);
                 fill_span(row, x, x + 1, rgb, alpha, inner ? cover * (1 - strength) : strength * (1 - cover));
             }
+        }
+    }
+}
+
+/* Draws the band of an outline: what the rounded rectangle covers less what
+   the inset one does. Rows that pass through the inset one's straight
+   sides cover nothing between them. */
+static void outline(uint32_t *pixels, int width, bounds b, const hud_draw *d)
+{
+    uint32_t alpha = d->color & 0xFF, rgb = d->color >> 8;
+    if (alpha == 0 || !(d->rect.width > 0 && d->rect.height > 0))
+        return;
+    double band = d->sigma;
+    hud_clip outer = {d->rect, d->radius, 0, 1};
+    hud_clip inner = {{(float)(d->rect.x + band), (float)(d->rect.y + band), (float)(d->rect.width - 2 * band),
+                       (float)(d->rect.height - 2 * band)},
+                      d->radius - band > 0 ? (float)(d->radius - band) : 0, 0, 1};
+    double inner_top = inner.rect.y + (double)inner.radius;
+    double inner_bottom = inner.rect.y + (double)inner.rect.height - inner.radius;
+    int x0 = to_pixel(d->rect.x, b.x0, b.x1), x1 = to_pixel((double)d->rect.x + d->rect.width, b.x0, b.x1);
+    int y0 = to_pixel(d->rect.y, b.y0, b.y1), y1 = to_pixel((double)d->rect.y + d->rect.height, b.y0, b.y1);
+    int hole0 = to_pixel(inner.rect.x, x0, x1), hole1 = to_pixel((double)inner.rect.x + inner.rect.width, hole0, x1);
+    for (int y = y0; y < y1; y++) {
+        uint32_t *row = pixels + (size_t)y * (size_t)width;
+        bool straight = y + 0.5 > inner_top && y + 0.5 < inner_bottom;
+        for (int x = x0; x < x1; x++) {
+            if (straight && x == hole0)
+                x = hole1;
+            if (x >= x1)
+                break;
+            double share = clip_coverage(&outer, x, y) - clip_coverage(&inner, x, y);
+            fill_span(row, x, x + 1, rgb, alpha, share > 0 ? share : 0);
         }
     }
 }
@@ -470,6 +529,8 @@ void software_draw(uint32_t *pixels, int width, int height, const hud_draw *list
             glyph(pixels, width, b, &list[i], atlas, atlas_width);
         else if (list[i].kind == HUD_DRAW_SHADOW || list[i].kind == HUD_DRAW_INNER_SHADOW)
             shadow(pixels, width, b, &list[i]);
+        else if (list[i].kind == HUD_DRAW_OUTLINE)
+            outline(pixels, width, b, &list[i]);
         else
             draw(pixels, width, b, &list[i]);
     }

@@ -84,6 +84,15 @@ typedef struct {
     XLIB_EVENT_HEADER;
     Window root, subwindow;
     Time time;
+    int x, y, x_root, y_root;
+    unsigned state, keycode;
+    Bool same_screen;
+} XKeyEvent;
+
+typedef struct {
+    XLIB_EVENT_HEADER;
+    Window root, subwindow;
+    Time time;
     int x, y, x_root, y_root, mode, detail;
     Bool same_screen, focus;
     unsigned state;
@@ -118,6 +127,7 @@ typedef struct {
 typedef union {
     int type;
     XAnyEvent xany;
+    XKeyEvent xkey;
     XButtonEvent xbutton;
     XMotionEvent xmotion;
     XCrossingEvent xcrossing;
@@ -140,6 +150,7 @@ typedef int (*XIOErrorHandler)(Display *);
 
 enum {
     /* Event types */
+    KeyPress = 2,
     ButtonPress = 4,
     ButtonRelease = 5,
     MotionNotify = 6,
@@ -159,6 +170,8 @@ enum {
     XA_STRING = 31,
     XA_WM_CLASS = 67,
     /* Others */
+    ControlMask = 1 << 2,
+    XK_Escape = 0xFF1B,
     Button1 = 1,
     Button3 = 3,
     CurrentTime = 0,
@@ -172,6 +185,7 @@ enum {
 };
 
 enum {
+    KeyPressMask = 1L << 0,
     ButtonPressMask = 1L << 2,
     ButtonReleaseMask = 1L << 3,
     LeaveWindowMask = 1L << 5,

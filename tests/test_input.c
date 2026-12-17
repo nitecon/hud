@@ -360,6 +360,90 @@ static void test_hit_cut_off(void)
     store_free(s);
 }
 
+static void set_string(hud_handle node, uint16_t key, const char *data, size_t len)
+{
+    store_set(s, node, key, hud_string((hud_str){data, len}));
+}
+
+/* A list that takes cards, holding a card with a button and a box, a
+   second card, and a box from elsewhere raised over part of the list. A
+   panel cut off at the list's rounded corner takes cards too. */
+static void test_drag_and_drop(void)
+{
+    bool drag;
+    s = store_new();
+    count = 0;
+    window = store_create(s, NONE, NONE, HUD_WINDOW_TYPE, HUD_STR("main"));
+    hud_handle list = add(window, PANEL, 0, 0, 200, 100);
+    hud_handle card = add(list, PANEL, 0, 0, 100, 50);
+    hud_handle button = add(card, BUTTON, 10, 10, 30, 20);
+    hud_handle inside = add(card, PANEL, 50, 10, 40, 30);
+    hud_handle other = add(list, PANEL, 0, 50, 100, 50);
+    hud_handle corner = add(list, PANEL, 150, 0, 50, 50);
+    placed[count - 1].clip = 0;
+    hud_handle raised = add(window, BOX, 120, 60, 40, 40);
+    store_set(s, list, HUD_KEY_RADIUS, hud_number(20));
+    set_string(card, HUD_KEY_DRAG, "card", 4);
+    set_string(other, HUD_KEY_DRAG, "card", 4);
+    set_string(list, HUD_KEY_DROP, "note\0card\0", 10);
+
+    /* The source is the first with drag from the topmost node up, through a
+       button, and none where there is none. */
+    SAME(input_drag_source(s, placed, count, 20, 20), card);
+    SAME(input_drag_source(s, placed, count, 60, 20), card);
+    SAME(input_drag_source(s, placed, count, 50, 70), other);
+    SAME(input_drag_source(s, placed, count, 150, 70), NONE);
+    SAME(input_drag_source(s, placed, count, 300, 20), NONE);
+
+    /* A button in a source still clicks, and a source is content in an
+       area that moves the window. */
+    SAME(hit(20, 20, &drag), button);
+    CHECK(!drag);
+    store_set(s, list, HUD_KEY_DRAG_WINDOW, hud_bool(true));
+    SAME(hit(60, 20, &drag), NONE);
+    CHECK(!drag);
+    SAME(hit(150, 30, &drag), NONE);
+    CHECK(drag);
+    store_set(s, list, HUD_KEY_DRAG_WINDOW, hud_none());
+
+    /* The target is the first from the topmost node up whose drop lists the
+       kind, leaving out the source and what is in it. */
+    SAME(input_drop_target(s, placed, count, 50, 70, card), list);
+    SAME(input_drop_target(s, placed, count, 20, 20, card), list);
+    SAME(input_drop_target(s, placed, count, 60, 20, card), list);
+    set_string(inside, HUD_KEY_DROP, "card\0", 5);
+    SAME(input_drop_target(s, placed, count, 60, 20, card), list);
+    SAME(input_drop_target(s, placed, count, 60, 20, other), inside);
+    set_string(card, HUD_KEY_DROP, "card\0", 5);
+    SAME(input_drop_target(s, placed, count, 20, 20, card), list);
+    SAME(input_drop_target(s, placed, count, 20, 20, other), card);
+
+    /* A raised node over the list hides it, and where its rounded corner
+       cuts off a node, the node is not there. */
+    SAME(input_drop_target(s, placed, count, 130, 70, card), NONE);
+    SAME(input_drop_target(s, placed, count, 110, 70, card), list);
+    set_string(corner, HUD_KEY_DROP, "card\0", 5);
+    SAME(input_drop_target(s, placed, count, 170, 20, card), corner);
+    SAME(input_drop_target(s, placed, count, 198, 2, card), list); /* the panel is not there */;
+
+    /* Another kind, an empty list, no list, no pointer, and a source without
+       drag accept nothing. */
+    set_string(other, HUD_KEY_DRAG, "car", 3);
+    SAME(input_drop_target(s, placed, count, 110, 20, other), NONE);
+    set_string(other, HUD_KEY_DRAG, "cards", 5);
+    SAME(input_drop_target(s, placed, count, 110, 20, other), NONE);
+    set_string(other, HUD_KEY_DRAG, "card", 4);
+    SAME(input_drop_target(s, placed, count, 110, 20, other), list);
+    set_string(list, HUD_KEY_DROP, "", 0);
+    SAME(input_drop_target(s, placed, count, 110, 20, other), NONE);
+    store_set(s, list, HUD_KEY_DROP, hud_none());
+    SAME(input_drop_target(s, placed, count, 110, 20, other), NONE);
+    SAME(input_drop_target(s, placed, count, 300, 20, other), NONE);
+    SAME(input_drop_target(s, placed, count, 170, 20, raised), NONE);
+    SAME(input_drop_target(s, placed, count, 170, 20, NONE), NONE);
+    store_free(s);
+}
+
 /* The row stands for a section whose handle lies over button a, and d for
    another. */
 static void test_handle(void)
@@ -431,5 +515,6 @@ int main(void)
     test_cut_off();
     test_hit();
     test_hit_cut_off();
+    test_drag_and_drop();
     return 0;
 }

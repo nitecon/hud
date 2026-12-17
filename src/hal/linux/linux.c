@@ -43,7 +43,8 @@
     X(int, XUngrabPointer, (Display *, Time))                                                             \
     X(Status, XIconifyWindow, (Display *, Window, int))                                                   \
     X(Cursor, XCreateFontCursor, (Display *, unsigned))                                                   \
-    X(int, XDefineCursor, (Display *, Window, Cursor))
+    X(int, XDefineCursor, (Display *, Window, Cursor))                                                    \
+    X(unsigned char, XKeysymToKeycode, (Display *, XID))
 
 #define DECLARE(result, name, params) result(*name) params;
 #define LOAD(result, name, params) &&(x.name = (result(*) params)dlsym(library, #name))
@@ -104,7 +105,8 @@ static struct {
     float scale;
     Atom atoms[ATOM_COUNT];
     Cursor cursors[8]; /* by resize direction */
-    Cursor content[3]; /* by hal_cursor; None for the arrow */
+    Cursor content[6]; /* by hal_cursor; None for the arrow, also for a move or a copy, which X has no cursor for */
+    unsigned escape;   /* the key code of Escape */
     hal_window *windows;
 } x;
 
@@ -189,6 +191,8 @@ static bool open_display(void)
         x.cursors[i] = x.XCreateFontCursor(display, shapes[i]);
     x.content[HAL_CURSOR_RESIZE_X] = x.XCreateFontCursor(display, 108); /* sb_h_double_arrow */
     x.content[HAL_CURSOR_RESIZE_Y] = x.XCreateFontCursor(display, 116); /* sb_v_double_arrow */
+    x.content[HAL_CURSOR_NOT_ALLOWED] = x.XCreateFontCursor(display, 24); /* circle, which themes show as not allowed */
+    x.escape = x.XKeysymToKeycode(display, XK_Escape);
     x.display = display;
     x.screen = screen;
     x.root = x.XRootWindow(display, screen);
@@ -203,15 +207,16 @@ static void deliver(hal_event event)
     platform.handler(platform.context, &event);
 }
 
-/* time: the X event's, in milliseconds. */
-static void pointer(hal_window *w, hal_event_type type, int px, int py, Time time)
+/* time: the X event's, in milliseconds. state: its keys and buttons. */
+static void pointer(hal_window *w, hal_event_type type, int px, int py, Time time, unsigned state)
 {
     /* The middle of the pixel. */
     deliver((hal_event){.type = type,
                         .window = w->node,
                         .x = ((float)px + 0.5f) / x.scale,
                         .y = ((float)py + 0.5f) / x.scale,
-                        .time = (double)time / 1000});
+                        .time = (double)time / 1000,
+                        .copy = (state & ControlMask) != 0});
 }
 
 /* Ends a press that X ended without the button coming up. */
@@ -323,7 +328,7 @@ static void press(hal_window *w, const XButtonEvent *b)
     if (direction == NOWHERE) {
         /* X grabs the pointer for this window until the button comes up. */
         w->pressed = true;
-        pointer(w, HAL_POINTER_DOWN, b->x, b->y, b->time);
+        pointer(w, HAL_POINTER_DOWN, b->x, b->y, b->time, b->state);
     } else if (twice) {
         toggle_maximized(w);
     } else if (direction == MOVE) {
@@ -384,7 +389,11 @@ static void handle(const XEvent *e)
             w->edge = edge(w, e->xmotion.x, e->xmotion.y);
             show_cursor(w);
         }
-        pointer(w, HAL_POINTER_MOVE, e->xmotion.x, e->xmotion.y, e->xmotion.time);
+        pointer(w, HAL_POINTER_MOVE, e->xmotion.x, e->xmotion.y, e->xmotion.time, e->xmotion.state);
+        break;
+    case KeyPress:
+        if (e->xkey.keycode == x.escape)
+            deliver((hal_event){.type = HAL_ESCAPE, .window = w->node});
         break;
     case ButtonPress:
         if (e->xbutton.button == Button1)
@@ -399,7 +408,7 @@ static void handle(const XEvent *e)
             w->click = CLICKED;
         if (e->xbutton.button == Button1 && w->pressed) {
             w->pressed = false;
-            pointer(w, HAL_POINTER_UP, e->xbutton.x, e->xbutton.y, e->xbutton.time);
+            pointer(w, HAL_POINTER_UP, e->xbutton.x, e->xbutton.y, e->xbutton.time, e->xbutton.state);
         }
         break;
     case LeaveNotify:
@@ -524,7 +533,7 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
     XSetWindowAttributes attributes = {
         .background_pixmap = 0,             /* None: the paint covers it, so erasing would only flicker */
         .bit_gravity = NorthWestGravity,    /* keeps what is drawn while resizing */
-        .event_mask = ExposureMask | StructureNotifyMask | ButtonPressMask | ButtonReleaseMask |
+        .event_mask = ExposureMask | StructureNotifyMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask |
                       PointerMotionMask | LeaveWindowMask | PropertyChangeMask,
     };
     hal_window *w = hud_realloc(NULL, 1, sizeof *w);

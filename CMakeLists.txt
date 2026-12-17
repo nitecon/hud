@@ -198,7 +198,7 @@ if(APPLE)
   set_tests_properties(macos PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
-hud_module(app session protocol store layout widgets primitives paint text software image input hal)
+hud_module(app session protocol store state layout widgets primitives paint text software image input hal)
 
 add_executable(hud src/main.c)
 target_link_libraries(hud PRIVATE app hal)

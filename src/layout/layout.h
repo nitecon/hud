@@ -70,11 +70,26 @@ bool layout_drag(const hud_layout *layout, struct hud_store *store, hud_handle s
    shares of all the centre sections of its dock. */
 void layout_restore(const hud_layout *layout, struct hud_store *store, hud_handle section);
 
+/* The index after the last node within node `index` of the last
+   layout_arrange, which all follow it. `index` itself for an index beyond
+   the list. */
+size_t layout_end(const hud_layout *layout, size_t index);
+
+/* Where a drop at x, y, in logical units, lands among the children of row
+   or column `index` of the last layout_arrange: before the child whose
+   middle the pointer has not passed along it, which this returns, or at the
+   end, for HUD_NO_HANDLE. Sets *line, without thickness, across the row or
+   column within its padding at that place: midway between two children, or
+   half a gap before the first or after the last, and at least a unit
+   inside. For any other node, returns HUD_NO_HANDLE and an empty line. */
+hud_handle layout_drop_before(const hud_layout *layout, size_t index, float x, float y, hud_rect *line);
+
 /* Draws what this module draws for node `index` of the last layout_arrange:
-   for a section of a dock, the divider lines where it meets others, and for
-   a panel or dock, its background, cutting itself and what is in it at its
-   outline. Its children are separate nodes and are not drawn here. Draws
-   nothing for an index beyond the list. */
+   for a node with an opacity below 1, the beginning of the group that fades
+   it and everything in it, for a section of a dock, the divider lines where
+   it meets others, and for a panel or dock, its background, cutting itself
+   and what is in it at its outline. Its children are separate nodes and are
+   not drawn here. Draws nothing for an index beyond the list. */
 void layout_draw(const hud_layout *layout, const struct hud_store *store, struct hud_paint *paint, size_t index);
 
 /* Draws what goes above node `index` and everything before it: the

@@ -64,9 +64,25 @@ static const transition widget_transitions[] = {
     {WIDGET_DISABLED, WIDGET_ENABLE, WIDGET_NORMAL},
 };
 
+static const char *const drag_names[] = {
+    [DRAG_IDLE] = "idle",
+    [DRAG_PRESSED] = "pressed",
+    [DRAG_DRAGGING] = "dragging",
+};
+
+static const transition drag_transitions[] = {
+    {DRAG_IDLE, DRAG_PRESS, DRAG_PRESSED},
+    {DRAG_PRESSED, DRAG_START, DRAG_DRAGGING},
+    {DRAG_PRESSED, DRAG_RELEASE, DRAG_IDLE},
+    {DRAG_PRESSED, DRAG_CANCEL, DRAG_IDLE},
+    {DRAG_DRAGGING, DRAG_RELEASE, DRAG_IDLE},
+    {DRAG_DRAGGING, DRAG_CANCEL, DRAG_IDLE},
+};
+
 const hud_machine state_connection = MACHINE(connection_names, connection_transitions);
 const hud_machine state_window = MACHINE(window_names, window_transitions);
 const hud_machine state_widget = MACHINE(widget_names, widget_transitions);
+const hud_machine state_drag = MACHINE(drag_names, drag_transitions);
 
 bool state_next(const hud_machine *machine, int current, int event, int *next)
 {

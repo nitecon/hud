@@ -12,6 +12,7 @@ typedef struct hud_machine hud_machine;
 extern const hud_machine state_connection;
 extern const hud_machine state_window;
 extern const hud_machine state_widget;
+extern const hud_machine state_drag;
 
 /* For each machine: its states, then its events. State 0 is where it starts. */
 
@@ -30,6 +31,15 @@ enum {
     WIDGET_CANCEL,  /* released elsewhere, or the press was interrupted */
     WIDGET_DISABLE,
     WIDGET_ENABLE
+};
+
+/* A drag of a node with drag (architecture 7.9). */
+enum { DRAG_IDLE, DRAG_PRESSED, DRAG_DRAGGING };
+enum {
+    DRAG_PRESS,   /* pressed on a node that can be dragged */
+    DRAG_START,   /* moved far enough from the press */
+    DRAG_RELEASE, /* the button went up: a click while pressed, a drop while dragging */
+    DRAG_CANCEL   /* Escape, the press was interrupted, or the source is gone */
 };
 
 /* Returns true and sets *next if the event is allowed in this state. Otherwise

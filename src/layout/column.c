@@ -3,6 +3,7 @@
 static const hud_property properties[] = {
     {HUD_STR("padding"), HUD_KEY_PADDING, HUD_PROPERTY_SIZE},
     {HUD_STR("gap"), HUD_KEY_GAP, HUD_PROPERTY_SIZE},
+    {HUD_STR("drop_between"), HUD_KEY_DROP_BETWEEN, HUD_PROPERTY_BOOL},
 };
 
 const hud_type layout_column_type = {

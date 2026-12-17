@@ -54,6 +54,16 @@ int main(void)
     /* A shadow's keys follow its color's. */
     CHECK(HUD_KEY_SHADOW_X == HUD_KEY_SHADOW + 1 && HUD_KEY_SHADOW_Y == HUD_KEY_SHADOW + 2 &&
           HUD_KEY_SHADOW_BLUR == HUD_KEY_SHADOW + 3 && HUD_MAX_ELEVATION == 24);
+    /* Opacity and drag and drop are for every type. */
+    property = hud_find_property(&bare, HUD_STR("opacity"));
+    CHECK(property && property->key == HUD_KEY_OPACITY && property->kind == HUD_PROPERTY_OPACITY);
+    property = hud_find_property(&bare, HUD_STR("drag"));
+    CHECK(property && property->key == HUD_KEY_DRAG && property->kind == HUD_PROPERTY_KIND);
+    property = hud_find_property(&bare, HUD_STR("drop"));
+    CHECK(property && property->key == HUD_KEY_DROP && property->kind == HUD_PROPERTY_KINDS);
+    property = hud_find_property(&bare, HUD_STR("drag_label"));
+    CHECK(property && property->key == HUD_KEY_DRAG_LABEL && property->kind == HUD_PROPERTY_STRING);
+    CHECK(!hud_find_property(&bare, HUD_STR("drop_between")));
     property = hud_find_property(&full, HUD_STR("padding"));
     CHECK(property && property->key == HUD_KEY_PADDING);
     CHECK(!hud_find_property(&bare, HUD_STR("padding")));
@@ -84,7 +94,9 @@ int main(void)
     CHECK(item.kind == HUD_DRAW_BOX && HUD_DRAW_GLYPH != HUD_DRAW_BOX && item.clip == 0 && item.sigma == 0);
     CHECK(HUD_DRAW_SHADOW != HUD_DRAW_BOX && HUD_DRAW_SHADOW != HUD_DRAW_GLYPH &&
           HUD_DRAW_INNER_SHADOW != HUD_DRAW_SHADOW && HUD_DRAW_INNER_SHADOW != HUD_DRAW_BOX &&
-          HUD_DRAW_INNER_SHADOW != HUD_DRAW_GLYPH);
+          HUD_DRAW_INNER_SHADOW != HUD_DRAW_GLYPH && HUD_DRAW_OUTLINE > HUD_DRAW_INNER_SHADOW);
+    /* So are clips, four of them for the rectangle. */
+    CHECK(sizeof(hud_clip) == 7 * sizeof(uint32_t));
 
     /* Spacing is defined once, and types without it default to none. */
     CHECK(HUD_DEFAULT_SPACING == 10 && bare.padding == 0 && bare.gap == 0);

@@ -19,6 +19,12 @@ typedef struct {
     bool seen;    /* in the paint being checked */
 } app_resized;
 
+/* A node's user size, under HUD_KEY_USER_SIZE, as it was. */
+typedef struct {
+    hud_handle node;
+    hud_value size;
+} app_size;
+
 /* A window shown on screen. */
 typedef struct {
     hud_handle node;
@@ -36,6 +42,17 @@ typedef struct {
     /* The handle last pressed, and when, for a double click. */
     hud_handle pressed;
     double pressed_at;
+    /* The user sizes of the children of the held handle's dock when it was
+       pressed, which Escape puts back. */
+    app_size *sizes;
+    size_t size_count, size_capacity;
+    /* A drag of a node with drag: its state, from state_drag, the source,
+       where it was pressed and where the pointer is, in logical units, and
+       whether the copy key was held at the last pointer event. */
+    int drag;
+    hud_handle source;
+    float press_x, press_y, x, y;
+    bool copy;
     app_resized *resized; /* for each node that asks for resized */
     size_t resized_count, resized_capacity;
 } app_window;
@@ -55,7 +72,24 @@ typedef struct {
     const char *error; /* why, if something went wrong */
 } app;
 
+/* Where a drag would be dropped. */
+typedef struct {
+    hud_handle target; /* HUD_NO_HANDLE if nothing there accepts it */
+    size_t index;      /* the target's in the placed list */
+    bool between;      /* the target has drop_between */
+    hud_handle before; /* with between: the child it lands before, or HUD_NO_HANDLE for the end */
+    hud_rect line;     /* with between: where it lands, without thickness */
+} app_drop;
+
 /* app.c */
+
+/* The window's record, or NULL if it is not shown. */
+app_window *app_find(app *a, hud_handle node);
+
+/* Where the window's drag, at its pointer, would be dropped, in the placed
+   list of its last layout_arrange. The source's own places among its
+   siblings change nothing, so nothing accepts it there. */
+app_drop app_drop_at(app *a, const app_window *w, const hud_placed *placed, size_t count);
 
 /* Each returns NULL, or a description of what went wrong. */
 
@@ -66,9 +100,9 @@ const char *app_receive(app *a, hud_str bytes);
 const char *app_send(app *a, hud_str line);
 
 /* Draws the window at this scale onto a white image of width x height pixels,
-   0xAARRGGBB, to be released with free(). Sets *placed and *count to the
-   window's nodes as layout_arrange placed them, valid until it is next
-   called. */
+   0xAARRGGBB, to be released with free(), with its drag if one is under
+   way. Sets *placed and *count to the window's nodes as layout_arrange
+   placed them, valid until it is next called. */
 uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height, const hud_placed **placed,
                    size_t *count);
 

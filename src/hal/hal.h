@@ -24,7 +24,8 @@ typedef enum {
     HAL_POINTER_DOWN,    /* x, y: the primary button went down */
     HAL_POINTER_UP,      /* x, y: the primary button went up */
     HAL_CAPTURE_LOST,    /* a press ended without the button going up */
-    HAL_CLOSE_REQUESTED  /* the user asked to close the window */
+    HAL_CLOSE_REQUESTED, /* the user asked to close the window */
+    HAL_ESCAPE           /* the user pressed Escape in the window */
 } hal_event_type;
 
 typedef struct {
@@ -36,6 +37,7 @@ typedef struct {
     float scale;       /* device pixels per logical unit */
     float x, y;        /* in logical units, from the content's top left */
     double time;       /* of a pointer event, in seconds, from the OS's event; only differences count */
+    bool copy;         /* of a pointer event: the copy key, Option on macOS and Ctrl elsewhere, is held */
     bool maximized;
 } hal_event;
 
@@ -63,7 +65,10 @@ typedef enum {
 typedef enum {
     HAL_CURSOR_ARROW,
     HAL_CURSOR_RESIZE_X, /* resizes along x: left and right */
-    HAL_CURSOR_RESIZE_Y
+    HAL_CURSOR_RESIZE_Y,
+    HAL_CURSOR_MOVE,       /* a drag would be moved where it is dropped */
+    HAL_CURSOR_COPY,       /* it would be copied; the arrow where the system has no such cursor */
+    HAL_CURSOR_NOT_ALLOWED /* nothing there accepts it */
 } hal_cursor;
 
 typedef struct hal_platform {

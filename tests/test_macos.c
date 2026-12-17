@@ -24,7 +24,7 @@ static struct {
     float scale;
     int inputs, resizes, paints, close_requests, downs;
     double written_at;
-    bool moved, pressed, released, lost, ended;
+    bool moved, pressed, released, escaped, lost, ended;
 } t;
 
 static FILE *pipe_input(int *write_end)
@@ -95,12 +95,12 @@ static void present(hal_window *window, int width, int height)
 /* Hands a mouse event at x, y, in logical units from the content's top left,
    to the content view soon. It goes straight to the view, as AppKit would
    pass it on, since the window need not be key while testing. */
-static void mouse(NSEventType type, double x, double y)
+static void mouse_with(NSEventType type, double x, double y, NSEventModifierFlags flags)
 {
     NSView *view = t.ns.contentView;
     NSEvent *event = [NSEvent mouseEventWithType:type
                                         location:[view convertPoint:NSMakePoint(x, y) toView:nil]
-                                   modifierFlags:0
+                                   modifierFlags:flags
                                        timestamp:now()
                                     windowNumber:t.ns.windowNumber
                                          context:nil
@@ -114,6 +114,30 @@ static void mouse(NSEventType type, double x, double y)
             [view mouseDown:event];
         else
             [view mouseUp:event];
+    });
+}
+
+static void mouse(NSEventType type, double x, double y)
+{
+    mouse_with(type, x, y, 0);
+}
+
+/* Hands Escape to the content view soon, as AppKit would. */
+static void escape(void)
+{
+    NSView *view = t.ns.contentView;
+    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:NSZeroPoint
+                                 modifierFlags:0
+                                     timestamp:now()
+                                  windowNumber:t.ns.windowNumber
+                                       context:nil
+                                    characters:@"\x1b"
+                   charactersIgnoringModifiers:@"\x1b"
+                                     isARepeat:NO
+                                       keyCode:53];
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+        [view keyDown:event];
     });
 }
 
@@ -174,12 +198,23 @@ static void on_paint(void)
     CHECK(NSCursor.currentCursor == NSCursor.columnResizeCursor);
     p->window_cursor(t.window, HAL_CURSOR_RESIZE_Y);
     CHECK(NSCursor.currentCursor == NSCursor.rowResizeCursor);
+    p->window_cursor(t.window, HAL_CURSOR_COPY);
+    CHECK(NSCursor.currentCursor == NSCursor.dragCopyCursor);
+    p->window_cursor(t.window, HAL_CURSOR_NOT_ALLOWED);
+    CHECK(NSCursor.currentCursor == NSCursor.operationNotAllowedCursor);
+    p->window_cursor(t.window, HAL_CURSOR_MOVE);
+    CHECK(NSCursor.currentCursor == NSCursor.arrowCursor);
+    p->window_cursor(t.window, HAL_CURSOR_RESIZE_X);
     p->window_cursor(t.window, HAL_CURSOR_ARROW);
     CHECK(NSCursor.currentCursor == NSCursor.arrowCursor);
-    /* The pointer, once the window is drawn, then the close button and Quit. */
+    /* The view takes the keys. */
+    CHECK(t.ns.firstResponder == t.ns.contentView);
+    /* The pointer, once the window is drawn, pressed with Option held, then
+       Escape, the close button and Quit. */
     mouse(NSEventTypeMouseMoved, 10, 20);
-    mouse(NSEventTypeLeftMouseDown, 10, 20);
+    mouse_with(NSEventTypeLeftMouseDown, 10, 20, NSEventModifierFlagOption);
     mouse(NSEventTypeLeftMouseUp, 30, 40);
+    escape();
     CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
         [t.ns performClose:nil];
         [NSApp terminate:nil];
@@ -202,7 +237,7 @@ static void handler(void *context, const hal_event *e)
         on_paint();
         break;
     case HAL_POINTER_MOVE:
-        CHECK(!t.moved && same(e->x, 10) && same(e->y, 20));
+        CHECK(!t.moved && same(e->x, 10) && same(e->y, 20) && !e->copy);
         t.moved = true;
         break;
     case HAL_POINTER_LEAVE:
@@ -210,7 +245,7 @@ static void handler(void *context, const hal_event *e)
     case HAL_POINTER_DOWN:
         t.downs++;
         if (t.downs == 1) {
-            CHECK(t.moved && same(e->x, 10) && same(e->y, 20));
+            CHECK(t.moved && same(e->x, 10) && same(e->y, 20) && e->copy);
             CHECK(e->time > 0 && e->time <= now() && now() - e->time < 5); /* the NSEvent's */
             t.pressed = true;
         } else if (t.downs == 2) {
@@ -221,12 +256,16 @@ static void handler(void *context, const hal_event *e)
         }
         break;
     case HAL_POINTER_UP:
-        CHECK(t.pressed && same(e->x, 30) && same(e->y, 40));
+        CHECK(t.pressed && same(e->x, 30) && same(e->y, 40) && !e->copy);
         t.released = true;
+        break;
+    case HAL_ESCAPE:
+        CHECK(t.released && !t.escaped);
+        t.escaped = true;
         break;
     case HAL_CLOSE_REQUESTED:
         /* From the close button, then from Quit. */
-        CHECK(t.released && t.ns.visible); /* left to the host */
+        CHECK(t.escaped && t.ns.visible); /* left to the host */
         if (++t.close_requests == 2) {
             put(t.write, "def");
             t.written_at = now();

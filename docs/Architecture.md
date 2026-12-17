@@ -553,10 +553,10 @@ Dragging has a source, a target and a **kind**, a name the host makes up, such a
   "kind":"file","source":"readme","before":null,"action":"move"}}
 ```
 
-- `before` is sent only with `drop_between`. It is the child the drop lands before, or null for the end.
+- `before` is sent only with `drop_between`. It is the child the drop lands before, or null for the end. The `move` and `insert` operations of `view.patch` take the same value as `before`.
 - `action` is `move`, or `copy` while the platform's copy key is held.
 - A source and the children of a `drop_between` target must have an ID, as the event names them. `drop` needs no entry in `on`.
-- A drag starts once the pointer has moved 4 units with the button down, so a draggable button can still be clicked. Escape, or a release anywhere else, cancels it.
+- A drag starts once the pointer has moved 4 units with the button down, so a draggable button can still be clicked. Escape, or a release anywhere else, cancels it. Escape also cancels a resize ([§7.7](#77-resizing-sections)) and puts the sizes back.
 - The source may be several items: if the host gives a node `drag_label`, such as "3 files", that text is shown instead of the copy.
 
 **Other programs.** Dropping files from the desktop works like any other drop: the kind is `hud.files`, which hosts cannot use themselves, and the event has `paths` in place of `source`. Dragging between two hud windows uses the same OS mechanism, as does dragging files out to another program, for which the source has `drag_files`, a list of paths. The OS then reports where it landed.

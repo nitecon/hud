@@ -37,10 +37,24 @@ hud_handle input_pointer_event(struct hud_store *store, const hud_placed *placed
                                input_pointer event, float x, float y, hud_handle handle, hud_handle *active);
 
 /* What is at x, y, by the rule input_pointer_event uses: from the topmost
-   node there upwards, the first that is a widget or has drag_window true.
-   Returns that widget, or HUD_NO_HANDLE, and sets *drag if it is a node that
-   moves the window. Changes nothing. */
+   node there upwards, the first that is a widget, can be dragged, or has
+   drag_window true. Returns that widget, or HUD_NO_HANDLE, and sets *drag if
+   it is a node that moves the window. Changes nothing. */
 hud_handle input_hit(const struct hud_store *store, const hud_placed *placed, size_t count, float x, float y,
                      bool *drag);
+
+/* Drag and drop (architecture 7.9), by the same rule for what is at x, y.
+   Neither changes anything. */
+
+/* What a press at x, y would drag: from the topmost node there upwards, the
+   first with drag. HUD_NO_HANDLE if there is none. */
+hud_handle input_drag_source(const struct hud_store *store, const hud_placed *placed, size_t count, float x,
+                             float y);
+
+/* Where the source, dragged to x, y, would be dropped: from the topmost node
+   there upwards, the first whose drop lists the source's kind, leaving out
+   the source and everything in it. HUD_NO_HANDLE if there is none. */
+hud_handle input_drop_target(const struct hud_store *store, const hud_placed *placed, size_t count, float x,
+                             float y, hud_handle source);
 
 #endif

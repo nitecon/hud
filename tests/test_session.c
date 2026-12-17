@@ -360,6 +360,10 @@ static void test_sections(void)
     CHECK(!value("h", HUD_KEY_AREA) && strcmp(children("c"), "h") == 0);
     CHECK(strcmp(children("d"), "t,l,v,c") == 0);
     CHECK(hud_value_equal(*value("t", HUD_KEY_AREA), hud_number(HUD_AREA_BOTTOM)) && !value("t", HUD_KEY_MARGIN));
+
+    /* A null before is the end, as a drop event says it. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'move','node':'t','parent':'d','before':null}]}", "{'revision':32}");
+    CHECK(strcmp(children("d"), "l,v,c,t") == 0);
     end();
 }
 
@@ -1259,6 +1263,109 @@ static void test_resizable(void)
     end();
 }
 
+/* Opacity, and the properties and event of drag and drop. */
+static void test_drag_and_drop(void)
+{
+    begin_main();
+    OK("view.set",
+       "{'window':'main','root':{'type':'column','id':'list','drop':['card','note'],'drop_between':true,'children':["
+       "{'type':'panel','drag':'card','id':'a','drag_label':'A card','opacity':0.5},"
+       "{'type':'panel'},{'type':'box','id':'c','drop':[]},{'type':'row','id':'d','drop_between':false}]}}",
+       "{'revision':16}");
+    const hud_value *kinds = value("list", HUD_KEY_DROP);
+    CHECK(kinds && kinds->type == HUD_VALUE_STRING && kinds->as.string.len == 10 &&
+          memcmp(kinds->as.string.data, "card\0note\0", 10) == 0);
+    CHECK(hud_value_equal(*value("a", HUD_KEY_DRAG), hud_string(HUD_STR("card"))));
+    CHECK(hud_value_equal(*value("a", HUD_KEY_DRAG_LABEL), hud_string(HUD_STR("A card"))));
+    CHECK(hud_value_equal(*value("a", HUD_KEY_OPACITY), hud_number(0.5)));
+    CHECK(hud_value_equal(*value("list", HUD_KEY_DROP_BETWEEN), hud_bool(true)));
+    CHECK(value("c", HUD_KEY_DROP) && value("c", HUD_KEY_DROP)->as.string.len == 0);
+
+    /* Opacity is from 0 to 1. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'opacity':0}},"
+                     "{'op':'set','node':'c','props':{'opacity':1}}]}", "{'revision':18}");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'opacity':1.5}}]}",
+         "ops[0].props.opacity: must be a number from 0 to 1");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'opacity':-0.1}}]}",
+         "ops[0].props.opacity: must be a number from 0 to 1");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'opacity':'1'}}]}",
+         "ops[0].props.opacity: must be a number from 0 to 1");
+
+    /* A kind is a non-empty string, not starting with hud. and without NUL. */
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'drag':''}}]}",
+         "ops[0].props.drag: must be a non-empty string");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'drag':3}}]}",
+         "ops[0].props.drag: must be a non-empty string");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'drag':'hud.files'}}]}",
+         "ops[0].props.drag: kinds starting with 'hud.' are reserved for hud: 'hud.files'");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'drag':'a\\u0000b'}}]}",
+         "ops[0].props.drag: must not contain a NUL character");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'c','props':{'drop':['card','hud.files']}}]}",
+         "ops[0].props.drop[1]: kinds starting with 'hud.' are reserved for hud: 'hud.files'");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'c','props':{'drop':['card',['x']]}}]}",
+         "ops[0].props.drop[1]: must be a non-empty string");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'c','props':{'drop':'card'}}]}",
+         "ops[0].props.drop: must be a list of kinds, or null");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'c','props':{'drop':[1]}}]}",
+         "ops[0].props.drop[0]: must be a non-empty string");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'c','props':{'drag_label':1}}]}",
+         "ops[0].props.drag_label: must be a string");
+    /* A failed list leaves the one before. */
+    CHECK(value("c", HUD_KEY_DROP) && value("c", HUD_KEY_DROP)->as.string.len == 0);
+
+    /* A source or target needs an ID, wherever it is given; null needs none. */
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'list','node':{'type':'box','drag':'card'}}]}",
+         "ops[0].node.drag: needs the node to have an id");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'list','node':{'type':'box','drop':[]}}]}",
+         "ops[0].node.drop: needs the node to have an id");
+    OK("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'list','node':{'drop':['x'],'type':'box','id':'e'}},"
+                     "{'op':'insert','parent':'list','node':{'type':'box','drag':null,'drop':null}}]}",
+       "{'revision':21}");
+    CHECK(value("e", HUD_KEY_DROP));
+
+    /* drop_between is only on rows and columns. */
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'drop_between':true}}]}",
+         "ops[0].props.drop_between: not a property of panel");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'c','props':{'drop_between':true}}]}",
+         "ops[0].props.drop_between: not a property of box");
+
+    /* The event names the target, the source and its kind; before is the
+       next child with an ID, or null, and only with drop_between. */
+    hud_handle list = node("main", "list"), a = node("main", "a");
+    hud_handle unnamed = store_next_sibling(store, a);
+    char line[512];
+    uint64_t revision = store_revision(store, window("main"));
+    snprintf(line, sizeof line,
+             "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':%d,'node':'list','type':'drop',"
+             "'kind':'card','source':'a','before':'c','action':'move'}}", (int)revision);
+    EVENT(session_drop(session, list, a, true, unnamed, false), line);
+    snprintf(line, sizeof line,
+             "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':%d,'node':'list','type':'drop',"
+             "'kind':'card','source':'a','before':null,'action':'copy'}}", (int)revision);
+    EVENT(session_drop(session, list, a, true, HUD_NO_HANDLE, true), line);
+    snprintf(line, sizeof line,
+             "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':%d,'node':'c','type':'drop',"
+             "'kind':'card','source':'a','action':'move'}}", (int)revision);
+    EVENT(session_drop(session, node("main", "c"), a, false, node("main", "d"), false), line);
+    /* The last child without an ID is the end. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'remove','node':'e'},{'op':'remove','node':'d'}]}", "{'revision':23}");
+    hud_handle last = store_first_child(store, list);
+    while (store_exists(store, store_next_sibling(store, last)))
+        last = store_next_sibling(store, last);
+    revision = store_revision(store, window("main"));
+    snprintf(line, sizeof line,
+             "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':%d,'node':'list','type':'drop',"
+             "'kind':'card','source':'a','before':null,'action':'move'}}", (int)revision);
+    EVENT(session_drop(session, list, a, true, last, false), line);
+
+    /* Nothing if either is gone, or the source no longer drags. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'drag':null}}]}", "{'revision':24}");
+    EVENT(session_drop(session, list, a, false, HUD_NO_HANDLE, false), "");
+    EVENT(session_drop(session, HUD_NO_HANDLE, a, false, HUD_NO_HANDLE, false), "");
+    EVENT(session_drop(session, list, HUD_NO_HANDLE, false, HUD_NO_HANDLE, false), "");
+    end();
+}
+
 int main(void)
 {
     test_example();
@@ -1280,5 +1387,6 @@ int main(void)
     test_hostile_text();
     test_events();
     test_resizable();
+    test_drag_and_drop();
     return 0;
 }

@@ -357,6 +357,150 @@ static void test_clips(void)
     CHECK(count == N && clip_count == N && d[N - 1].clip == N && c[N - 1].parent == N - 1);
 }
 
+static bool is_rect(hud_rect r, float x, float y, float width, float height)
+{
+    return r.x == x && r.y == y && r.width == width && r.height == height;
+}
+
+static void test_fades(void)
+{
+    size_t count, clip_count;
+    const hud_draw *d;
+    const hud_clip *c;
+
+    /* Node 0 fades, and cuts within its fade. Node 1 is in its cut, node 2
+       fades within it and holds node 3, node 4 is in node 0 but not node 2,
+       and node 5 is in nothing. */
+    hud_placed placed[] = {
+        {{1, 1}, {0, 0, 0, 0}, HUD_NO_CLIP},
+        {{2, 1}, {0, 0, 0, 0}, 0},
+        {{3, 1}, {0, 0, 0, 0}, 0},
+        {{4, 1}, {0, 0, 0, 0}, 0},
+        {{5, 1}, {0, 0, 0, 0}, 0},
+        {{6, 1}, {0, 0, 0, 0}, HUD_NO_CLIP},
+    };
+    paint_begin(p, 1);
+    paint_node(p, placed, 0);
+    paint_fade(p, 0.5f, 5);
+    paint_shadow(p, (hud_rect){10, 10, 20, 20}, 0, 0, 2, 1, 0x00000040, false); /* 2 lower, and reaches 3 out */
+    paint_cut(p, (hud_rect){10, 10, 20, 20}, 4);
+    paint_box(p, (hud_rect){0, 0, 100, 100}, 0, 0x000001FF);
+    paint_node(p, placed, 1);
+    paint_box(p, (hud_rect){12, 12, 2, 2}, 0, 0x000002FF);
+    paint_node(p, placed, 2);
+    paint_fade(p, 0.25f, 4);
+    paint_box(p, (hud_rect){14.5f, 14, 2, 2}, 0, 0x000003FF);
+    paint_node(p, placed, 3);
+    paint_box(p, (hud_rect){16, 16, 2, 2}, 0, 0x000004FF);
+    paint_node(p, placed, 4);
+    paint_box(p, (hud_rect){18, 18, 2, 2}, 0, 0x000005FF);
+    paint_node(p, placed, 5);
+    paint_box(p, (hud_rect){50, 50, 2, 2}, 0, 0x000006FF);
+    /* Drawn again for node 3 after the rest, as a highlight is: still in its fades. */
+    paint_node(p, placed, 3);
+    paint_box(p, (hud_rect){16, 16, 1, 1}, 0, 0x000007FF);
+    d = list(&count);
+    c = paint_clips(p, &clip_count);
+    static const uint32_t clips[] = {1, 2, 2, 3, 3, 2, 0, 3};
+    CHECK(count == 8 && clip_count == 3);
+    for (size_t i = 0; i < count; i++)
+        CHECK(d[i].color == (i ? (uint32_t)i << 8 | 0xFF : 0x00000040u) && d[i].clip == clips[i]);
+    /* A fade holds what is in it, on whole pixels, within what cuts it. */
+    CHECK(c[0].opacity == 0.5f && c[0].radius == 0 && c[0].parent == 0 && is_rect(c[0].rect, 7, 9, 26, 26));
+    CHECK(c[1].opacity == 1 && c[1].parent == 1 && is_rect(c[1].rect, 10, 10, 20, 20));
+    CHECK(c[2].opacity == 0.25f && c[2].parent == 2 && is_rect(c[2].rect, 15, 14, 3, 4));
+
+    /* A fade within a node holds nothing beyond it, opacity 0 holds
+       nothing at all, and 1 or more is no fade. */
+    paint_begin(p, 2);
+    paint_node(p, placed, 0);
+    paint_fade(p, 1, 5);
+    paint_fade(p, 1.5f, 5);
+    paint_box(p, (hud_rect){1, 1, 1, 1}, 0, 0x000001FF);
+    paint_fade(p, 0, 5);
+    paint_box(p, (hud_rect){1, 1, 1, 1}, 0, 0x000002FF);
+    paint_node(p, placed, 1);
+    paint_cut(p, (hud_rect){0, 0, 10, 10}, 0);
+    paint_fade(p, 0.5f, 2);
+    paint_box(p, (hud_rect){1, 1, 1, 1}, 0, 0x000003FF);
+    paint_node(p, placed, 5);
+    paint_box(p, (hud_rect){1, 1, 1, 1}, 0, 0x000004FF);
+    d = list(&count);
+    c = paint_clips(p, &clip_count);
+    CHECK(count == 2 && d[0].clip == 0 && d[1].color == 0x000004FF && d[1].clip == 0);
+    CHECK(clip_count == 3 && c[0].opacity == 0 && c[0].rect.width == 0 && c[2].opacity == 0.5f &&
+          c[2].rect.width == 0);
+    /* Without paint_node, a fade holds what follows, and paint_begin ends it. */
+    paint_begin(p, 1);
+    paint_fade(p, 0.5f, 0);
+    paint_box(p, (hud_rect){-3, -4, 1, 1}, 0, 0x000001FF);
+    d = list(&count);
+    c = paint_clips(p, &clip_count);
+    CHECK(count == 1 && d->clip == 1 && clip_count == 1 && is_rect(c->rect, -3, -4, 1, 1));
+    paint_begin(p, 1);
+    paint_box(p, (hud_rect){0, 0, 1, 1}, 0, 0x000001FF);
+    d = list(&count);
+    CHECK(count == 1 && d->clip == 0);
+}
+
+static void test_lift(void)
+{
+    size_t count, clip_count;
+    const hud_draw *d;
+    const hud_clip *c;
+
+    /* Node 0 cuts and holds node 1, which cuts and holds node 2. Node 1 is
+       painted again, moved, and is no longer cut by node 0. */
+    hud_placed placed[] = {
+        {{1, 1}, {0, 0, 0, 0}, HUD_NO_CLIP},
+        {{2, 1}, {0, 0, 0, 0}, 0},
+        {{3, 1}, {0, 0, 0, 0}, 1},
+    };
+    paint_begin(p, 1.5f);
+    paint_node(p, placed, 0);
+    paint_fade(p, 0.5f, 3);
+    paint_cut(p, (hud_rect){0, 0, 10, 10}, 0);
+    paint_node(p, placed, 1);
+    paint_cut(p, (hud_rect){2, 2, 4, 4}, 1);
+    paint_node(p, placed, 2);
+    paint_box(p, (hud_rect){2, 2, 2, 2}, 0, 0x000001FF);
+    paint_lift(p, 1, 20.2f, -1);
+    paint_box(p, (hud_rect){0, 0, 1, 1}, 0, 0x000002FF); /* before paint_node: in nothing */
+    paint_node(p, placed, 1);
+    paint_fade(p, 0.7f, 3);
+    paint_box(p, (hud_rect){2, 2, 2, 2}, 0, 0x000003FF);
+    paint_cut(p, (hud_rect){2, 2, 4, 4}, 1);
+    paint_node(p, placed, 2);
+    paint_outline(p, (hud_rect){2, 2, 2, 2}, 1, 1, 0x000004FF);
+    d = list(&count);
+    c = paint_clips(p, &clip_count);
+    CHECK(count == 4 && clip_count == 5);
+    CHECK(d[0].clip == 3 && is_rect(d[0].rect, 3, 3, 3, 3));
+    /* Moved by whole pixels: 30 and -1 at 1.5, halves rounding up. */
+    CHECK(d[1].clip == 0 && is_rect(d[1].rect, 30, -1, 2, 2));
+    CHECK(d[2].clip == 4 && is_rect(d[2].rect, 33, 2, 3, 3));
+    CHECK(c[3].parent == 0 && c[3].opacity == 0.7f && is_rect(c[3].rect, 33, 2, 3, 3));
+    CHECK(c[4].parent == 4 && c[4].opacity == 1 && is_rect(c[4].rect, 33, 2, 6, 6));
+    CHECK(d[3].clip == 5 && d[3].kind == HUD_DRAW_OUTLINE && d[3].sigma == 2 && d[3].radius == 1.5f &&
+          is_rect(d[3].rect, 33, 2, 3, 3));
+}
+
+static void test_outline(void)
+{
+    size_t count;
+    const hud_draw *d;
+    paint_begin(p, 1.25f);
+    paint_outline(p, (hud_rect){0, 0, 20, 10}, 100, 2, 0x2563EBCC);
+    paint_outline(p, (hud_rect){0, 0, 20, 10}, 0, 0.1f, 0x2563EBCC); /* at least a pixel */
+    paint_outline(p, (hud_rect){0, 0, 0, 10}, 0, 2, 0x2563EBCC);     /* empty */
+    paint_outline(p, (hud_rect){0, 0, 20, 10}, 0, 2, 0x2563EB00);    /* transparent */
+    d = list(&count);
+    CHECK(count == 2);
+    CHECK(d[0].kind == HUD_DRAW_OUTLINE && d[0].sigma == 3 && d[0].radius == 6.5f && d[0].color == 0x2563EBCC &&
+          is_rect(d[0].rect, 0, 0, 25, 13));
+    CHECK(d[1].sigma == 1 && d[1].radius == 0);
+}
+
 /* Text */
 
 static text_engine *engine;
@@ -540,6 +684,9 @@ int main(void)
     test_line();
     test_clips();
     test_shadow();
+    test_fades();
+    test_lift();
+    test_outline();
 
     engine = text_new();
     test_text_place();

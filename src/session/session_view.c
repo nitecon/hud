@@ -4,6 +4,9 @@
 #include "primitives.h"
 #include "widgets.h"
 
+#include <stdlib.h>
+#include <string.h>
+
 /* Types */
 
 static const hud_type *type_by_name(hud_str name)
@@ -138,6 +141,54 @@ static bool set_shadow(hud_session *s, hud_handle node, const protocol_json *jso
     return true;
 }
 
+/* Checks a kind of drag. The path names it. */
+static bool check_kind(hud_session *s, hud_value value)
+{
+    if (!session_is_name(value))
+        return session_fail(s, SESSION_NAME);
+    hud_str kind = value.as.string;
+    if (memchr(kind.data, 0, kind.len))
+        return session_fail(s, "must not contain a NUL character");
+    if (kind.len >= 4 && memcmp(kind.data, "hud.", 4) == 0)
+        return session_fail_quoted(s, "kinds starting with \"hud.\" are reserved for hud: ", kind);
+    return true;
+}
+
+/* Sets the kinds a node accepts from the host: a list, or null to remove
+   it. They are kept as one string, each followed by a NUL byte. The path
+   names it. */
+static bool set_kinds(hud_session *s, hud_handle node, const protocol_json *json)
+{
+    if (protocol_kind_of(json) == PROTOCOL_SCALAR && protocol_scalar(json).type == HUD_VALUE_NONE) {
+        store_set(s->store, node, HUD_KEY_DROP, hud_none());
+        return true;
+    }
+    if (protocol_kind_of(json) != PROTOCOL_ARRAY)
+        return session_fail(s, "must be a list of kinds, or null");
+    protocol_iterator items = protocol_iterate(json);
+    hud_str key;
+    const protocol_json *item;
+    char *kinds = NULL;
+    size_t len = 0;
+    bool ok = true;
+    for (size_t i = 0; ok && protocol_next(&items, &key, &item); i++) {
+        size_t mark = session_path_index(s, i);
+        hud_value kind = protocol_scalar(item);
+        ok = protocol_kind_of(item) == PROTOCOL_SCALAR ? check_kind(s, kind) : session_fail(s, SESSION_NAME);
+        if (ok) {
+            kinds = hud_realloc(kinds, len + kind.as.string.len + 1, 1);
+            memcpy(kinds + len, kind.as.string.data, kind.as.string.len);
+            len += kind.as.string.len;
+            kinds[len++] = 0;
+        }
+        session_path_pop(s, mark);
+    }
+    if (ok)
+        store_set(s->store, node, HUD_KEY_DROP, hud_string((hud_str){kinds ? kinds : "", len}));
+    free(kinds);
+    return ok;
+}
+
 /* Sets a property from the host. The path names it. */
 static bool set_property(hud_session *s, const hud_type *type, hud_handle node, hud_str name,
                          const protocol_json *json)
@@ -160,6 +211,11 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
 
     /* null restores the default. */
     bool is_null = protocol_kind_of(json) == PROTOCOL_SCALAR && value.type == HUD_VALUE_NONE;
+    /* A drop event names its source and target by ID. */
+    if ((property->key == HUD_KEY_DRAG || property->key == HUD_KEY_DROP) && !is_null && !store_id(s->store, node).len)
+        return session_fail(s, "needs the node to have an id");
+    if (property->kind == HUD_PROPERTY_KINDS)
+        return set_kinds(s, node, json);
     if (!is_null) {
         switch (property->kind) {
         case HUD_PROPERTY_BOOL:
@@ -188,11 +244,20 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
             if (value.type != HUD_VALUE_STRING)
                 return session_fail(s, "must be a string");
             break;
+        case HUD_PROPERTY_OPACITY:
+            if (value.type != HUD_VALUE_NUMBER || !(value.as.number >= 0) || !(value.as.number <= 1))
+                return session_fail(s, "must be a number from 0 to 1");
+            break;
+        case HUD_PROPERTY_KIND:
+            if (!check_kind(s, value))
+                return false;
+            break;
         case HUD_PROPERTY_AREA:
             if (!parse_area(value, &value))
                 return session_fail(s, "must be \"top\", \"bottom\", \"left\", \"right\" or \"center\"");
             break;
         case HUD_PROPERTY_SHADOW:
+        case HUD_PROPERTY_KINDS:
             break; /* set above */
         }
     }

@@ -87,8 +87,14 @@ static bool drags(const hud_store *store, hud_handle node)
     return value && value->type == HUD_VALUE_BOOL && value->as.boolean;
 }
 
+static bool is_source(const hud_store *store, hud_handle node)
+{
+    return store_get(store, node, HUD_KEY_DRAG) != NULL;
+}
+
 /* From the topmost node at x, y upwards, the first that is a widget, or with
-   drag_window also one that moves the window. HUD_NO_HANDLE if there is none. */
+   drag_window also one that can be dragged or moves the window. HUD_NO_HANDLE
+   if there is none. */
 static hud_handle find(const hud_store *store, const hud_placed *placed, size_t count, float x, float y,
                        bool drag_window)
 {
@@ -96,7 +102,7 @@ static hud_handle find(const hud_store *store, const hud_placed *placed, size_t 
     if (i == count)
         return HUD_NO_HANDLE;
     for (hud_handle node = placed[i].node; store_exists(store, node); node = store_parent(store, node))
-        if (is_widget(store, node) || (drag_window && drags(store, node)))
+        if (is_widget(store, node) || (drag_window && (is_source(store, node) || drags(store, node))))
             return node;
     return HUD_NO_HANDLE;
 }
@@ -104,8 +110,51 @@ static hud_handle find(const hud_store *store, const hud_placed *placed, size_t 
 hud_handle input_hit(const hud_store *store, const hud_placed *placed, size_t count, float x, float y, bool *drag)
 {
     hud_handle node = find(store, placed, count, x, y, true);
-    *drag = store_exists(store, node) && !is_widget(store, node);
-    return *drag ? HUD_NO_HANDLE : node;
+    *drag = store_exists(store, node) && !is_widget(store, node) && !is_source(store, node);
+    return is_widget(store, node) ? node : HUD_NO_HANDLE;
+}
+
+hud_handle input_drag_source(const hud_store *store, const hud_placed *placed, size_t count, float x, float y)
+{
+    size_t i = topmost(store, placed, count, x, y);
+    for (hud_handle node = i < count ? placed[i].node : HUD_NO_HANDLE; store_exists(store, node);
+         node = store_parent(store, node))
+        if (is_source(store, node))
+            return node;
+    return HUD_NO_HANDLE;
+}
+
+/* Whether the list of kinds under HUD_KEY_DROP has the kind. */
+static bool accepts(const hud_value *kinds, hud_str kind)
+{
+    if (!kinds || kinds->type != HUD_VALUE_STRING)
+        return false;
+    hud_str list = kinds->as.string;
+    for (size_t at = 0, end = 0; end < list.len; at = ++end) {
+        while (end < list.len && list.data[end])
+            end++;
+        if (hud_str_equal((hud_str){list.data + at, end - at}, kind))
+            return true;
+    }
+    return false;
+}
+
+hud_handle input_drop_target(const hud_store *store, const hud_placed *placed, size_t count, float x, float y,
+                             hud_handle source)
+{
+    const hud_value *kind = store_get(store, source, HUD_KEY_DRAG);
+    size_t i = topmost(store, placed, count, x, y);
+    if (!kind || kind->type != HUD_VALUE_STRING || i == count)
+        return HUD_NO_HANDLE;
+    /* Up to the source, if the pointer is within it, and on from there. */
+    hud_handle node = placed[i].node;
+    for (hud_handle up = node; store_exists(store, up); up = store_parent(store, up))
+        if (hud_handle_equal(up, source))
+            node = store_parent(store, source);
+    for (; store_exists(store, node); node = store_parent(store, node))
+        if (accepts(store_get(store, node, HUD_KEY_DROP), kind->as.string))
+            return node;
+    return HUD_NO_HANDLE;
 }
 
 hud_handle input_pointer_event(hud_store *store, const hud_placed *placed, size_t count, input_pointer event,

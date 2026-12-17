@@ -23,7 +23,7 @@ static struct {
     int inputs, resizes, paints;
     ULONGLONG written_at;
     double pressed_at;
-    bool moved, pressed, released, close_requested, lost, ended;
+    bool moved, pressed, released, escaped, close_requested, lost, ended;
 } t;
 
 static FILE *pipe_input(HANDLE *write)
@@ -122,13 +122,26 @@ static void on_paint(void)
     p->window_cursor(t.window, HAL_CURSOR_RESIZE_Y);
     CHECK(SendMessageW(t.hwnd, WM_SETCURSOR, (WPARAM)t.hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)) == TRUE);
     CHECK(GetCursor() == LoadCursorW(NULL, (const wchar_t *)IDC_SIZENS));
+    p->window_cursor(t.window, HAL_CURSOR_NOT_ALLOWED);
+    CHECK(SendMessageW(t.hwnd, WM_SETCURSOR, (WPARAM)t.hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)) == TRUE);
+    CHECK(GetCursor() == LoadCursorW(NULL, (const wchar_t *)IDC_NO));
+    /* Windows has no cursors of its own for a move or a copy. */
+    p->window_cursor(t.window, HAL_CURSOR_COPY);
+    CHECK(SendMessageW(t.hwnd, WM_SETCURSOR, (WPARAM)t.hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)) == TRUE);
+    CHECK(GetCursor() == LoadCursorW(NULL, (const wchar_t *)IDC_ARROW));
+    p->window_cursor(t.window, HAL_CURSOR_MOVE);
+    CHECK(SendMessageW(t.hwnd, WM_SETCURSOR, (WPARAM)t.hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)) == TRUE);
+    CHECK(GetCursor() == LoadCursorW(NULL, (const wchar_t *)IDC_ARROW));
     p->window_cursor(t.window, HAL_CURSOR_ARROW);
     CHECK(SendMessageW(t.hwnd, WM_SETCURSOR, (WPARAM)t.hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)) == TRUE);
     CHECK(GetCursor() == LoadCursorW(NULL, (const wchar_t *)IDC_ARROW));
-    /* The pointer, once the window is drawn. */
+    /* The pointer, once the window is drawn, pressed with Ctrl held, then
+       other keys and Escape. */
     PostMessageW(t.hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(10, 20));
-    PostMessageW(t.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 20));
+    PostMessageW(t.hwnd, WM_LBUTTONDOWN, MK_LBUTTON | MK_CONTROL, MAKELPARAM(10, 20));
     PostMessageW(t.hwnd, WM_LBUTTONUP, 0, MAKELPARAM(30, 40));
+    PostMessageW(t.hwnd, WM_KEYDOWN, 'A', 0);
+    PostMessageW(t.hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
     PostMessageW(t.hwnd, WM_CLOSE, 0, 0);
 }
 
@@ -149,14 +162,16 @@ static void handler(void *context, const hal_event *e)
         break;
     case HAL_POINTER_MOVE:
         /* The real pointer may cross the window too. */
-        if (same(e->x, 10.5f / t.scale) && same(e->y, 20.5f / t.scale))
+        if (same(e->x, 10.5f / t.scale) && same(e->y, 20.5f / t.scale)) {
+            CHECK(!e->copy);
             t.moved = true;
+        }
         break;
     case HAL_POINTER_LEAVE:
         break; /* the real pointer is elsewhere */
     case HAL_POINTER_DOWN:
         if (!t.pressed) {
-            CHECK(t.moved && same(e->x, 10.5f / t.scale) && same(e->y, 20.5f / t.scale));
+            CHECK(t.moved && same(e->x, 10.5f / t.scale) && same(e->y, 20.5f / t.scale) && e->copy);
             CHECK(GetCapture() == t.hwnd);
             /* The time the message was posted, in seconds. */
             CHECK(e->time == (DWORD)GetMessageTime() / 1000.0 && e->time > 0);
@@ -169,12 +184,16 @@ static void handler(void *context, const hal_event *e)
         }
         break;
     case HAL_POINTER_UP:
-        CHECK(t.pressed && same(e->x, 30.5f / t.scale) && same(e->y, 40.5f / t.scale));
+        CHECK(t.pressed && same(e->x, 30.5f / t.scale) && same(e->y, 40.5f / t.scale) && !e->copy);
         CHECK(e->time >= t.pressed_at && e->time - t.pressed_at < 1);
         t.released = true;
         break;
+    case HAL_ESCAPE:
+        CHECK(t.released && !t.escaped);
+        t.escaped = true;
+        break;
     case HAL_CLOSE_REQUESTED:
-        CHECK(t.released && GetCapture() != t.hwnd);
+        CHECK(t.escaped && GetCapture() != t.hwnd);
         CHECK(IsWindow(t.hwnd)); /* left to the host */
         t.close_requested = true;
         put(t.write, "def");

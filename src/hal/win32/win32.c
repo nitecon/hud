@@ -9,9 +9,11 @@
 #include <stdlib.h>
 
 /* Messages of our own. WM_HUD_LATER carries an event that arrived while the
-   handler or a table function was running: the event type, and the pointer
-   position in pixels as for WM_MOUSEMOVE. */
+   handler or a table function was running: the event type, with LATER_COPY
+   if the copy key was held, and the pointer position in pixels as for
+   WM_MOUSEMOVE. */
 enum { WM_HUD_INPUT = WM_APP, WM_HUD_INPUT_ENDED, WM_HUD_LATER };
+enum { LATER_COPY = 0x100 };
 
 static const wchar_t class_name[] = L"hud";
 
@@ -52,15 +54,16 @@ static void deliver(hal_event event)
 }
 
 /* Delivers a window event now, or later if that would be inside a call. For
-   pointer events, lparam holds the position in pixels. */
-static void send(hal_window *w, hal_event_type type, LPARAM lparam)
+   pointer events, lparam holds the position in pixels, and copy whether the
+   copy key, Ctrl, was held. */
+static void send(hal_window *w, hal_event_type type, LPARAM lparam, bool copy)
 {
     if (platform.busy) {
-        PostMessageW(w->hwnd, WM_HUD_LATER, (WPARAM)type, lparam);
+        PostMessageW(w->hwnd, WM_HUD_LATER, (WPARAM)type | (copy ? LATER_COPY : 0), lparam);
         return;
     }
     /* The time of the message being handled, in milliseconds. */
-    hal_event event = {.type = type, .window = w->node, .time = (DWORD)GetMessageTime() / 1000.0};
+    hal_event event = {.type = type, .window = w->node, .time = (DWORD)GetMessageTime() / 1000.0, .copy = copy};
     if (type == HAL_RESIZED) {
         RECT r;
         float scale = (float)GetDpiForWindow(w->hwnd) / 96;
@@ -180,7 +183,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
 
     switch (message) {
     case WM_HUD_LATER:
-        send(w, (hal_event_type)wparam, lparam);
+        send(w, (hal_event_type)(wparam & ~(WPARAM)LATER_COPY), lparam, (wparam & LATER_COPY) != 0);
         return 0;
     case WM_NCCALCSIZE:
         if (!wparam || w->title_bar)
@@ -203,14 +206,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
             TrackMouseEvent(&track);
             w->nonclient = true;
         }
-        send(w, HAL_POINTER_MOVE, client_point(hwnd, lparam));
+        send(w, HAL_POINTER_MOVE, client_point(hwnd, lparam), GetKeyState(VK_CONTROL) < 0);
         if (wparam != HTMAXBUTTON)
             break;
         return 0;
     case WM_NCMOUSELEAVE:
         if (w->nonclient) {
             w->nonclient = false;
-            send(w, HAL_POINTER_LEAVE, 0);
+            send(w, HAL_POINTER_LEAVE, 0, false);
         }
         break;
     case WM_NCLBUTTONDOWN:
@@ -219,21 +222,21 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
             break;
         SetCapture(hwnd);
         w->pressed = true;
-        send(w, HAL_POINTER_DOWN, client_point(hwnd, lparam));
+        send(w, HAL_POINTER_DOWN, client_point(hwnd, lparam), GetKeyState(VK_CONTROL) < 0);
         return 0;
     case WM_NCLBUTTONUP:
         if (wparam != HTMAXBUTTON)
             break;
-        send(w, HAL_POINTER_UP, client_point(hwnd, lparam));
+        send(w, HAL_POINTER_UP, client_point(hwnd, lparam), GetKeyState(VK_CONTROL) < 0);
         return 0;
     case WM_SIZE:
-        send(w, HAL_RESIZED, 0);
+        send(w, HAL_RESIZED, 0, false);
         return 0;
     case WM_DPICHANGED: {
         const RECT *r = (const RECT *)lparam;
         SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
-        send(w, HAL_RESIZED, 0); /* in case only the scale changed */
+        send(w, HAL_RESIZED, 0, false); /* in case only the scale changed */
         return 0;
     }
     case WM_SETCURSOR:
@@ -245,24 +248,24 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
         return 1; /* the paint covers it, so erasing would only flicker */
     case WM_PAINT:
         ValidateRect(hwnd, NULL);
-        send(w, HAL_PAINT, 0);
+        send(w, HAL_PAINT, 0, false);
         return 0;
     case WM_MOUSEMOVE: {
         TRACKMOUSEEVENT track = {sizeof track, TME_LEAVE, hwnd, 0};
         TrackMouseEvent(&track);
-        send(w, HAL_POINTER_MOVE, lparam);
+        send(w, HAL_POINTER_MOVE, lparam, (wparam & MK_CONTROL) != 0);
         return 0;
     }
     case WM_MOUSELEAVE:
-        send(w, HAL_POINTER_LEAVE, 0);
+        send(w, HAL_POINTER_LEAVE, 0, false);
         return 0;
     case WM_LBUTTONDOWN:
         SetCapture(hwnd);
         w->pressed = true;
-        send(w, HAL_POINTER_DOWN, lparam);
+        send(w, HAL_POINTER_DOWN, lparam, (wparam & MK_CONTROL) != 0);
         return 0;
     case WM_LBUTTONUP:
-        send(w, HAL_POINTER_UP, lparam);
+        send(w, HAL_POINTER_UP, lparam, (wparam & MK_CONTROL) != 0);
         if (w->pressed) {
             w->pressed = false; /* so that releasing it is not a loss */
             ReleaseCapture();
@@ -271,11 +274,16 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
     case WM_CAPTURECHANGED:
         if (w->pressed) {
             w->pressed = false;
-            send(w, HAL_CAPTURE_LOST, 0);
+            send(w, HAL_CAPTURE_LOST, 0, false);
         }
         return 0;
+    case WM_KEYDOWN:
+        if (wparam != VK_ESCAPE)
+            break;
+        send(w, HAL_ESCAPE, 0, false);
+        return 0;
     case WM_CLOSE:
-        send(w, HAL_CLOSE_REQUESTED, 0); /* the host decides */
+        send(w, HAL_CLOSE_REQUESTED, 0, false); /* the host decides */
         return 0;
     case WM_NCDESTROY:
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -409,7 +417,7 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
         SetWindowPos(hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top,
                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         ShowWindow(hwnd, SW_SHOWNORMAL);
-        send(w, HAL_RESIZED, 0); /* later, as this is inside a call */
+        send(w, HAL_RESIZED, 0, false); /* later, as this is inside a call */
     }
     platform.busy--;
     return w;
@@ -451,11 +459,19 @@ static void window_control(hal_window *w, hal_control control)
     PostMessageW(w->hwnd, WM_SYSCOMMAND, command, 0);
 }
 
-/* Shows it at once if the pointer is over the client area, or captured. */
+/* Shows it at once if the pointer is over the client area, or captured.
+   Windows has no cursor of its own for a move or copy, so those are the
+   arrow. */
 static void window_cursor(hal_window *w, hal_cursor cursor)
 {
-    static const wchar_t *const shapes[] = {(const wchar_t *)IDC_ARROW, (const wchar_t *)IDC_SIZEWE,
-                                            (const wchar_t *)IDC_SIZENS};
+    static const wchar_t *const shapes[] = {
+        [HAL_CURSOR_ARROW] = (const wchar_t *)IDC_ARROW,
+        [HAL_CURSOR_RESIZE_X] = (const wchar_t *)IDC_SIZEWE,
+        [HAL_CURSOR_RESIZE_Y] = (const wchar_t *)IDC_SIZENS,
+        [HAL_CURSOR_MOVE] = (const wchar_t *)IDC_ARROW,
+        [HAL_CURSOR_COPY] = (const wchar_t *)IDC_ARROW,
+        [HAL_CURSOR_NOT_ALLOWED] = (const wchar_t *)IDC_NO,
+    };
     w->cursor = LoadCursorW(NULL, shapes[cursor]);
     POINT p;
     if (GetCapture() == w->hwnd ||

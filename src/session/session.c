@@ -470,6 +470,33 @@ hud_str session_resized(hud_session *s, hud_handle node, float width, float heig
     return protocol_finish(s->writer);
 }
 
+hud_str session_drop(hud_session *s, hud_handle target, hud_handle source, bool between, hud_handle before,
+                     bool copy)
+{
+    const hud_value *kind = store_get(s->store, source, HUD_KEY_DRAG);
+    if (!store_exists(s->store, target) || !kind || kind->type != HUD_VALUE_STRING)
+        return (hud_str){"", 0};
+    begin_event(s, store_root(s->store, target));
+    protocol_key(s->writer, HUD_STR("node"));
+    protocol_value(s->writer, hud_string(store_id(s->store, target)));
+    write_type(s, HUD_STR("drop"));
+    protocol_key(s->writer, HUD_STR("kind"));
+    protocol_value(s->writer, *kind);
+    protocol_key(s->writer, HUD_STR("source"));
+    protocol_value(s->writer, hud_string(store_id(s->store, source)));
+    if (between) {
+        /* A child without an ID is named by the next one with one. */
+        while (store_exists(s->store, before) && !store_id(s->store, before).len)
+            before = store_next_sibling(s->store, before);
+        protocol_key(s->writer, HUD_STR("before"));
+        protocol_value(s->writer, store_exists(s->store, before) ? hud_string(store_id(s->store, before)) : hud_none());
+    }
+    protocol_key(s->writer, HUD_STR("action"));
+    protocol_value(s->writer, hud_string(copy ? HUD_STR("copy") : HUD_STR("move")));
+    protocol_end_object(s->writer);
+    return protocol_finish(s->writer);
+}
+
 hud_str session_close_requested(hud_session *s, hud_handle window)
 {
     if (!store_exists(s->store, window))

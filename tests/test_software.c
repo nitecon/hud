@@ -358,7 +358,7 @@ static bool same_as_saved(void)
 static void test_clip_rectangle(void)
 {
     /* A square clip keeps items within its rectangle, glyphs too. */
-    hud_clip clips[] = {{{1, 1, 2, 2}, 0, 0}};
+    hud_clip clips[] = {{{1, 1, 2, 2}, 0, 0, 1}};
     hud_draw list[] = {box(0, 0, 4, 4, 0, 0x000000FF, 1)};
     start(4, 4, WHITE);
     draw_list(list, 1, clips);
@@ -370,7 +370,7 @@ static void test_clip_rectangle(void)
     CHECK(at(3, 1) == WHITE && at(1, 0) == WHITE && at(1, 2) == WHITE);
 
     /* Clips partly or wholly outside the image, and empty ones. */
-    hud_clip outside[] = {{{-5, 2, 7, 10}, 3, 0}, {{10, 0, 4, 4}, 0, 0}, {{1, 1, 0, 2}, 0, 0}};
+    hud_clip outside[] = {{{-5, 2, 7, 10}, 3, 0, 1}, {{10, 0, 4, 4}, 0, 0, 1}, {{1, 1, 0, 2}, 0, 0, 1}};
     hud_draw cut[] = {box(0, 0, 4, 4, 0, 0x000000FF, 1), box(0, 0, 4, 4, 0, 0x000000FF, 2),
                       box(0, 0, 4, 4, 0, 0x000000FF, 3)};
     start(4, 4, WHITE);
@@ -385,7 +385,7 @@ static void test_clip_corners(void)
     start(20, 20, WHITE);
     draw(2, 2, 16, 16, 5, 0x2563EBFF);
     save();
-    hud_clip clips[] = {{{2, 2, 16, 16}, 5, 0}, {{2, 2, 16, 16}, 5, 1}, {{4, 4, 12, 12}, 3, 1}};
+    hud_clip clips[] = {{{2, 2, 16, 16}, 5, 0, 1}, {{2, 2, 16, 16}, 5, 1, 1}, {{4, 4, 12, 12}, 3, 1, 1}};
     hud_draw one[] = {box(2, 2, 16, 16, 0, 0x2563EBFF, 1)};
     start(20, 20, WHITE);
     draw_list(one, 1, clips);
@@ -430,7 +430,7 @@ static void test_clip_corners(void)
     CHECK(at(4, 4) == 0xFFDC2626 && at(2, 6) != 0xFFDC2626 && at(2, 6) != WHITE);
 
     /* Two clips one after the other, each cut at its own corners. */
-    hud_clip pair[] = {{{0, 0, 10, 10}, 5, 0}, {{10, 0, 10, 10}, 5, 0}};
+    hud_clip pair[] = {{{0, 0, 10, 10}, 5, 0, 1}, {{10, 0, 10, 10}, 5, 0, 1}};
     hud_draw both[] = {box(0, 0, 10, 10, 0, 0x000000FF, 1), box(10, 0, 10, 10, 0, 0x000000FF, 2)};
     start(20, 10, WHITE);
     draw(0, 0, 10, 10, 5, 0x000000FF);
@@ -453,6 +453,95 @@ static void test_clip_corners(void)
             int a = (int)(image[i] >> shift & 0xFF), b = (int)(saved[i] >> shift & 0xFF);
             CHECK(a - b <= 1 && b - a <= 1);
         }
+}
+
+/* Fades */
+
+static uint32_t gray_at(uint32_t level)
+{
+    return 0xFF000000 | level << 16 | level << 8 | level;
+}
+
+static void test_fades(void)
+{
+    /* Two boxes that overlap fade as one picture: where they overlap, the
+       one drawn last shows over white, not over the one beneath. */
+    hud_clip half[] = {{{0, 0, 4, 1}, 0, 0, 0.5f}};
+    hud_draw pair[] = {box(0, 0, 3, 1, 0, 0xFF0000FF, 1), box(1, 0, 3, 1, 0, 0x0000FFFF, 1)};
+    start(5, 1, WHITE);
+    draw_list(pair, 2, half);
+    uint32_t faded = over(0, 255, 128);
+    CHECK(at(0, 0) == (0xFFFF0000 | faded << 8 | faded));
+    CHECK(at(1, 0) == (0xFF0000FF | faded << 16 | faded << 8) && at(3, 0) == at(1, 0) && at(4, 0) == WHITE);
+
+    /* Nested fades multiply, within a step of rounding. */
+    hud_clip nested[] = {{{0, 0, 2, 1}, 0, 0, 0.5f}, {{0, 0, 1, 1}, 0, 1, 0.5f}};
+    hud_draw black[] = {box(0, 0, 1, 1, 0, 0x000000FF, 2), box(1, 0, 1, 1, 0, 0x000000FF, 1)};
+    start(2, 1, WHITE);
+    draw_list(black, 2, nested);
+    CHECK(at(0, 0) == gray_at(over(over(0, 255, 128), 255, 128)) && at(1, 0) == gray_at(faded));
+    int level = (int)(at(0, 0) & 0xFF);
+    CHECK(level >= 190 && level <= 192); /* a quarter of black */
+
+    /* At 0, nothing shows. A fade reaching beyond the image is cut to it. */
+    hud_clip none[] = {{{-3, -3, 10, 10}, 0, 0, 0}, {{-3, -3, 10, 10}, 0, 0, 0.5f}};
+    hud_draw hidden[] = {box(0, 0, 4, 4, 0, 0x000000FF, 1)};
+    start(4, 4, WHITE);
+    draw_list(hidden, 1, none);
+    CHECK(only_in(0, 0, 4, 4, WHITE, WHITE));
+    hidden[0].clip = 2;
+    draw_list(hidden, 1, none);
+    CHECK(only_in(0, 0, 4, 4, gray_at(faded), WHITE));
+
+    /* In a rounded clip, a faded box is within a step of rounding of the
+       same box drawn translucent. */
+    hud_clip rounded[] = {{{2, 2, 16, 16}, 5, 0, 1}, {{2, 2, 16, 16}, 0, 1, 0.5f}};
+    hud_draw plain[] = {box(2, 2, 16, 16, 0, 0x2563EB80, 1)};
+    start(20, 20, WHITE);
+    draw_list(plain, 1, rounded);
+    save();
+    hud_draw in_fade[] = {box(2, 2, 16, 16, 0, 0x2563EBFF, 2)};
+    start(20, 20, WHITE);
+    draw_list(in_fade, 1, rounded);
+    for (int i = 0; i < width * height; i++)
+        for (int shift = 0; shift < 24; shift += 8) {
+            int a = (int)(image[i] >> shift & 0xFF), b = (int)(saved[i] >> shift & 0xFF);
+            CHECK(a - b <= 1 && b - a <= 1);
+        }
+    CHECK(at(2, 2) == WHITE);
+}
+
+/* Outlines */
+
+static void test_outline(void)
+{
+    /* A square outline is a band of its width, with the inside untouched. */
+    hud_draw square = {{2, 2, 8, 6}, 0, 0x000000FF, HUD_DRAW_OUTLINE, 0, 0, 0, 0, 0, 2};
+    start(12, 10, WHITE);
+    draw_list(&square, 1, NULL);
+    for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++) {
+            bool outer = x >= 2 && x < 10 && y >= 2 && y < 8, inner = x >= 4 && x < 8 && y >= 4 && y < 6;
+            CHECK(at(x, y) == (outer && !inner ? 0xFF000000 : WHITE));
+        }
+
+    /* A rounded one is symmetric, softened at its corners, and empty inside. */
+    hud_draw round = {{2, 2, 16, 12}, 5, 0x000000FF, HUD_DRAW_OUTLINE, 0, 0, 0, 0, 0, 2};
+    start(20, 16, WHITE);
+    draw_list(&round, 1, NULL);
+    CHECK(is_symmetric() && at(2, 2) == WHITE && at(10, 2) == 0xFF000000 && at(2, 8) == 0xFF000000);
+    CHECK(at(10, 8) == WHITE && at(10, 4) == WHITE && at(3, 3) != 0xFF000000);
+
+    /* Translucent, transparent and empty ones. */
+    square.color = 0x00000080;
+    start(12, 10, WHITE);
+    draw_list(&square, 1, NULL);
+    CHECK(at(2, 2) == 0xFF7F7F7F && at(5, 5) == WHITE);
+    square.color = 0x00000000;
+    square.rect.width = 0;
+    start(12, 10, WHITE);
+    draw_list(&square, 1, NULL);
+    CHECK(only_in(0, 0, 12, 10, WHITE, WHITE));
 }
 
 /* Shadows */
@@ -509,7 +598,7 @@ static void test_shadow(void)
             CHECK(image[y * 32 + x] == saved[y * 32 + x]);
 
     /* A clip cuts it. */
-    hud_clip half[] = {{{0, 0, 16, 32}, 0, 0}};
+    hud_clip half[] = {{{0, 0, 16, 32}, 0, 0, 1}};
     d.clip = 1;
     start(32, 32, WHITE);
     draw_list(&d, 1, half);
@@ -647,6 +736,8 @@ int main(void)
     test_glyph_clipping();
     test_clip_rectangle();
     test_clip_corners();
+    test_fades();
+    test_outline();
     test_shadow();
     test_inner_shadow();
     test_shadow_reference();

@@ -1,6 +1,6 @@
-/* paint: turns boxes, shadows and text into a draw list, a flat array of
-   rounded rectangles, shadows and glyphs in device pixels, back to front,
-   and the list of clips they are cut to. */
+/* paint: turns boxes, shadows, outlines and text into a draw list, a flat
+   array of rounded rectangles, shadows, outlines and glyphs in device
+   pixels, back to front, and the list of clips they are cut to or faded in. */
 #ifndef HUD_PAINT_H
 #define HUD_PAINT_H
 
@@ -19,8 +19,22 @@ void paint_begin(hud_paint *paint, float scale);
 /* Starts the items of node `index` of a placed list from layout_arrange,
    whose nodes are painted in order from the first. What is added next is cut
    to the clip that its nearest cutting ancestor, placed[index].clip, set
-   with paint_cut, or to none. Without a call, nothing is cut. */
+   with paint_cut, or to none, and is in every group paint_fade began for
+   a node that holds it. Without a call, nothing is cut. */
 void paint_node(hud_paint *paint, const hud_placed *placed, size_t index);
+
+/* Begins a group, faded as one picture to the opacity, from 0 to 1, within
+   the current clip: what is added next for the node, and for the nodes
+   after it up to end, not including end, which must be those within it, is
+   in the group. At 0 nothing more is added for them. At 1 or above it does
+   nothing. */
+void paint_fade(hud_paint *paint, float opacity, size_t end);
+
+/* Paints a node and everything in it again, above all that is in the list:
+   what is added next, until paint_begin, is moved by x, y, in logical units
+   rounded to whole pixels, and cut by nothing outside the nodes from first
+   on, which are then painted again in order. The groups of paint_fade end. */
+void paint_lift(hud_paint *paint, size_t first, float x, float y);
 
 /* Adds a clip, a rounded rectangle given in logical units and snapped as
    paint_box snaps it, within the current one. What is added next for the
@@ -47,6 +61,12 @@ void paint_shadow(hud_paint *paint, hud_rect rect, float radius, float x, float 
    pixel on each side, so that it shows at any scale. Nothing is added for an
    empty rectangle or a fully transparent color. */
 void paint_line(hud_paint *paint, hud_rect rect, uint32_t color);
+
+/* Adds the outline of a rounded rectangle, given in logical units and
+   snapped as paint_box snaps it: a band width wide along its inside,
+   rounded to whole pixels and at least one. Nothing is added for an empty
+   rectangle or a fully transparent color. */
+void paint_outline(hud_paint *paint, hud_rect rect, float radius, float width, uint32_t color);
 
 /* Adds the glyphs of one line of text, given in logical units, drawn from the
    left of the rectangle and vertically centred in it. The origin is snapped to

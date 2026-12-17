@@ -17,6 +17,16 @@ static const hud_type *const types[] = {
 #define LINE_COLOR 0x00000026u
 #define HIGHLIGHT 3
 #define HIGHLIGHT_COLOR 0x2563EBCCu
+/* A drop target's outline, and the line where a drop between children lands. */
+#define DROP_MARK 2
+/* A drag's label: a raised box below and right of the pointer. */
+#define LABEL_AT_X 12
+#define LABEL_AT_Y 20
+#define LABEL_PADDING_X 10
+#define LABEL_PADDING_Y 6
+#define LABEL_RADIUS 6
+#define LABEL_ELEVATION 8
+#define LABEL_BACKGROUND 0xFFFFFFFFu
 
 const hud_type *primitives_type(hud_str name)
 {
@@ -152,18 +162,54 @@ void primitives_draw_cutting_box(const hud_store *store, hud_paint *paint, hud_p
     draw_shadow(store, paint, placed, elevation, true);
 }
 
+void primitives_draw_fade(hud_paint *paint, float opacity, size_t end)
+{
+    paint_fade(paint, opacity, end);
+}
+
 void primitives_draw_line(hud_paint *paint, hud_rect rect)
 {
     paint_line(paint, rect, LINE_COLOR);
 }
 
-void primitives_draw_highlight(hud_paint *paint, const hud_placed *placed, size_t index, hud_rect line)
+/* Draws a line of the accent color, thick, centred on the line given
+   without thickness, cut as node `index` of the placed list is. */
+static void draw_accent_line(hud_paint *paint, const hud_placed *placed, size_t index, hud_rect line, float thick)
 {
-    float half = HIGHLIGHT / 2.0f;
-    hud_rect r = line.width < line.height ? (hud_rect){line.x - half, line.y, HIGHLIGHT, line.height}
-                                          : (hud_rect){line.x, line.y - half, line.width, HIGHLIGHT};
+    float half = thick / 2;
+    hud_rect r = line.width < line.height ? (hud_rect){line.x - half, line.y, thick, line.height}
+                                          : (hud_rect){line.x, line.y - half, line.width, thick};
     paint_node(paint, placed, index);
     paint_box(paint, r, 0, HIGHLIGHT_COLOR);
+}
+
+void primitives_draw_highlight(hud_paint *paint, const hud_placed *placed, size_t index, hud_rect line)
+{
+    draw_accent_line(paint, placed, index, line, HIGHLIGHT);
+}
+
+void primitives_draw_drop_line(hud_paint *paint, const hud_placed *placed, size_t index, hud_rect line)
+{
+    draw_accent_line(paint, placed, index, line, DROP_MARK);
+}
+
+void primitives_draw_drop_target(const hud_store *store, hud_paint *paint, const hud_placed *placed, size_t index)
+{
+    paint_node(paint, placed, index);
+    paint_outline(paint, placed[index].rect, (float)number(store, placed[index].node, HUD_KEY_RADIUS, 0), DROP_MARK,
+                  HIGHLIGHT_COLOR);
+}
+
+bool primitives_draw_drag_label(hud_paint *paint, text_engine *engine, float x, float y, hud_str text)
+{
+    text_metrics m = text_measure(engine, text, TEXT_SIZE);
+    hud_rect r = {x + LABEL_AT_X, y + LABEL_AT_Y, m.width + 2 * LABEL_PADDING_X, m.line_height + 2 * LABEL_PADDING_Y};
+    shadow s = standard_shadow(LABEL_ELEVATION);
+    paint_shadow(paint, r, LABEL_RADIUS, s.x, s.y, s.blur / 2, s.color, false);
+    paint_box(paint, r, LABEL_RADIUS, LABEL_BACKGROUND);
+    return paint_text(paint, engine,
+                      (hud_rect){r.x + LABEL_PADDING_X, r.y + LABEL_PADDING_Y, m.width, m.line_height}, text,
+                      TEXT_SIZE, PRIMITIVES_TEXT_COLOR);
 }
 
 void primitives_draw_rect(hud_paint *paint, hud_rect rect, uint32_t color)

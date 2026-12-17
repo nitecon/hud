@@ -67,18 +67,20 @@ static void later(void (^block)(void))
 }
 
 /* Delivers a window event now, or later if that would be inside a call.
-   time: a pointer event's, from its NSEvent, in seconds. */
-static void notify(HudView *view, hal_event_type type, NSPoint point, double time)
+   time and copy: a pointer event's, from its NSEvent, in seconds, and
+   whether the copy key, Option, was held. */
+static void notify(HudView *view, hal_event_type type, NSPoint point, double time, bool copy)
 {
     if (!view->open)
         return;
     if (platform.busy) {
         later(^{
-            notify(view, type, point, time);
+            notify(view, type, point, time, copy);
         });
         return;
     }
-    hal_event event = {.type = type, .window = view->node, .x = (float)point.x, .y = (float)point.y, .time = time};
+    hal_event event = {
+        .type = type, .window = view->node, .x = (float)point.x, .y = (float)point.y, .time = time, .copy = copy};
     if (type == HAL_RESIZED) {
         NSSize size = [view convertSizeToBacking:view.bounds.size];
         float scale = (float)view.window.backingScaleFactor;
@@ -101,6 +103,12 @@ static NSPoint location(HudView *view, NSEvent *event)
     return [view convertPoint:event.locationInWindow fromView:nil];
 }
 
+static void pointer(HudView *view, hal_event_type type, NSEvent *event)
+{
+    notify(view, type, location(view, event), event.timestamp,
+           (event.modifierFlags & NSEventModifierFlagOption) != 0);
+}
+
 /* What the content says is under a press, in a window without a title bar. */
 static hal_part part(HudView *view, NSEvent *event)
 {
@@ -112,9 +120,20 @@ static hal_part part(HudView *view, NSEvent *event)
 
 static NSCursor *cursor_for(hal_cursor cursor)
 {
-    return cursor == HAL_CURSOR_RESIZE_X   ? NSCursor.columnResizeCursor
-           : cursor == HAL_CURSOR_RESIZE_Y ? NSCursor.rowResizeCursor
-                                           : NSCursor.arrowCursor;
+    switch (cursor) {
+    case HAL_CURSOR_RESIZE_X:
+        return NSCursor.columnResizeCursor;
+    case HAL_CURSOR_RESIZE_Y:
+        return NSCursor.rowResizeCursor;
+    case HAL_CURSOR_COPY:
+        return NSCursor.dragCopyCursor;
+    case HAL_CURSOR_NOT_ALLOWED:
+        return NSCursor.operationNotAllowedCursor;
+    case HAL_CURSOR_ARROW:
+    case HAL_CURSOR_MOVE:
+        break;
+    }
+    return NSCursor.arrowCursor;
 }
 
 /* What a double click on a title bar does, by the user's setting. */
@@ -143,8 +162,8 @@ static void double_click(NSWindow *window)
    drawn before it is shown. */
 - (void)updateLayer
 {
-    notify(self, HAL_RESIZED, NSZeroPoint, 0); /* in case it has not been reported yet */
-    notify(self, HAL_PAINT, NSZeroPoint, 0);
+    notify(self, HAL_RESIZED, NSZeroPoint, 0, false); /* in case it has not been reported yet */
+    notify(self, HAL_PAINT, NSZeroPoint, 0, false);
 }
 
 /* AppKit keeps the cursor over the content to this, also after showing its
@@ -152,6 +171,20 @@ static void double_click(NSWindow *window)
 - (void)resetCursorRects
 {
     [self addCursorRect:self.visibleRect cursor:cursor_for(cursor)];
+}
+
+/* So that it receives Escape. */
+- (BOOL)acceptsFirstResponder
+{
+    return YES;
+}
+
+- (void)keyDown:(NSEvent *)event
+{
+    if (event.keyCode == 53) /* kVK_Escape */
+        notify(self, HAL_ESCAPE, NSZeroPoint, 0, false);
+    else
+        [super keyDown:event];
 }
 
 /* Only the content's answers move the window, also where it lies under the
@@ -170,37 +203,37 @@ static void double_click(NSWindow *window)
 - (void)setFrameSize:(NSSize)size
 {
     [super setFrameSize:size];
-    notify(self, HAL_RESIZED, NSZeroPoint, 0);
+    notify(self, HAL_RESIZED, NSZeroPoint, 0, false);
 }
 
 /* As when the window moves to a display with another scale. */
 - (void)viewDidChangeBackingProperties
 {
     [super viewDidChangeBackingProperties];
-    notify(self, HAL_RESIZED, NSZeroPoint, 0);
+    notify(self, HAL_RESIZED, NSZeroPoint, 0, false);
 }
 
 - (void)mouseMoved:(NSEvent *)event
 {
-    notify(self, HAL_POINTER_MOVE, location(self, event), event.timestamp);
+    pointer(self, HAL_POINTER_MOVE, event);
 }
 
 - (void)mouseDragged:(NSEvent *)event
 {
-    notify(self, HAL_POINTER_MOVE, location(self, event), event.timestamp);
+    pointer(self, HAL_POINTER_MOVE, event);
 }
 
 - (void)mouseExited:(NSEvent *)event
 {
     (void)event;
-    notify(self, HAL_POINTER_LEAVE, NSZeroPoint, 0);
+    notify(self, HAL_POINTER_LEAVE, NSZeroPoint, 0, false);
 }
 
 - (void)mouseDown:(NSEvent *)event
 {
     if (pressed) { /* the last press ended without its button going up here */
         pressed = false;
-        notify(self, HAL_CAPTURE_LOST, NSZeroPoint, 0);
+        notify(self, HAL_CAPTURE_LOST, NSZeroPoint, 0, false);
     }
     if (part(self, event) == HAL_PART_DRAG) {
         if (event.clickCount == 2)
@@ -210,7 +243,7 @@ static void double_click(NSWindow *window)
         return;
     }
     pressed = true;
-    notify(self, HAL_POINTER_DOWN, location(self, event), event.timestamp);
+    pointer(self, HAL_POINTER_DOWN, event);
 }
 
 - (void)mouseUp:(NSEvent *)event
@@ -218,7 +251,7 @@ static void double_click(NSWindow *window)
     if (!pressed) /* as after a press that moved the window */
         return;
     pressed = false;
-    notify(self, HAL_POINTER_UP, location(self, event), event.timestamp);
+    pointer(self, HAL_POINTER_UP, event);
 }
 
 /* As when another application takes over during a press. */
@@ -227,7 +260,7 @@ static void double_click(NSWindow *window)
     (void)notification;
     if (pressed) {
         pressed = false;
-        notify(self, HAL_CAPTURE_LOST, NSZeroPoint, 0);
+        notify(self, HAL_CAPTURE_LOST, NSZeroPoint, 0, false);
     }
 }
 
@@ -235,19 +268,19 @@ static void double_click(NSWindow *window)
 - (void)windowDidMove:(NSNotification *)notification
 {
     (void)notification;
-    notify(self, HAL_RESIZED, NSZeroPoint, 0);
+    notify(self, HAL_RESIZED, NSZeroPoint, 0, false);
 }
 
 - (void)windowDidResize:(NSNotification *)notification
 {
     (void)notification;
-    notify(self, HAL_RESIZED, NSZeroPoint, 0);
+    notify(self, HAL_RESIZED, NSZeroPoint, 0, false);
 }
 
 - (BOOL)windowShouldClose:(NSWindow *)window
 {
     (void)window;
-    notify(self, HAL_CLOSE_REQUESTED, NSZeroPoint, 0); /* the host decides */
+    notify(self, HAL_CLOSE_REQUESTED, NSZeroPoint, 0, false); /* the host decides */
     return NO;
 }
 
@@ -259,7 +292,7 @@ static void double_click(NSWindow *window)
 {
     for (NSWindow *window in application.windows)
         if ([window.delegate isKindOfClass:[HudView class]])
-            notify((HudView *)window.delegate, HAL_CLOSE_REQUESTED, NSZeroPoint, 0);
+            notify((HudView *)window.delegate, HAL_CLOSE_REQUESTED, NSZeroPoint, 0, false);
     return NSTerminateCancel;
 }
 
@@ -415,13 +448,14 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
                                                       userInfo:nil]];
     window.contentView = view;
     window.delegate = view;
+    [window makeFirstResponder:view];
 
     [window center];
     /* In front even if macOS does not let the application become active. */
     [window makeKeyAndOrderFront:nil];
     [window orderFrontRegardless];
     [NSApp activate];
-    notify(view, HAL_RESIZED, NSZeroPoint, 0); /* later, as this is inside a call */
+    notify(view, HAL_RESIZED, NSZeroPoint, 0, false); /* later, as this is inside a call */
     platform.busy--;
     return (__bridge_retained hal_window *)view;
 }

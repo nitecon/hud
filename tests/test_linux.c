@@ -39,7 +39,8 @@ static const char title[] = "hud test_linux \xC3\xA9";
     X(int, XNextEvent, (Display *, XEvent *))                                                                   \
     X(Status, XGetGeometry,                                                                                     \
       (Display *, Drawable, Window *, int *, int *, unsigned *, unsigned *, unsigned *, unsigned *))            \
-    X(int, XChangeProperty, (Display *, Window, Atom, Atom, int, int, const unsigned char *, int))
+    X(int, XChangeProperty, (Display *, Window, Atom, Atom, int, int, const unsigned char *, int))             \
+    X(unsigned char, XKeysymToKeycode, (Display *, XID))
 
 #define DECLARE(result, name, params) result(*name) params;
 #define LOAD(result, name, params) &&(x.name = (result(*) params)dlsym(library, #name))
@@ -58,7 +59,7 @@ static struct {
     float scale;
     int inputs, resizes, paints;
     double written_at;
-    bool moved, pressed, released, close_requested, lost, ended;
+    bool moved, pressed, released, escaped, close_requested, lost, ended;
 } t;
 
 static double now(void)
@@ -183,6 +184,11 @@ static void send_button(int type, int px, int py)
     send((XEvent){.xbutton = {.type = type, .x = px, .y = py, .button = Button1, .same_screen = 1}});
 }
 
+static void send_key(unsigned keycode)
+{
+    send((XEvent){.xkey = {.type = KeyPress, .keycode = keycode, .same_screen = 1}});
+}
+
 static void send_size(int width, int height)
 {
     send((XEvent){.xconfigure = {.type = ConfigureNotify, .configured = t.id, .width = width, .height = height}});
@@ -241,10 +247,15 @@ static void on_resized(const hal_event *e)
     }
     /* The merged sizes were never reported. */
     CHECK(t.resizes == 2 && e->width == 400 && e->height == 240);
-    /* The pointer, once resized. */
+    /* The pointer, once resized, pressed with Ctrl held, then other keys
+       and Escape. */
     send((XEvent){.xmotion = {.type = MotionNotify, .x = 10, .y = 20, .same_screen = 1}});
-    send_button(ButtonPress, 10, 20);
+    send((XEvent){.xbutton = {.type = ButtonPress, .x = 10, .y = 20, .state = ControlMask, .button = Button1,
+                              .same_screen = 1}});
     send_button(ButtonRelease, 30, 40);
+    unsigned escape = x.XKeysymToKeycode(x.display, XK_Escape);
+    send_key(escape + 1);
+    send_key(escape);
     send_close(t.id);
     x.XSync(x.display, 0);
 }
@@ -288,14 +299,20 @@ static void handler(void *context, const hal_event *e)
         break;
     case HAL_POINTER_MOVE:
         /* Others would be the real pointer. */
-        if (same(e->x, 10.5f / t.scale) && same(e->y, 20.5f / t.scale))
+        if (same(e->x, 10.5f / t.scale) && same(e->y, 20.5f / t.scale)) {
+            CHECK(!e->copy);
             t.moved = true;
+        }
         break;
     case HAL_POINTER_LEAVE:
         break; /* the real pointer */
+    case HAL_ESCAPE:
+        CHECK(t.released && !t.escaped);
+        t.escaped = true;
+        break;
     case HAL_POINTER_DOWN:
         if (!t.pressed) {
-            CHECK(t.moved && same(e->x, 10.5f / t.scale) && same(e->y, 20.5f / t.scale));
+            CHECK(t.moved && same(e->x, 10.5f / t.scale) && same(e->y, 20.5f / t.scale) && e->copy);
             t.pressed = true;
         } else {
             CHECK(t.close_requested && same(e->x, 1.5f / t.scale));
@@ -306,11 +323,11 @@ static void handler(void *context, const hal_event *e)
         }
         break;
     case HAL_POINTER_UP:
-        CHECK(t.pressed && same(e->x, 30.5f / t.scale) && same(e->y, 40.5f / t.scale));
+        CHECK(t.pressed && same(e->x, 30.5f / t.scale) && same(e->y, 40.5f / t.scale) && !e->copy);
         t.released = true;
         break;
     case HAL_CLOSE_REQUESTED:
-        CHECK(t.released);
+        CHECK(t.escaped);
         CHECK(find(x.root) == t.id); /* left to the host */
         t.close_requested = true;
         put(t.write, "def");
@@ -561,6 +578,9 @@ static void next_step(void)
         /* The content's cursor; X has no way to read it back. */
         p->window_cursor(n.window, HAL_CURSOR_RESIZE_X);
         p->window_cursor(n.window, HAL_CURSOR_RESIZE_Y);
+        p->window_cursor(n.window, HAL_CURSOR_MOVE);
+        p->window_cursor(n.window, HAL_CURSOR_COPY);
+        p->window_cursor(n.window, HAL_CURSOR_NOT_ALLOWED);
         p->window_cursor(n.window, HAL_CURSOR_ARROW);
         p->window_control(n.window, HAL_TOGGLE_MAXIMIZE);
         expect_toggle();

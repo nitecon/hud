@@ -335,6 +335,7 @@ typedef struct {
     bool maximized;
     float x, y;        /* pointer events, and hit */
     double time;       /* pointer events */
+    bool copy;         /* pointer events */
     bool failed;       /* HAL_INPUT_ENDED */
     bool hit;          /* instead of an event, asks hit at x, y and checks it gives part */
     hal_part part;
@@ -377,7 +378,8 @@ static bool fake_run(FILE *in, hal_handler handler, hal_hit hit, void *context)
             continue;
         }
         hal_event e = {.type = s->type, .failed = s->failed, .width = s->width, .height = s->height,
-                       .scale = s->scale, .maximized = s->maximized, .x = s->x, .y = s->y, .time = s->time};
+                       .scale = s->scale, .maximized = s->maximized, .x = s->x, .y = s->y, .time = s->time,
+                       .copy = s->copy};
         if (s->type == HAL_INPUT) {
             snprintf(text, sizeof text, "%s", s->input);
             unquote(text);
@@ -873,6 +875,247 @@ static void test_platform_handle_header(void)
     CHECK(w->cursors == 1 && w->cursor == HAL_CURSOR_RESIZE_Y);
 }
 
+/* Drag and drop on a canvas: a list of 40-high rows a, b, one without an
+   ID, d and e, at 0 to 200 by 0 to 200, that takes items between its rows;
+   a blue bin at 220 to 340 by 0 to 150 that takes them, holding a panel at
+   its top, 0 to 50, that does too; a green box raised over the bin's
+   bottom, 100 to 200; a button that can be dragged at 360 to 440 by 0 to
+   40; and a round panel at 220 to 320 by 210 to 310 filled by one that
+   takes items. A row of two 50-wide items f and g at 0 to 200 by 240 to
+   280 takes them between its items. The window has no padding. */
+#define DND_OPEN "{'jsonrpc':'2.0','id':2,'method':'window.open','params':{'window':'main','title':'M','width':480,'height':320,'padding':0}}\n"
+#define DND_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'canvas','padding':0,'children':[" \
+    "{'type':'column','id':'list','width':200,'height':200,'padding':0,'gap':0,'drop':['item'],'drop_between':true,'children':[" \
+    "{'type':'panel','id':'a','height':40,'drag':'item','background':'#FF0000'}," \
+    "{'type':'panel','id':'b','height':40,'drag':'item'},{'type':'panel','height':40}," \
+    "{'type':'panel','id':'d','height':40,'drag':'item'},{'type':'panel','id':'e','height':40,'drag':'item'}]}," \
+    "{'type':'panel','id':'bin','x':220,'width':120,'height':150,'padding':0,'drop':['item'],'background':'#0000FF','children':[" \
+    "{'type':'panel','id':'inner','height':50,'drop':['item']}]}," \
+    "{'type':'box','x':220,'y':100,'width':120,'height':100,'elevation':4,'background':'#00FF00'}," \
+    "{'type':'button','id':'btn','x':360,'width':80,'height':40,'drag':'item','on':['click']}," \
+    "{'type':'panel','x':220,'y':210,'width':100,'height':100,'radius':50,'padding':0,'children':[" \
+    "{'type':'panel','id':'deep','width':100,'height':100,'drop':['item']}]}," \
+    "{'type':'row','id':'strip','y':240,'width':200,'height':40,'padding':0,'gap':0,'drop':['item'],'drop_between':true," \
+    "'children':[{'type':'panel','id':'f','width':50,'drag':'item'},{'type':'panel','id':'g','width':50,'drag':'item'}]}]}}}\n"
+#define DND_REPLY "{'jsonrpc':'2.0','id':2,'result':{'revision':5}}\n{'jsonrpc':'2.0','id':3,'result':{'revision':77}}\n"
+#define DRAG(x0, y0, x1, y1) AT(HAL_POINTER_DOWN, 0, x0, y0), AT(HAL_POINTER_MOVE, 0, x1, y1), AT(HAL_POINTER_UP, 0, x1, y1)
+#define DROP(rev, target, source, rest) "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':" #rev \
+    ",'node':'" target "','type':'drop','kind':'item','source':'" source "'" rest "}}\n"
+#define MOVED ",'action':'move'"
+#define BEFORE(id) ",'before':'" id "','action':'move'"
+
+static void test_platform_drop(void)
+{
+    /* Onto targets: the innermost, not one hidden by a raised node or cut
+       off at a round corner, and nothing at all. */
+    static const step targets[] = {
+        INPUT(INIT DND_OPEN DND_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        ON(HAL_PAINT, 0),
+        AT(HAL_POINTER_DOWN, 0, 100, 20),
+        AT(HAL_POINTER_MOVE, 0, 102, 22), /* not yet */
+        AT(HAL_POINTER_MOVE, 0, 230, 80),
+        ON(HAL_PAINT, 0),
+        AT(HAL_POINTER_UP, 0, 230, 80),
+        DRAG(100, 20, 230, 20),
+        DRAG(100, 20, 230, 120),
+        DRAG(100, 20, 222, 212),
+        DRAG(100, 20, 270, 260),
+        DRAG(100, 20, 400, 300),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(targets, INIT_REPLY DND_REPLY DROP(77, "bin", "a", MOVED) DROP(77, "inner", "a", MOVED)
+                                 DROP(77, "deep", "a", MOVED)) == 0);
+    hal_window *w = &fake_windows[0];
+    CHECK(w->cursor == HAL_CURSOR_ARROW);
+
+    /* Between rows: before the first whose middle the pointer has not
+       passed, a row without an ID named by the next, at the end, and
+       nothing at the source's own places. Held copy key at the release
+       copies. */
+    static const step between[] = {
+        INPUT(INIT DND_OPEN DND_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        DRAG(100, 20, 100, 150),
+        DRAG(100, 20, 100, 90),
+        DRAG(100, 20, 100, 5),
+        DRAG(100, 20, 100, 50),
+        DRAG(100, 60, 100, 5),
+        DRAG(100, 20, 100, 195),
+        DRAG(100, 180, 100, 195),
+        DRAG(100, 180, 100, 150),
+        /* Along a row. */
+        DRAG(60, 260, 10, 260),
+        DRAG(10, 260, 90, 260),
+        DRAG(10, 260, 150, 260),
+        DRAG(60, 260, 40, 260),
+        DRAG(100, 20, 60, 260),
+        AT(HAL_POINTER_DOWN, 0, 100, 20),
+        AT(HAL_POINTER_MOVE, 0, 100, 150),
+        {.type = HAL_POINTER_UP, .window = 0, .x = 100, .y = 150, .copy = true},
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(between, INIT_REPLY DND_REPLY DROP(77, "list", "a", BEFORE("e")) DROP(77, "list", "a", BEFORE("d"))
+                                  DROP(77, "list", "b", BEFORE("a")) DROP(77, "list", "a", ",'before':null,'action':'move'")
+                                  DROP(77, "strip", "g", BEFORE("f")) DROP(77, "strip", "f", ",'before':null,'action':'move'")
+                                  DROP(77, "strip", "f", ",'before':null,'action':'move'") DROP(77, "strip", "a", BEFORE("g"))
+                                  DROP(77, "list", "a", ",'before':'e','action':'copy'")) == 0);
+
+    /* A button that can be dragged still clicks, also moved a little, but
+       not once a drag begins. Escape, losing the capture, and the source or
+       target going away cancel a drag, and the release does nothing. */
+    static const step cancels[] = {
+        INPUT(INIT DND_OPEN DND_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        CLICK(400, 20),
+        DRAG(400, 20, 402, 23),
+        DRAG(400, 20, 230, 80),
+        CLICK(400, 20), /* not left pressed */
+        AT(HAL_POINTER_DOWN, 0, 100, 20),
+        AT(HAL_POINTER_MOVE, 0, 230, 80),
+        ON(HAL_ESCAPE, 0),
+        AT(HAL_POINTER_MOVE, 0, 231, 80),
+        AT(HAL_POINTER_UP, 0, 231, 80),
+        ON(HAL_ESCAPE, 0), /* with no drag */
+        AT(HAL_POINTER_DOWN, 0, 100, 20),
+        AT(HAL_POINTER_MOVE, 0, 230, 80),
+        ON(HAL_CAPTURE_LOST, 0),
+        AT(HAL_POINTER_UP, 0, 230, 80),
+        AT(HAL_POINTER_DOWN, 0, 100, 20),
+        AT(HAL_POINTER_MOVE, 0, 230, 80),
+        INPUT("{'jsonrpc':'2.0','id':4,'method':'view.patch','params':{'window':'main','ops':[{'op':'remove','node':'a'}]}}\n"),
+        ON(HAL_PAINT, 0),
+        AT(HAL_POINTER_UP, 0, 230, 80),
+        AT(HAL_POINTER_DOWN, 0, 100, 60),
+        AT(HAL_POINTER_MOVE, 0, 230, 80),
+        INPUT("{'jsonrpc':'2.0','id':5,'method':'view.patch','params':{'window':'main','ops':[{'op':'remove','node':'bin'}]}}\n"),
+        AT(HAL_POINTER_MOVE, 0, 230, 81),
+        AT(HAL_POINTER_UP, 0, 230, 81),
+        /* The view replaced, and the source gone before any paint. */
+        AT(HAL_POINTER_DOWN, 0, 100, 60),
+        AT(HAL_POINTER_MOVE, 0, 100, 150),
+        INPUT(DND_VIEW),
+        AT(HAL_POINTER_UP, 0, 100, 150),
+        DRAG(100, 20, 230, 80), /* a new drag still works */
+        /* The window closed during a drag. */
+        AT(HAL_POINTER_DOWN, 0, 100, 20),
+        AT(HAL_POINTER_MOVE, 0, 230, 80),
+        INPUT("{'jsonrpc':'2.0','id':6,'method':'window.close','params':{'window':'main'}}\n"),
+        AT(HAL_POINTER_UP, 0, 230, 80),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(cancels, INIT_REPLY DND_REPLY
+                     "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':80,'node':'btn','type':'click'}}\n"
+                     "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':82,'node':'btn','type':'click'}}\n"
+                     DROP(84, "bin", "btn", MOVED)
+                     "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':87,'node':'btn','type':'click'}}\n"
+                     "{'jsonrpc':'2.0','id':4,'result':{'revision':89}}\n{'jsonrpc':'2.0','id':5,'result':{'revision':90}}\n"
+                     "{'jsonrpc':'2.0','id':3,'result':{'revision':163}}\n" DROP(163, "bin", "a", MOVED)
+                     "{'jsonrpc':'2.0','id':6,'result':{}}\n") == 0);
+}
+
+/* Runs the drop view, presses a at 100, 20 and drags it to x, y, with the
+   copy key held or not, painting there, and ends with the drag under way.
+   A drag label is given first if label is not NULL. */
+static hal_window *drag_to(float x, float y, bool copy, const char *label)
+{
+    static char patch[256];
+    snprintf(patch, sizeof patch,
+             "{'jsonrpc':'2.0','id':4,'method':'view.patch','params':{'window':'main','ops':[{'op':'set','node':'a',"
+             "'props':{'drag_label':%s%s%s}}]}}\n", label ? "'" : "", label ? label : "null", label ? "'" : "");
+    const step steps[] = {
+        INPUT(INIT DND_OPEN DND_VIEW),
+        INPUT(patch),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        AT(HAL_POINTER_DOWN, 0, 100, 20),
+        {.type = HAL_POINTER_MOVE, .window = 0, .x = x, .y = y, .copy = copy},
+        ON(HAL_PAINT, 0),
+        ENDED,
+    };
+    CHECK(run_fake(steps, sizeof steps / sizeof *steps) == 0);
+    return &fake_windows[0];
+}
+
+static bool pixel_near(const hal_window *w, int x, int y, int r, int g, int b)
+{
+    uint32_t p = w->image[y * w->image_width + x];
+    int pr = (int)(p >> 16 & 0xFF), pg = (int)(p >> 8 & 0xFF), pb = (int)(p & 0xFF);
+    return abs(pr - r) <= 2 && abs(pg - g) <= 2 && abs(pb - b) <= 2;
+}
+
+/* The cursor while dragging, and the picture: the source faded in its
+   place, the target outlined above the raised box over it, and the copy
+   of the source at the pointer, or the label below and right of it. */
+static void test_platform_drag_picture(void)
+{
+    hal_window *w = drag_to(400, 300, false, NULL);
+    CHECK(w->cursor == HAL_CURSOR_NOT_ALLOWED);
+    w = drag_to(280, 80, true, NULL);
+    CHECK(w->cursor == HAL_CURSOR_COPY);
+    w = drag_to(280, 80, false, NULL);
+    CHECK(w->cursor == HAL_CURSOR_MOVE);
+    CHECK(pixel_near(w, 100, 20, 255, 153, 153));  /* red at 0.4 over white */
+    CHECK(pixel_near(w, 280, 80, 179, 0, 77));     /* red at 0.7 over the blue bin */
+    CHECK(pixel_near(w, 221, 120, 30, 130, 188));   /* the accent at 0.8 over the green box */
+    CHECK(pixel_near(w, 223, 120, 0, 255, 0));
+    CHECK(pixel_near(w, 100, 160, 255, 255, 255)); /* no line: the bin is the target */
+
+    w = drag_to(280, 80, false, "Moving");
+    CHECK(pixel_near(w, 280, 80, 0, 0, 255) && pixel_near(w, 296, 104, 255, 255, 255));
+    CHECK(pixel_near(w, 100, 20, 255, 153, 153));
+
+    /* Between rows: a line 2 thick across the list where it would land. */
+    w = drag_to(100, 150, false, "Moving");
+    CHECK(pixel_near(w, 100, 158, 255, 255, 255) && pixel_near(w, 100, 159, 81, 130, 239));
+    CHECK(pixel_near(w, 100, 160, 81, 130, 239) && pixel_near(w, 100, 161, 255, 255, 255));
+    CHECK(pixel_near(w, 300, 120, 0, 255, 0)); /* no outline */
+}
+
+/* Escape during a handle's drag puts back the size from before it. The
+   handle wins over the section it is on, which can be dragged and dropped
+   on the body. */
+static void test_platform_handle_escape(void)
+{
+    static const step steps[] = {
+        INPUT(INIT OPEN SIDE_VIEW),
+        INPUT("{'jsonrpc':'2.0','id':9,'method':'view.patch','params':{'window':'main','ops':["
+              "{'op':'set','node':'side','props':{'drag':'item'}},{'op':'set','node':'body','props':{'drop':['item']}}]}}\n"),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        ON(HAL_PAINT, 0),
+        AT(HAL_POINTER_MOVE, 0, 101.5f, 100),
+        AT(HAL_POINTER_DOWN, 0, 101.5f, 100),
+        AT(HAL_POINTER_MOVE, 0, 151.5f, 100),
+        ON(HAL_PAINT, 0),
+        ON(HAL_ESCAPE, 0),
+        ON(HAL_PAINT, 0),
+        AT(HAL_POINTER_MOVE, 0, 171.5f, 100),
+        AT(HAL_POINTER_UP, 0, 171.5f, 100),
+        ON(HAL_PAINT, 0),
+        INPUT(STATE(4)),
+        /* With a size already, that size. */
+        AT(HAL_POINTER_MOVE, 0, 101.5f, 100),
+        TIMED(HAL_POINTER_DOWN, 101.5f, 100, 1),
+        AT(HAL_POINTER_MOVE, 0, 121.5f, 100),
+        TIMED(HAL_POINTER_UP, 121.5f, 100, 1.1),
+        TIMED(HAL_POINTER_DOWN, 121.5f, 100, 3),
+        AT(HAL_POINTER_MOVE, 0, 171.5f, 100),
+        ON(HAL_ESCAPE, 0),
+        AT(HAL_POINTER_UP, 0, 171.5f, 100),
+        ON(HAL_PAINT, 0),
+        INPUT(STATE(5)),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(steps, INIT_REPLY OPEN_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':18}}\n"
+                            "{'jsonrpc':'2.0','id':9,'result':{'revision':20}}\n"
+                            RESIZED(23, "side", 150, 320, true) RESIZED(23, "body", 329, 320, true)
+                            RESIZED(25, "side", 100, 320, false) RESIZED(25, "body", 379, 320, false)
+                            "{'jsonrpc':'2.0','id':4,'result':{'revision':25,'window':{'width':480,'height':320}}}\n"
+                            RESIZED(33, "side", 120, 320, false) RESIZED(33, "body", 359, 320, false)
+                            "{'jsonrpc':'2.0','id':5,'result':{'revision':33,'window':{'width':480,'height':320},"
+                            "'nodes':{'side':{'size':120}}}}\n") == 0);
+    CHECK(fake_windows[0].cursor == HAL_CURSOR_ARROW);
+}
+
 static void test_platform_windows(void)
 {
     static const step steps[] = {
@@ -944,6 +1187,9 @@ int main(void)
     test_platform_system_buttons();
     test_platform_handle();
     test_platform_handle_header();
+    test_platform_drop();
+    test_platform_drag_picture();
+    test_platform_handle_escape();
     test_platform_windows();
     test_platform_failures();
     for (int i = 0; i < fake_window_count; i++)

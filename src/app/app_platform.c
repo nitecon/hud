@@ -1,16 +1,13 @@
 #include "app_private.h"
 #include "input.h"
+#include "state.h"
 #include "widgets.h"
 
 #include <stdlib.h>
 
-static app_window *find(app *a, hud_handle node)
-{
-    for (size_t i = 0; i < a->window_count; i++)
-        if (hud_handle_equal(a->windows[i].node, node))
-            return &a->windows[i];
-    return NULL;
-}
+/* How far, in logical units, the pointer moves with the button down before
+   a drag begins. */
+#define DRAG_DISTANCE 4
 
 /* Makes the screen match the store: closes windows that are gone, opens new
    ones, and asks for a paint where anything changed. */
@@ -23,13 +20,14 @@ static const char *update_windows(app *a)
         }
         a->platform->window_close(a->windows[i].hal);
         free(a->windows[i].resized);
+        free(a->windows[i].sizes);
         a->windows[i] = a->windows[--a->window_count];
     }
 
     for (hud_handle node = store_next_root(a->store, HUD_NO_HANDLE); store_exists(a->store, node);
          node = store_next_root(a->store, node)) {
         uint64_t revision = store_revision(a->store, node);
-        app_window *w = find(a, node);
+        app_window *w = app_find(a, node);
         if (w && w->revision != revision) {
             w->revision = revision;
             a->platform->window_repaint(w->hal);
@@ -117,8 +115,38 @@ static const char *send_resized(app *a, app_window *w, const hud_placed *placed,
     return NULL;
 }
 
+static void show_cursor(app *a, app_window *w, hal_cursor cursor)
+{
+    if (cursor != w->cursor) {
+        w->cursor = cursor;
+        a->platform->window_cursor(w->hal, cursor);
+    }
+}
+
+/* Moves the window's drag through its machine. Cancelling or ending a drag
+   removes its picture and its cursor. */
+static void step_drag(app *a, app_window *w, int event)
+{
+    int next;
+    if (!state_next(&state_drag, w->drag, event, &next))
+        return;
+    if (w->drag == DRAG_DRAGGING || next == DRAG_DRAGGING)
+        a->platform->window_repaint(w->hal);
+    if (w->drag == DRAG_DRAGGING)
+        show_cursor(a, w, HAL_CURSOR_ARROW);
+    w->drag = next;
+}
+
+/* A drag whose source is gone, as the host removed it, is cancelled. */
+static void check_source(app *a, app_window *w)
+{
+    if (!store_exists(a->store, w->source))
+        step_drag(a, w, DRAG_CANCEL);
+}
+
 static const char *paint(app *a, app_window *w)
 {
+    check_source(a, w);
     if (w->width <= 0 || w->height <= 0)
         return NULL;
     const hud_placed *placed;
@@ -129,9 +157,72 @@ static const char *paint(app *a, app_window *w)
     return send_resized(a, w, placed, count);
 }
 
-/* Applies a pointer event to the window's section handles and widgets. A
-   held handle is dragged. A second press on a handle within 0.4 seconds,
-   without a drag after the first, restores its size instead. */
+/* Keeps the user sizes of the children of the section's dock. */
+static void keep_sizes(app *a, app_window *w, hud_handle section)
+{
+    w->size_count = 0;
+    for (hud_handle node = store_first_child(a->store, store_parent(a->store, section)); store_exists(a->store, node);
+         node = store_next_sibling(a->store, node)) {
+        if (w->size_count == w->size_capacity) {
+            w->size_capacity = w->size_capacity ? w->size_capacity * 2 : 8;
+            w->sizes = hud_realloc(w->sizes, w->size_capacity, sizeof *w->sizes);
+        }
+        const hud_value *size = store_get(a->store, node, HUD_KEY_USER_SIZE);
+        w->sizes[w->size_count++] = (app_size){node, size ? *size : hud_none()};
+    }
+}
+
+/* Follows a drag of a node with drag through a pointer event at x, y. A
+   press on a source, though not on a handle, may begin one, which starts
+   once the pointer is more than DRAG_DISTANCE from the press, cancelling
+   what else the press did. A release while dragging drops it where
+   app_drop_at says, if anything there accepts it. */
+static const char *follow_drag(app *a, app_window *w, const hal_event *event, const hud_placed *placed,
+                               size_t count, hud_handle handle)
+{
+    w->copy = event->copy;
+    if (event->type == HAL_POINTER_DOWN) {
+        step_drag(a, w, DRAG_CANCEL); /* in case its end was missed */
+        w->source = store_exists(a->store, handle) ? HUD_NO_HANDLE
+                                                    : input_drag_source(a->store, placed, count, event->x, event->y);
+        w->press_x = w->x = event->x;
+        w->press_y = w->y = event->y;
+        if (store_exists(a->store, w->source))
+            step_drag(a, w, DRAG_PRESS);
+        return NULL;
+    }
+    if (event->type == HAL_POINTER_MOVE && w->drag != DRAG_IDLE) {
+        float dx = event->x - w->press_x, dy = event->y - w->press_y;
+        w->x = event->x;
+        w->y = event->y;
+        if (w->drag == DRAG_DRAGGING) {
+            a->platform->window_repaint(w->hal);
+        } else if (dx * dx + dy * dy > DRAG_DISTANCE * DRAG_DISTANCE) {
+            step_drag(a, w, DRAG_START);
+            hud_handle active;
+            input_pointer_event(a->store, placed, count, INPUT_CANCEL, -1, -1, HUD_NO_HANDLE, &active);
+            widgets_pointer(a->store, placed, count, -1, -1, HUD_NO_HANDLE);
+        }
+        return NULL;
+    }
+    if (event->type == HAL_POINTER_UP && w->drag == DRAG_DRAGGING) {
+        w->x = event->x;
+        w->y = event->y;
+        app_drop drop = app_drop_at(a, w, placed, count);
+        step_drag(a, w, DRAG_RELEASE);
+        if (store_exists(a->store, drop.target))
+            return app_send(a, session_drop(a->session, drop.target, w->source, drop.between, drop.before, w->copy));
+        return NULL;
+    }
+    step_drag(a, w, event->type == HAL_POINTER_UP ? DRAG_RELEASE : event->type == HAL_CAPTURE_LOST ? DRAG_CANCEL : -1);
+    return NULL;
+}
+
+/* Applies a pointer event to the window's drag, section handles and
+   widgets. While a drag is under way, it alone follows the pointer, showing
+   whether it can be dropped there. A held handle is dragged. A second press
+   on a handle within 0.4 seconds, without a drag after the first, restores
+   its size instead. */
 static const char *pointer_event(app *a, app_window *w, const hal_event *event)
 {
     static const input_pointer pointer[] = {
@@ -152,6 +243,17 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
         layout_drag(a->layout, a->store, w->held, (w->axis ? y : x) - w->offset))
         w->dragged = true;
 
+    check_source(a, w);
+    const char *error = follow_drag(a, w, event, placed, count, handle);
+    if (error || w->drag == DRAG_DRAGGING) {
+        if (w->drag == DRAG_DRAGGING) {
+            /* Also at the source's own place, where a drop would change nothing. */
+            bool accepted = store_exists(a->store, input_drop_target(a->store, placed, count, w->x, w->y, w->source));
+            show_cursor(a, w, !accepted ? HAL_CURSOR_NOT_ALLOWED : w->copy ? HAL_CURSOR_COPY : HAL_CURSOR_MOVE);
+        }
+        return error;
+    }
+
     hud_handle active;
     hud_handle clicked =
         input_pointer_event(a->store, placed, count, pointer[event->type], x, y, handle, &active);
@@ -162,6 +264,7 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
         w->pressed = twice ? HUD_NO_HANDLE : active;
         w->pressed_at = event->time;
         w->held = twice ? HUD_NO_HANDLE : active;
+        keep_sizes(a, w, active);
         w->axis = axis;
         w->offset = offset;
         w->dragged = false;
@@ -175,10 +278,7 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
         cursor = w->axis ? HAL_CURSOR_RESIZE_Y : HAL_CURSOR_RESIZE_X;
     else if (store_exists(a->store, active))
         cursor = axis ? HAL_CURSOR_RESIZE_Y : HAL_CURSOR_RESIZE_X;
-    if (cursor != w->cursor) {
-        w->cursor = cursor;
-        a->platform->window_cursor(w->hal, cursor);
-    }
+    show_cursor(a, w, cursor);
 
     widgets_part part = widgets_pointer(a->store, placed, count, x, y, clicked);
     if (part == WIDGETS_MINIMIZE || part == WIDGETS_MAXIMIZE)
@@ -188,9 +288,26 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
     return app_send(a, session_click(a->session, clicked));
 }
 
+/* Escape cancels a drag, and a handle's drag, putting back the sizes from
+   before it. The release that follows does nothing. */
+static void escape(app *a, app_window *w)
+{
+    step_drag(a, w, DRAG_CANCEL);
+    if (!store_exists(a->store, w->held))
+        return;
+    for (size_t i = 0; i < w->size_count; i++)
+        store_set(a->store, w->sizes[i].node, HUD_KEY_USER_SIZE, w->sizes[i].size);
+    w->held = HUD_NO_HANDLE;
+    size_t count;
+    const hud_placed *placed = layout_arrange(a->layout, a->store, a->text, w->scale, w->node, &count);
+    hud_handle active;
+    input_pointer_event(a->store, placed, count, INPUT_CANCEL, -1, -1, HUD_NO_HANDLE, &active);
+    show_cursor(a, w, HAL_CURSOR_ARROW);
+}
+
 static const char *window_event(app *a, const hal_event *event)
 {
-    app_window *w = find(a, event->window);
+    app_window *w = app_find(a, event->window);
     if (!w)
         return NULL;
 
@@ -210,6 +327,9 @@ static const char *window_event(app *a, const hal_event *event)
         return paint(a, w);
     case HAL_CLOSE_REQUESTED:
         return app_send(a, session_close_requested(a->session, w->node));
+    case HAL_ESCAPE:
+        escape(a, w);
+        return NULL;
     case HAL_POINTER_MOVE:
     case HAL_POINTER_LEAVE:
     case HAL_POINTER_DOWN:
@@ -247,7 +367,7 @@ static void on_event(void *context, const hal_event *event)
 static hal_part on_hit(void *context, hud_handle window, float x, float y)
 {
     app *a = context;
-    app_window *w = find(a, window);
+    app_window *w = app_find(a, window);
     if (a->stopping || !w)
         return HAL_PART_CONTENT;
     size_t count;
@@ -273,6 +393,7 @@ const char *app_run_platform(app *a, FILE *in)
     for (size_t i = 0; i < a->window_count; i++) {
         a->platform->window_close(a->windows[i].hal);
         free(a->windows[i].resized);
+        free(a->windows[i].sizes);
     }
     free(a->windows);
     return a->error;

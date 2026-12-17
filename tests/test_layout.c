@@ -16,7 +16,9 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("row")));
     CHECK(type->id == 0x100);
     CHECK(type->has_children == true);
-    CHECK(type->property_count == 2);
+    CHECK(type->property_count == 3);
+    CHECK(hud_str_equal(type->properties[2].name, HUD_STR("drop_between")) &&
+          type->properties[2].key == HUD_KEY_DROP_BETWEEN && type->properties[2].kind == HUD_PROPERTY_BOOL);
     CHECK(type->event_count == 0);
     CHECK(hud_str_equal(type->properties[0].name, HUD_STR("padding")) && type->properties[0].key == HUD_KEY_PADDING &&
           type->properties[0].kind == HUD_PROPERTY_SIZE);
@@ -29,7 +31,9 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("column")));
     CHECK(type->id == 0x101);
     CHECK(type->has_children == true);
-    CHECK(type->property_count == 2);
+    CHECK(type->property_count == 3);
+    CHECK(hud_str_equal(type->properties[2].name, HUD_STR("drop_between")) &&
+          type->properties[2].key == HUD_KEY_DROP_BETWEEN && type->properties[2].kind == HUD_PROPERTY_BOOL);
     CHECK(type->event_count == 0);
     CHECK(hud_str_equal(type->properties[0].name, HUD_STR("padding")) && type->properties[0].key == HUD_KEY_PADDING &&
           type->properties[0].kind == HUD_PROPERTY_SIZE);
@@ -1515,6 +1519,80 @@ static void test_line_thickness(void)
     end();
 }
 
+static bool is_line(hud_rect r, float x, float y, float width, float height)
+{
+    return r.x == x && r.y == y && r.width == width && r.height == height;
+}
+
+/* layout_end is past everything in a node, and a drop between children
+   lands before the first whose middle the pointer has not passed, with a
+   line midway between, or half a gap outside, kept a unit inside. */
+static void test_drop_before(void)
+{
+    hud_rect line;
+    begin();
+    hud_handle w = window_bare("w", 200, 100);
+    hud_handle row = add(w, ROW);
+    set(row, HUD_KEY_PADDING, 5);
+    set(row, HUD_KEY_GAP, 10);
+    hud_handle a = add_sized(row, BOX, 20, 20), b = add_sized(row, BOX, 20, 20);
+    hud_handle panel = add_sized(row, PANEL, 20, 20);
+    hud_handle inner = add_sized(panel, BOX, 10, 10);
+    arrange(w);
+    size_t r = index_of(row);
+    hud_rect rr = placed[r].rect;
+    CHECK(layout_end(l, r) == r + 5 && layout_end(l, index_of(a)) == index_of(a) + 1);
+    CHECK(layout_end(l, index_of(panel)) == index_of(inner) + 1 && layout_end(l, 0) == count);
+    CHECK(layout_end(l, count) == count && layout_end(l, 1000) == 1000);
+    float x0 = placed[index_of(a)].rect.x, y = rr.y + 5, h = rr.height - 10;
+    CHECK(x0 == rr.x + 5);
+    /* Before the first: half a gap before it is the row's edge, so a unit in. */
+    CHECK(hud_handle_equal(layout_drop_before(l, r, rr.x, y, &line), a) && is_line(line, rr.x + 1, y, 0, h));
+    CHECK(hud_handle_equal(layout_drop_before(l, r, x0 + 9, y, &line), a));
+    /* On a middle, it has passed it. */
+    CHECK(hud_handle_equal(layout_drop_before(l, r, x0 + 10, y, &line), b) && is_line(line, x0 + 25, y, 0, h));
+    CHECK(hud_handle_equal(layout_drop_before(l, r, x0 + 49, y, &line), panel) && is_line(line, x0 + 55, y, 0, h));
+    /* After the last, its child not counted. */
+    CHECK(hud_handle_equal(layout_drop_before(l, r, x0 + 70, y + 5, &line), NONE) &&
+          is_line(line, x0 + 85, y, 0, h));
+    CHECK(hud_handle_equal(layout_drop_before(l, r, 1000, -50, &line), NONE) && is_line(line, x0 + 85, y, 0, h));
+
+    /* A column, the same down it. */
+    store_delete(s, row);
+    hud_handle column = add(w, COLUMN);
+    set(column, HUD_KEY_PADDING, 0);
+    set(column, HUD_KEY_GAP, 4);
+    a = add_sized(column, BOX, 20, 20);
+    b = add_sized(column, BOX, 20, 30);
+    arrange(w);
+    size_t c = index_of(column);
+    hud_rect cr = placed[c].rect;
+    CHECK(hud_handle_equal(layout_drop_before(l, c, 0, cr.y + 9, &line), a) && is_line(line, cr.x, cr.y + 1, cr.width, 0));
+    CHECK(hud_handle_equal(layout_drop_before(l, c, 0, cr.y + 30, &line), b) &&
+          is_line(line, cr.x, cr.y + 22, cr.width, 0));
+    CHECK(hud_handle_equal(layout_drop_before(l, c, 0, cr.y + 40, &line), NONE) &&
+          is_line(line, cr.x, cr.y + 56, cr.width, 0));
+
+    /* An empty column: at its padding. Not for other nodes, nor beyond. */
+    store_delete(s, a);
+    store_delete(s, b);
+    set(column, HUD_KEY_PADDING, 6);
+    arrange(w);
+    c = index_of(column);
+    cr = placed[c].rect;
+    CHECK(hud_handle_equal(layout_drop_before(l, c, 3, 3, &line), NONE) &&
+          is_line(line, cr.x + 6, cr.y + 6, cr.width - 12, 0));
+    hud_handle box = add_sized(column, BOX, 10, 10), button = add(column, BUTTON);
+    add_sized(button, BOX, 5, 5);
+    arrange(w);
+    size_t not_rows[] = {index_of(box), index_of(button), count, 1000};
+    for (size_t i = 0; i < sizeof not_rows / sizeof *not_rows; i++) {
+        line = (hud_rect){1, 1, 1, 1};
+        CHECK(hud_handle_equal(layout_drop_before(l, not_rows[i], 5, 5, &line), NONE) && is_line(line, 0, 0, 0, 0));
+    }
+    end();
+}
+
 /* Drawing */
 
 static hud_paint *p;
@@ -1753,6 +1831,40 @@ static void test_draw_highlight(void)
     end();
 }
 
+/* A node with an opacity below 1 fades itself and everything in it as one
+   group, which its own cut is within. */
+static void test_draw_opacity(void)
+{
+    size_t n, clip_count;
+    const hud_draw *d;
+    const hud_clip *c;
+    begin();
+    hud_handle w = window_bare("w", 100, 100);
+    hud_handle panel = add_sized(w, PANEL, 30, 40);
+    hud_handle inner = add_sized(panel, PANEL, 10, 10);
+    set(panel, HUD_KEY_BACKGROUND, 0x445566FF);
+    set(inner, HUD_KEY_BACKGROUND, 0x778899FF);
+    set(panel, HUD_KEY_OPACITY, 1);
+    draw_window(w, &n);
+    paint_clips(p, &clip_count);
+    CHECK(n == 2 && clip_count == 2);
+
+    set(panel, HUD_KEY_OPACITY, 0.5);
+    set(inner, HUD_KEY_OPACITY, 0.25);
+    d = draw_window(w, &n);
+    c = paint_clips(p, &clip_count);
+    CHECK(n == 2 && clip_count == 4);
+    CHECK(c[0].opacity == 0.5f && c[0].parent == 0 && is_clip(&c[0], 0, 0, 200, 200, 0, 0));
+    CHECK(c[1].opacity == 1 && c[1].parent == 1 && d[0].clip == 2);
+    CHECK(c[2].opacity == 0.25f && c[2].parent == 2 && c[3].parent == 3 && d[1].clip == 4);
+
+    /* At 0, it keeps its place but nothing in it is drawn. */
+    set(panel, HUD_KEY_OPACITY, 0);
+    draw_window(w, &n);
+    CHECK(n == 0 && is_at(index_of(panel), panel, 0, 0, 100, 100));
+    end();
+}
+
 int main(void)
 {
     test_types();
@@ -1790,6 +1902,7 @@ int main(void)
     test_handle_drag();
     test_handle_centre();
     test_handle_nested();
+    test_drop_before();
 
     p = paint_new();
     test_draw();
@@ -1798,6 +1911,7 @@ int main(void)
     test_line_thickness();
     test_draw_shadow();
     test_draw_highlight();
+    test_draw_opacity();
     paint_free(p);
     text_free(engine);
     layout_free(l);

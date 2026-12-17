@@ -39,6 +39,19 @@ int main(void)
     REFUSED(state_widget, WIDGET_DISABLED, WIDGET_ENTER);
     REFUSED(state_widget, WIDGET_NORMAL, WIDGET_RELEASE);
 
+    ALLOWED(state_drag, DRAG_IDLE, DRAG_PRESS, DRAG_PRESSED);
+    ALLOWED(state_drag, DRAG_PRESSED, DRAG_START, DRAG_DRAGGING);
+    ALLOWED(state_drag, DRAG_PRESSED, DRAG_RELEASE, DRAG_IDLE);
+    ALLOWED(state_drag, DRAG_PRESSED, DRAG_CANCEL, DRAG_IDLE);
+    ALLOWED(state_drag, DRAG_DRAGGING, DRAG_RELEASE, DRAG_IDLE);
+    ALLOWED(state_drag, DRAG_DRAGGING, DRAG_CANCEL, DRAG_IDLE);
+    REFUSED(state_drag, DRAG_IDLE, DRAG_START);
+    REFUSED(state_drag, DRAG_IDLE, DRAG_RELEASE);
+    REFUSED(state_drag, DRAG_IDLE, DRAG_CANCEL);
+    REFUSED(state_drag, DRAG_DRAGGING, DRAG_PRESS);
+    REFUSED(state_drag, DRAG_DRAGGING, DRAG_START);
+    CHECK(strcmp(state_name(&state_drag, DRAG_DRAGGING), "dragging") == 0);
+
     CHECK(strcmp(state_name(&state_window, WINDOW_CLOSE_REQUESTED), "close requested") == 0);
     CHECK(strcmp(state_name(&state_window, 99), "unknown") == 0);
     CHECK(strcmp(state_name(&state_window, -1), "unknown") == 0);
