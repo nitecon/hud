@@ -1048,7 +1048,7 @@ static void check_clear(void)
     /* Its layers keep the alpha, premultiplied. */
     CGImageRef image = (__bridge CGImageRef)c.ns.contentView.layer.contents;
     CHECK(image && CGImageGetAlphaInfo(image) == kCGImageAlphaPremultipliedFirst);
-    CHECK(shown(c.ns, c.scale, 5, 5) == 0x80800000 && shown(c.ns, c.scale, 295, 5) == 0);
+    CHECK(shown(c.ns, c.scale, 5, 5) == 0x80800000 && shown(c.ns, c.scale, (int)(295 * c.scale), 5) == 0);
 
     /* Moved, it keeps its size, so nothing is reported. */
     NSPoint origin = c.ns.frame.origin;
