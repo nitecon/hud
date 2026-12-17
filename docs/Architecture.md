@@ -163,10 +163,10 @@ hud is built from small modules. Each has one job and knows nothing about the mo
 | | `session` | Turn protocol messages into changes and queries, and UI events into messages | `layout`, `widgets`, `primitives`, `protocol`, `store`, `state`, `style` |
 | **Layout** | `layout` | Arrange widgets, primitives and other layouts within an area | `widgets`, `primitives`, `store`, `style` |
 | **Widgets** | `widgets` | Define the things a user operates or reads a value from | `primitives`, `input`, `animation`, `access`, `state`, `store`, `style` |
-| **Primitives** | `primitives` | Define the small visual pieces everything is built from | `input`, `animation`, `paint`, `access`, `store`, `style`, `text` |
+| **Primitives** | `primitives` | Define the small visual pieces everything is built from | `input`, `animation`, `paint`, `access`, `store`, `style`, `text`, `image` |
 | **Systems** | `input` | Work out which node an input event affects, and how | `store`, `state` |
 | | `animation` | Work out animated values at a given time | `store`, `style` |
-| | `paint` | Turn boxes, text and images into draw list items | `store`, `style`, `text` |
+| | `paint` | Turn boxes, text and images into draw list items | `store`, `style`, `text`, `image` |
 | | `access` | Build the description that screen readers use | `store` |
 | **Foundation** | `state` | Define states and the transitions between them | `base` |
 | | `store` | Create, read, update and delete nodes, windows and assets | `base` |
@@ -616,7 +616,7 @@ No new module is needed:
 - Scale is a decimal number per window: 1.0, 1.25, 1.5, 2.0 and so on.
 - Moving a window to a monitor with a different scale triggers a fresh layout and paint at that scale. hud never stretches a finished image.
 - Edges are snapped to whole device pixels when painting, and visible borders are at least one pixel, so lines stay crisp at 125% and 150%.
-- Images may be supplied at several resolutions, and hud picks the best match.
+- Images may later be supplied at several resolutions, and hud picks the best match.
 - SVGs are drawn at the exact device size needed and redrawn when the scale changes, so icons are sharp at every scale.
 - Two further multipliers apply: the user's OS text size, and an optional per-window zoom set by the host.
 
@@ -644,6 +644,32 @@ A screen reader sees nothing in a window that draws its own controls unless the 
 
 The OS bridges arrive in a later milestone, but the data is in the design from day one.
 
+### 8.5 Images and icons
+
+The host loads an image once, under a name, and any number of nodes in any window show it by that name:
+
+```json
+{"jsonrpc":"2.0","id":7,"method":"asset.load","params":{"type":"image","name":"folder","path":"/opt/app/icons/folder.svg"}}
+{"jsonrpc":"2.0","id":7,"result":{"width":24,"height":24}}
+```
+
+```json
+{"type":"image","image":"folder","width":16,"color":"#374151"}
+```
+
+- **SVG is the main format**, for icons, logos and illustrations. hud draws it at the exact device size and draws it again when the size or scale changes, so it is never stretched. PNG and JPEG are for what cannot be drawn as shapes, such as photos and screenshots, and are built after SVG. Formats are told apart by their content and not by the file's name.
+- **Files:** the path must be absolute. hud reads the file once and does not watch it.
+- **Errors:** a file that cannot be read or shown gives an error in the reply, and nothing changes. Loading a name again replaces the image everywhere it is shown. `asset.unload` takes `type` and `name`.
+- **A name that is not loaded** shows nothing and takes no room. The image appears once it is loaded, so the order of messages does not matter.
+- **Size:** without `width` and `height` the node has the image's own size, one unit per pixel, or the size the SVG states. With one of them, the other keeps the proportions. The image is shown as large as fits its node, in the middle, never stretched out of shape.
+- **`color`** draws the whole image in that color, keeping only its transparency. One file then serves as an icon in any color. Without it, the image keeps its own colors.
+- **Sharpness:** an icon is sharpest at the size it was designed for, or a multiple of it, where its edges fall on whole pixels. PNG and JPEG are scaled to the device size with smoothing. Prepared pixels are kept and reused within a size limit.
+- **Limits:** a side is at most 8192 pixels, and a file at most 64 MB. SVG is a static picture: text, scripts, animation and anything outside the file are left out.
+
+A button shows an icon by having an `image` node in it, as it does any other content.
+
+`image` decodes, draws, scales and keeps the pixels. `session` checks the message, and `app` reads the file. Decoding runs on the main thread until measurement shows that it needs the worker ([§5.3](#53-threads)).
+
 ## 9. Rendering
 
 ### 9.1 From tree to pixels
@@ -657,7 +683,7 @@ If nothing changed, none of this happens and hud sleeps until the OS or the host
 
 The draw list has very few item types: a rounded rectangle (with fill, gradient, border and shadow), a glyph, an image, and a nine-slice image that stretches without distorting its corners. Each item names the rounded area it is cut to. Two more entries mark the start and end of a group that is faded as one picture. Rounded shapes are computed mathematically in the shader, so they are smooth at any scale. One small shader handles everything. It is compiled when hud is built and embedded in the binary.
 
-SVGs are drawn to pixels once by the CPU, stored in the atlas and then treated as images, so neither renderer needs vector path support.
+The CPU prepares every image at the exact size it is shown: an SVG is drawn to pixels and any other image is scaled ([§8.5](#85-images-and-icons)). An image item names its prepared pixels in a list that goes with the draw list, so neither renderer scales images or needs vector path support.
 
 ### 9.2 Graphics backends
 
