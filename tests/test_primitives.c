@@ -2,6 +2,7 @@
 #include "image.h"
 #include "paint.h"
 #include "store.h"
+#include "style.h"
 #include "test.h"
 #include "text.h"
 
@@ -16,7 +17,7 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("box")));
     CHECK(type->id == 0x300);
     CHECK(type->has_children == false);
-    CHECK(type->property_count == 5);
+    CHECK(type->property_count == 6);
     CHECK(type->event_count == 0);
     CHECK(hud_str_equal(type->properties[4].name, HUD_STR("drag_window")) &&
           type->properties[4].key == HUD_KEY_DRAG_WINDOW && type->properties[4].kind == HUD_PROPERTY_BOOL);
@@ -28,6 +29,9 @@ static void test_types(void)
           type->properties[2].kind == HUD_PROPERTY_ELEVATION);
     CHECK(hud_str_equal(type->properties[3].name, HUD_STR("shadow")) && type->properties[3].key == HUD_KEY_SHADOW &&
           type->properties[3].kind == HUD_PROPERTY_SHADOW);
+    CHECK(hud_str_equal(type->properties[5].name, HUD_STR("border")) && type->properties[5].key == HUD_KEY_BORDER &&
+          type->properties[5].kind == HUD_PROPERTY_BORDER);
+    CHECK(hud_find_property(primitives_type(HUD_STR("heading")), HUD_STR("border")));
 
     type = primitives_type(HUD_STR("text"));
     CHECK(type);
@@ -49,7 +53,8 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("heading")));
     CHECK(type->id == 0x302);
     CHECK(type->has_children == false);
-    CHECK(type->property_count == 6);
+    CHECK(type->property_count == 7);
+    CHECK(hud_str_equal(type->properties[6].name, HUD_STR("border")) && type->properties[6].key == HUD_KEY_BORDER);
     CHECK(type->event_count == 0);
     CHECK(hud_str_equal(type->properties[5].name, HUD_STR("drag_window")) &&
           type->properties[5].key == HUD_KEY_DRAG_WINDOW && type->properties[5].kind == HUD_PROPERTY_BOOL);
@@ -110,19 +115,40 @@ static void test_types(void)
 }
 
 static hud_store *s;
+static hud_style *st;
 static hud_paint *p;
 static text_engine *engine;
 static image_library *images;
+
+/* A surface of another module, as a panel or button is. */
+static const hud_property surface_properties[] = {
+    {HUD_STR("background"), HUD_KEY_BACKGROUND, HUD_PROPERTY_COLOR},
+    {HUD_STR("radius"), HUD_KEY_RADIUS, HUD_PROPERTY_SIZE},
+    {HUD_STR("elevation"), HUD_KEY_ELEVATION, HUD_PROPERTY_ELEVATION},
+    {HUD_STR("shadow"), HUD_KEY_SHADOW, HUD_PROPERTY_SHADOW},
+    {HUD_STR("border"), HUD_KEY_BORDER, HUD_PROPERTY_BORDER},
+};
+static const hud_type surface = {.id = HUD_LAYOUT_TYPES + 2, .name = HUD_STR("panel"), .has_children = true,
+                                 .properties = surface_properties, .property_count = 5};
+
+/* Places the node as layout would, with the radius and color it has. */
+static hud_placed place(hud_handle node, hud_rect rect)
+{
+    const hud_value *radius = store_get(s, node, HUD_KEY_RADIUS), *color = store_get(s, node, HUD_KEY_COLOR);
+    return (hud_placed){node, rect, HUD_NO_CLIP, radius ? (float)radius->as.number : 0,
+                        color ? (uint32_t)color->as.number : PRIMITIVES_TEXT_COLOR};
+}
 
 /* Draws one node at scale 2, with primitives_draw if own is true and
    primitives_draw_box otherwise, and returns the list. */
 static const hud_draw *draw(bool own, hud_handle node, size_t *count)
 {
+    hud_placed placed = place(node, (hud_rect){1, 2, 30, 40});
     paint_begin(p, 2);
     if (own)
-        CHECK(primitives_draw(s, p, engine, images, (hud_placed){node, {1, 2, 30, 40}, HUD_NO_CLIP}));
+        CHECK(primitives_draw(s, st, p, engine, images, placed));
     else
-        primitives_draw_box(s, p, (hud_placed){node, {1, 2, 30, 40}, HUD_NO_CLIP});
+        primitives_draw_box(s, st, &surface, p, placed);
     return paint_list(p, count);
 }
 
@@ -195,7 +221,7 @@ static void test_draw(void)
 static bool measures(hud_handle node, float width, float height)
 {
     float w = -1, h = -1;
-    primitives_measure(s, engine, images, node, 1, &w, &h);
+    primitives_measure(s, st, engine, images, node, 1, &w, &h);
     return w == width && h == height;
 }
 
@@ -243,7 +269,7 @@ static void test_measure(void)
     hud_handle divider = store_create(s, window, HUD_NO_HANDLE, HUD_PRIMITIVE_TYPES + 3, HUD_STR(""));
     CHECK(measures(divider, 1, 1));
     float w = -1, h = -1;
-    primitives_measure(s, engine, images, divider, 4.0f / 3, &w, &h);
+    primitives_measure(s, st, engine, images, divider, 4.0f / 3, &w, &h);
     CHECK(w == 4.0f / 3 && h == 4.0f / 3);
 }
 
@@ -305,7 +331,7 @@ static void test_draw_text(void)
     store_set(s, text, HUD_KEY_TEXT, hud_string(HUD_STR("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")));
     store_set(s, text, HUD_KEY_SIZE, hud_number(100));
     paint_begin(p, 2);
-    CHECK(!primitives_draw(s, p, engine, images, (hud_placed){text, rect, HUD_NO_CLIP}));
+    CHECK(!primitives_draw(s, st, p, engine, images, place(text, rect)));
     text_clear_atlas(engine);
     store_set(s, text, HUD_KEY_TEXT, hud_string(HUD_STR("Hi")));
     store_set(s, text, HUD_KEY_SIZE, hud_none());
@@ -360,13 +386,13 @@ static void test_draw_divider(void)
 
     /* At least a pixel thick. */
     paint_begin(p, 1);
-    CHECK(primitives_draw(s, p, engine, images, (hud_placed){divider, {0, 0.2f, 30, 0.2f}, HUD_NO_CLIP}));
+    CHECK(primitives_draw(s, st, p, engine, images, (hud_placed){divider, {0, 0.2f, 30, 0.2f}, HUD_NO_CLIP, 0, 0}));
     d = paint_list(p, &count);
     CHECK(count == 1 && d->rect.height == 1 && d->rect.width == 30);
 
     /* The dock's lines are the default color. */
     paint_begin(p, 2);
-    primitives_draw_line(p, (hud_rect){1, 2, 30, 40});
+    primitives_draw_line(st, p, (hud_rect){1, 2, 30, 40});
     d = paint_list(p, &count);
     CHECK(is_drawn(d, count, 0, line));
 }
@@ -382,7 +408,7 @@ static void test_draw_cutting_box(void)
     hud_handle panel = store_create(s, window, HUD_NO_HANDLE, HUD_LAYOUT_TYPES + 2, HUD_STR(""));
 
     paint_begin(p, 2);
-    primitives_draw_cutting_box(s, p, (hud_placed){panel, {1, 2, 30, 40}, HUD_NO_CLIP}, 0);
+    primitives_draw_cutting_box(s, st, &surface, p, place(panel, (hud_rect){1, 2, 30, 40}), 0);
     paint_list(p, &count);
     c = paint_clips(p, &clip_count);
     CHECK(count == 0 && clip_count == 1 && c->rect.x == 2 && c->rect.width == 60 && c->radius == 0 && c->parent == 0);
@@ -390,7 +416,7 @@ static void test_draw_cutting_box(void)
     store_set(s, panel, HUD_KEY_BACKGROUND, hud_number(0x445566FF));
     store_set(s, panel, HUD_KEY_RADIUS, hud_number(5));
     paint_begin(p, 2);
-    primitives_draw_cutting_box(s, p, (hud_placed){panel, {1, 2, 30, 40}, HUD_NO_CLIP}, 0);
+    primitives_draw_cutting_box(s, st, &surface, p, place(panel, (hud_rect){1, 2, 30, 40}), 0);
     d = paint_list(p, &count);
     c = paint_clips(p, &clip_count);
     CHECK(is_drawn(d, count, 0, 0x445566FF) && d->clip == 1);
@@ -402,7 +428,7 @@ static void test_draw_highlight(void)
 {
     size_t count;
     const hud_draw *d;
-    hud_placed placed = {HUD_NO_HANDLE, {0, 0, 100, 100}, HUD_NO_CLIP};
+    hud_placed placed = {HUD_NO_HANDLE, {0, 0, 100, 100}, HUD_NO_CLIP, 0, 0};
 
     paint_begin(p, 2);
     primitives_draw_highlight(p, &placed, 0, (hud_rect){10, 0, 0, 20});
@@ -422,7 +448,7 @@ static void test_draw_drop(void)
     const hud_draw *d;
     hud_handle window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("drop"));
     hud_handle panel = store_create(s, window, HUD_NO_HANDLE, HUD_LAYOUT_TYPES + 2, HUD_STR(""));
-    hud_placed placed = {panel, {1, 2, 30, 40}, HUD_NO_CLIP};
+    hud_placed placed = {panel, {1, 2, 30, 40}, HUD_NO_CLIP, 0, 0};
 
     paint_begin(p, 2);
     primitives_draw_drop_line(p, &placed, 0, (hud_rect){10, 0, 0, 20});
@@ -433,9 +459,9 @@ static void test_draw_drop(void)
     CHECK(d[1].rect.x == 0 && d[1].rect.y == 18 && d[1].rect.width == 40 && d[1].rect.height == 4);
 
     paint_begin(p, 2);
-    primitives_draw_drop_target(s, p, &placed, 0);
-    store_set(s, panel, HUD_KEY_RADIUS, hud_number(5));
-    primitives_draw_drop_target(s, p, &placed, 0);
+    primitives_draw_drop_target(p, &placed, 0);
+    placed.radius = 5;
+    primitives_draw_drop_target(p, &placed, 0);
     d = paint_list(p, &count);
     CHECK(count == 2 && d[0].kind == HUD_DRAW_OUTLINE && d[0].color == 0x2563EBCC && d[0].sigma == 4);
     CHECK(d[0].radius == 0 && d[0].rect.x == 2 && d[0].rect.y == 4 && d[0].rect.width == 60 && d[0].rect.height == 80);
@@ -552,12 +578,12 @@ static void test_draw_cutting_shadow(void)
     const hud_draw *d;
     hud_handle window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("cs"));
     hud_handle panel = store_create(s, window, HUD_NO_HANDLE, HUD_LAYOUT_TYPES + 2, HUD_STR(""));
-    hud_placed placed = {panel, {1, 2, 30, 40}, HUD_NO_CLIP};
+    hud_placed placed = {panel, {1, 2, 30, 40}, HUD_NO_CLIP, 0, 0};
     store_set(s, panel, HUD_KEY_BACKGROUND, hud_number(0x445566FF));
     store_set(s, panel, HUD_KEY_RADIUS, hud_number(5));
     store_set(s, panel, HUD_KEY_ELEVATION, hud_number(3));
     paint_begin(p, 2);
-    primitives_draw_cutting_box(s, p, placed, 3);
+    primitives_draw_cutting_box(s, st, &surface, p, place(panel, placed.rect), 3);
     d = paint_list(p, &count);
     paint_clips(p, &clip_count);
     CHECK(count == 2 && clip_count == 1);
@@ -566,14 +592,14 @@ static void test_draw_cutting_shadow(void)
 
     store_set(s, panel, HUD_KEY_ELEVATION, hud_number(-3));
     paint_begin(p, 2);
-    primitives_draw_cutting_box(s, p, placed, -3);
+    primitives_draw_cutting_box(s, st, &surface, p, place(panel, placed.rect), -3);
     d = paint_list(p, &count);
     CHECK(count == 2 && d[0].kind == HUD_DRAW_BOX && d[1].kind == HUD_DRAW_INNER_SHADOW && d[1].clip == 1);
     CHECK(d[1].radius == 10);
 
     /* The elevation given wins over its own: raised as an overlay is. */
     paint_begin(p, 2);
-    primitives_draw_cutting_box(s, p, placed, 8);
+    primitives_draw_cutting_box(s, st, &surface, p, place(panel, placed.rect), 8);
     d = paint_list(p, &count);
     CHECK(count == 2 && d[0].kind == HUD_DRAW_SHADOW && d[0].shadow_y == 8 && d[1].kind == HUD_DRAW_BOX);
 }
@@ -587,29 +613,29 @@ static void test_draw_cut(void)
     const hud_clip *c;
     hud_handle window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("cut"));
     hud_handle node = store_create(s, window, HUD_NO_HANDLE, primitives_type(HUD_STR("box"))->id, HUD_STR(""));
-    hud_placed placed = {node, {1, 2, 30, 40}, HUD_NO_CLIP};
+    hud_placed placed = {node, {1, 2, 30, 40}, HUD_NO_CLIP, 0, 0};
     store_set(s, node, HUD_KEY_BACKGROUND, hud_number(0x445566FF));
     store_set(s, node, HUD_KEY_RADIUS, hud_number(5));
     paint_begin(p, 2);
-    primitives_draw_cut(s, p, placed, 0);
+    primitives_draw_cut(s, st, &surface, p, place(node, placed.rect), 0);
     paint_list(p, &count);
     c = paint_clips(p, &clip_count);
     CHECK(count == 0 && clip_count == 1 && c->rect.x == 2 && c->rect.height == 80 && c->radius == 10);
 
     paint_begin(p, 2);
-    primitives_draw_cut(s, p, placed, 8);
+    primitives_draw_cut(s, st, &surface, p, place(node, placed.rect), 8);
     d = paint_list(p, &count);
     CHECK(count == 1 && d->kind == HUD_DRAW_SHADOW && d->clip == 0 && d->shadow_y == 8 && d->radius == 10);
-    primitives_draw(s, p, engine, images, placed);
+    primitives_draw(s, st, p, engine, images, place(node, placed.rect));
     d = paint_list(p, &count);
     CHECK(count == 2 && d[1].kind == HUD_DRAW_BOX && d[1].clip == 1);
 
     store_set(s, node, HUD_KEY_SHADOW, hud_number(0x00000080));
     paint_begin(p, 2);
-    primitives_draw_cut(s, p, placed, 8);
+    primitives_draw_cut(s, st, &surface, p, place(node, placed.rect), 8);
     paint_list(p, &count);
     CHECK(count == 0);
-    primitives_draw_cut(s, p, placed, -8);
+    primitives_draw_cut(s, st, &surface, p, place(node, placed.rect), -8);
     paint_list(p, &count);
     CHECK(count == 0);
 }
@@ -659,9 +685,119 @@ static void test_image(void)
     d = draw(true, node, &count);
     CHECK(count == 1 && d->kind == HUD_DRAW_TINTED_IMAGE && d->color == 0x11223344);
 
-    /* A built-in icon is found by name. */
+    /* A built-in icon is found by name, and drawn in the color passed to
+       it, as text is. Another image only in its own. */
+    store_set(s, node, HUD_KEY_COLOR, hud_none());
+    hud_placed placed = place(node, (hud_rect){1, 2, 30, 40});
+    placed.color = 0xAABBCCFF;
+    paint_begin(p, 2);
+    CHECK(primitives_draw(s, st, p, engine, images, placed));
+    d = paint_list(p, &count);
+    CHECK(count == 1 && d->kind == HUD_DRAW_IMAGE);
     store_set(s, node, HUD_KEY_IMAGE, hud_string(HUD_STR("hud.folder")));
     CHECK(measures(node, 24, 24));
+    paint_begin(p, 2);
+    CHECK(primitives_draw(s, st, p, engine, images, placed));
+    d = paint_list(p, &count);
+    CHECK(count == 1 && d->kind == HUD_DRAW_TINTED_IMAGE && d->color == 0xAABBCCFF);
+    store_delete(s, window);
+}
+
+/* Gives the style a sheet "hud" with one style, of a key and number. */
+static void style_with(const char *name, hud_key key, double value)
+{
+    hud_str at;
+    CHECK(!style_sheet_begin(st, HUD_STR("hud")));
+    CHECK(!style_define(st, (hud_str){name, strlen(name)}, HUD_STR("")));
+    CHECK(!style_value(st, (uint16_t)key, hud_number(value)));
+    CHECK(!style_sheet_end(st, &at));
+}
+
+/* Borders go inside the outline over the background, and styles give what
+   nodes do not. */
+static void test_borders_and_styles(void)
+{
+    size_t count, clip_count;
+    const hud_draw *d;
+    hud_handle window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("b"));
+    hud_handle box = store_create(s, window, HUD_NO_HANDLE, HUD_PRIMITIVE_TYPES + 0, HUD_STR(""));
+    hud_handle panel = store_create(s, window, HUD_NO_HANDLE, HUD_LAYOUT_TYPES + 2, HUD_STR(""));
+    store_set(s, box, HUD_KEY_BACKGROUND, hud_number(0x112233FF));
+    store_set(s, box, HUD_KEY_RADIUS, hud_number(5));
+    store_set(s, box, HUD_KEY_BORDER, hud_number(0x44556680));
+    store_set(s, box, HUD_KEY_BORDER_WIDTH, hud_number(1.5));
+    d = draw(true, box, &count);
+    CHECK(count == 2 && is_drawn(d, 1, 10, 0x112233FF) && d[1].kind == HUD_DRAW_OUTLINE && d[1].sigma == 3 &&
+          d[1].radius == 10 && d[1].color == 0x44556680 && d[1].rect.x == 2 && d[1].rect.width == 60);
+    /* At a fractional scale, a whole number of pixels, and none at width 0. */
+    paint_begin(p, 1.25f);
+    primitives_draw_box(s, st, &surface, p, place(box, (hud_rect){1, 2, 30, 40}));
+    d = paint_list(p, &count);
+    CHECK(count == 2 && d[1].sigma == 2);
+    store_set(s, box, HUD_KEY_BORDER_WIDTH, hud_number(0));
+    draw(true, box, &count);
+    CHECK(count == 1);
+    /* Without a background, only the border; a sunken box's shadow goes under it. */
+    store_set(s, box, HUD_KEY_BORDER_WIDTH, hud_number(1));
+    store_set(s, box, HUD_KEY_BACKGROUND, hud_none());
+    store_set(s, box, HUD_KEY_ELEVATION, hud_number(-4));
+    d = draw(true, box, &count);
+    CHECK(count == 2 && d[0].kind == HUD_DRAW_INNER_SHADOW && d[1].kind == HUD_DRAW_OUTLINE);
+
+    /* A cutting box draws it within its clip, after its background. */
+    store_set(s, panel, HUD_KEY_BACKGROUND, hud_number(0x445566FF));
+    store_set(s, panel, HUD_KEY_BORDER, hud_number(0x000000FF));
+    store_set(s, panel, HUD_KEY_BORDER_WIDTH, hud_number(1));
+    store_set(s, panel, HUD_KEY_RADIUS, hud_number(5));
+    paint_begin(p, 2);
+    primitives_draw_cutting_box(s, st, &surface, p, place(panel, (hud_rect){1, 2, 30, 40}), 0);
+    d = paint_list(p, &count);
+    paint_clips(p, &clip_count);
+    CHECK(count == 2 && clip_count == 1 && d[0].kind == HUD_DRAW_BOX && d[1].kind == HUD_DRAW_OUTLINE &&
+          d[1].clip == 1 && d[1].radius == 10);
+
+    /* From the styles: a border of a type that has none is never drawn. */
+    store_set(s, panel, HUD_KEY_BORDER, hud_none());
+    style_begin(st);
+    CHECK(!style_sheet_begin(st, HUD_STR("hud")));
+    CHECK(!style_define(st, HUD_STR("panel"), HUD_STR("")));
+    CHECK(!style_value(st, HUD_KEY_BORDER, hud_number(0x00FF00FF)));
+    CHECK(!style_define(st, HUD_STR("text"), HUD_STR("")));
+    CHECK(!style_value(st, HUD_KEY_BORDER, hud_number(0x00FF00FF)));
+    CHECK(!style_value(st, HUD_KEY_BORDER_WIDTH, hud_number(1)));
+    hud_str at;
+    CHECK(!style_sheet_end(st, &at));
+    paint_begin(p, 2);
+    primitives_draw_cutting_box(s, st, &surface, p, place(panel, (hud_rect){1, 2, 30, 40}), 0);
+    d = paint_list(p, &count);
+    CHECK(count == 2 && d[1].color == 0x00FF00FF);
+    hud_handle text = store_create(s, window, HUD_NO_HANDLE, HUD_PRIMITIVE_TYPES + 1, HUD_STR(""));
+    store_set(s, text, HUD_KEY_TEXT, hud_string(HUD_STR("Hi")));
+    d = draw(true, text, &count);
+    CHECK(count > 0 && d[0].kind == HUD_DRAW_GLYPH);
+    style_rollback(st);
+
+    /* A text size, a heading's padding, and a divider's color, for the
+       divider lines of docks too. */
+    style_begin(st);
+    style_with("text", HUD_KEY_SIZE, 30);
+    float w, h;
+    primitives_measure(s, st, engine, images, text, 1, &w, &h);
+    CHECK(h == text_measure(engine, HUD_STR("Hi"), 30).line_height);
+    style_with("heading", HUD_KEY_PADDING, 2);
+    hud_handle heading = store_create(s, window, HUD_NO_HANDLE, HUD_PRIMITIVE_TYPES + 2, HUD_STR(""));
+    store_set(s, heading, HUD_KEY_TEXT, hud_string(HUD_STR("Hi")));
+    d = draw(true, heading, &count);
+    CHECK(is_text(d, count, (hud_rect){3, 4, 26, 36}, "Hi", 20, PRIMITIVES_TEXT_COLOR));
+    style_with("divider", HUD_KEY_COLOR, 0x0000FF40);
+    hud_handle divider = store_create(s, window, HUD_NO_HANDLE, HUD_PRIMITIVE_TYPES + 3, HUD_STR(""));
+    d = draw(true, divider, &count);
+    CHECK(count == 1 && d->color == 0x0000FF40);
+    paint_begin(p, 2);
+    primitives_draw_line(st, p, (hud_rect){1, 2, 30, 40});
+    d = paint_list(p, &count);
+    CHECK(count == 1 && d->color == 0x0000FF40);
+    style_rollback(st);
     store_delete(s, window);
 }
 
@@ -670,6 +806,7 @@ int main(void)
     test_types();
 
     s = store_new();
+    st = style_new();
     p = paint_new();
     engine = text_new();
     images = image_library_new();
@@ -685,9 +822,11 @@ int main(void)
     test_draw_cutting_shadow();
     test_draw_cut();
     test_image();
+    test_borders_and_styles();
     image_library_free(images);
     text_free(engine);
     paint_free(p);
+    style_free(st);
     store_free(s);
     return 0;
 }

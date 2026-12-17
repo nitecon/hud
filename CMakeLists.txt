@@ -78,6 +78,7 @@ target_compile_options(yyjson PRIVATE -w)
 hud_module(base)
 hud_module(state)
 hud_module(store)
+hud_module(style store)
 
 # stb_image_write is vendored and unmodified, from
 # https://github.com/nothings/stb at commit 6b5799bae8a1fe3792691ef4b72ae26434c3e799
@@ -244,14 +245,21 @@ set_source_files_properties(src/text/font.c PROPERTIES
   OBJECT_DEPENDS ${inter_font})
 
 hud_module(paint text image)
-hud_module(primitives paint store text image)
-hud_module(widgets primitives store state)
-hud_module(layout widgets primitives store)
+hud_module(primitives paint store style text image)
+hud_module(widgets primitives store state style)
+hud_module(layout widgets primitives store style)
 # These tests read the draw list that their module fills through primitives,
 # and the layout test measures text with an engine of its own.
 target_link_libraries(test_widgets PRIVATE paint text)
 target_link_libraries(test_layout PRIVATE paint text image)
-hud_module(session layout widgets primitives protocol store state)
+hud_module(session layout widgets primitives protocol store state style)
+# hud's own style sheet is copied in by the assembler, as the font is.
+set(hud_sheet ${CMAKE_SOURCE_DIR}/assets/hud.json)
+set_source_files_properties(src/session/session_sheet.c PROPERTIES
+  COMPILE_DEFINITIONS SESSION_SHEET_PATH="${hud_sheet}"
+  OBJECT_DEPENDS ${hud_sheet})
+# Its text must be readable on what it is drawn on, in both themes.
+add_test(NAME hud_sheet COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tests/sheet_test.py)
 
 hud_module(input store state)
 hud_module(animation)
@@ -294,7 +302,7 @@ if(APPLE)
   set_tests_properties(macos PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
-hud_module(app session protocol store state layout widgets primitives paint text software image input animation hal)
+hud_module(app session protocol store state style layout widgets primitives paint text software image input animation hal)
 
 add_executable(hud src/main.c)
 target_link_libraries(hud PRIVATE app hal)

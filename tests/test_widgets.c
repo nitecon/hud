@@ -2,6 +2,7 @@
 #include "paint.h"
 #include "state.h"
 #include "store.h"
+#include "style.h"
 #include "test.h"
 #include "text.h"
 
@@ -16,7 +17,7 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("button")));
     CHECK(type->id == 0x200);
     CHECK(type->has_children == true);
-    CHECK(type->property_count == 7);
+    CHECK(type->property_count == 8);
     CHECK(type->event_count == 1);
     CHECK(hud_str_equal(type->properties[0].name, HUD_STR("padding")) && type->properties[0].key == HUD_KEY_PADDING &&
           type->properties[0].kind == HUD_PROPERTY_SIZE);
@@ -32,6 +33,8 @@ static void test_types(void)
           type->properties[5].kind == HUD_PROPERTY_SHADOW);
     CHECK(hud_str_equal(type->properties[6].name, HUD_STR("disabled")) && type->properties[6].key == HUD_KEY_DISABLED &&
           type->properties[6].kind == HUD_PROPERTY_BOOL);
+    CHECK(hud_str_equal(type->properties[7].name, HUD_STR("border")) && type->properties[7].key == HUD_KEY_BORDER &&
+          type->properties[7].kind == HUD_PROPERTY_BORDER);
     CHECK(hud_str_equal(type->events[0].name, HUD_STR("click")) && type->events[0].key == HUD_KEY_ON_CLICK);
     CHECK(type->padding == 10 && type->gap == 10);
 
@@ -73,13 +76,22 @@ static void test_types(void)
 }
 
 static hud_store *s;
+static hud_style *st;
 static hud_paint *p;
+
+/* Places the node as layout would, with the radius and color it has. */
+static hud_placed place(hud_handle node, hud_rect rect)
+{
+    const hud_value *radius = store_get(s, node, HUD_KEY_RADIUS), *color = store_get(s, node, HUD_KEY_COLOR);
+    return (hud_placed){node, rect, HUD_NO_CLIP, radius ? (float)radius->as.number : 0,
+                        color ? (uint32_t)color->as.number : 0x111827FF};
+}
 
 /* Draws one node at scale 2 and returns the list. */
 static const hud_draw *draw(hud_handle node, size_t *count)
 {
     paint_begin(p, 2);
-    CHECK(widgets_draw(s, p, NULL, (hud_placed){node, {1, 2, 30, 40}, HUD_NO_CLIP}, 0.5f));
+    CHECK(widgets_draw(s, st, p, NULL, place(node, (hud_rect){1, 2, 30, 40}), 0.5f));
     return paint_list(p, count);
 }
 
@@ -116,6 +128,33 @@ static void test_draw(void)
     CHECK(count == 2 && d[0].kind == HUD_DRAW_SHADOW && d[0].radius == 8 && is_drawn(d + 1, 1, 8, 0x336699FF));
     store_set(s, button, HUD_KEY_ELEVATION, hud_none());
 
+    /* A border goes over the background, inside the outline. */
+    store_set(s, button, HUD_KEY_BORDER, hud_number(0x00000080));
+    store_set(s, button, HUD_KEY_BORDER_WIDTH, hud_number(1));
+    d = draw(button, &count);
+    CHECK(count == 2 && is_drawn(d, 1, 8, 0x336699FF) && d[1].kind == HUD_DRAW_OUTLINE && d[1].sigma == 2 &&
+          d[1].radius == 8 && d[1].color == 0x00000080 && d[1].rect.width == 60);
+    store_set(s, button, HUD_KEY_BORDER_WIDTH, hud_number(0));
+    draw(button, &count);
+    CHECK(count == 1);
+    store_set(s, button, HUD_KEY_BORDER, hud_none());
+    store_set(s, button, HUD_KEY_BORDER_WIDTH, hud_none());
+
+    /* What the node does not set comes from its styles. */
+    style_begin(st);
+    CHECK(!style_sheet_begin(st, HUD_STR("hud")) && !style_define(st, HUD_STR("button"), HUD_STR("")) &&
+          !style_value(st, HUD_KEY_BACKGROUND, hud_number(0x123456FF)) &&
+          !style_value(st, HUD_KEY_ELEVATION, hud_number(4)));
+    hud_str at;
+    CHECK(!style_sheet_end(st, &at));
+    d = draw(button, &count);
+    CHECK(count == 2 && d[0].kind == HUD_DRAW_SHADOW && is_drawn(d + 1, 1, 8, 0x336699FF));
+    store_set(s, button, HUD_KEY_BACKGROUND, hud_none());
+    d = draw(button, &count);
+    CHECK(count == 2 && is_drawn(d + 1, 1, 8, 0x123456FF));
+    store_set(s, button, HUD_KEY_BACKGROUND, hud_number(0x336699FF));
+    style_rollback(st);
+
     /* Nodes of other modules, and invalid handles, draw nothing. */
     store_set(s, panel, HUD_KEY_BACKGROUND, hud_number(0x336699FF));
     store_set(s, box, HUD_KEY_BACKGROUND, hud_number(0x336699FF));
@@ -145,7 +184,7 @@ static void add_buttons(void)
 {
     buttons_window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("b"));
     buttons = store_create(s, buttons_window, HUD_NO_HANDLE, HUD_WIDGET_TYPES + 1, HUD_STR(""));
-    buttons_placed = (hud_placed){buttons, {100, 0, 138, 32}, HUD_NO_CLIP};
+    buttons_placed = (hud_placed){buttons, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0x111827FF};
 }
 
 static void test_window_buttons_parts(void)
@@ -169,7 +208,7 @@ static void test_window_buttons_parts(void)
     CHECK(widgets_part_at(s, buttons_placed, 191.9f, 10) == WIDGETS_MAXIMIZE);
     CHECK(widgets_part_at(s, buttons_placed, 192, 10) == WIDGETS_CLOSE);
     CHECK(widgets_part_at(s, buttons_placed, 237.9f, 10) == WIDGETS_CLOSE);
-    hud_placed wide = {buttons, {0, 0, 300, 50}, HUD_NO_CLIP};
+    hud_placed wide = {buttons, {0, 0, 300, 50}, HUD_NO_CLIP, 0, 0};
     CHECK(widgets_part_at(s, wide, 99, 49) == WIDGETS_MINIMIZE && widgets_part_at(s, wide, 100, 0) == WIDGETS_MAXIMIZE &&
           widgets_part_at(s, wide, 299, 0) == WIDGETS_CLOSE);
 
@@ -178,8 +217,8 @@ static void test_window_buttons_parts(void)
     CHECK(widgets_part_at(s, buttons_placed, 238, 10) == WIDGETS_NO_PART);
     CHECK(widgets_part_at(s, buttons_placed, 150, 32) == WIDGETS_NO_PART);
     CHECK(widgets_part_at(s, buttons_placed, 150, -1) == WIDGETS_NO_PART);
-    CHECK(widgets_part_at(s, (hud_placed){button, {100, 0, 138, 32}, HUD_NO_CLIP}, 150, 10) == WIDGETS_NO_PART);
-    CHECK(widgets_part_at(s, (hud_placed){HUD_NO_HANDLE, {100, 0, 138, 32}, HUD_NO_CLIP}, 150, 10) == WIDGETS_NO_PART);
+    CHECK(widgets_part_at(s, (hud_placed){button, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0}, 150, 10) == WIDGETS_NO_PART);
+    CHECK(widgets_part_at(s, (hud_placed){HUD_NO_HANDLE, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0}, 150, 10) == WIDGETS_NO_PART);
     store_delete(s, buttons_window);
 }
 
@@ -232,7 +271,7 @@ static void test_window_buttons_pointer(void)
 
     /* Other nodes in the list are left alone. */
     hud_handle button = store_create(s, buttons_window, HUD_NO_HANDLE, HUD_WIDGET_TYPES + 0, HUD_STR(""));
-    hud_placed list[] = {{button, {100, 0, 138, 32}, HUD_NO_CLIP}};
+    hud_placed list[] = {{button, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0}};
     store_set(s, button, HUD_KEY_WIDGET_STATE, hud_number(WIDGET_PRESSED));
     CHECK(widgets_pointer(s, list, 1, 120, 10, button) == WIDGETS_NO_PART);
     CHECK(!store_get(s, button, HUD_KEY_WIDGET_PART));
@@ -242,7 +281,7 @@ static void test_window_buttons_pointer(void)
 static const hud_draw *draw_buttons(size_t *count)
 {
     paint_begin(p, 1);
-    CHECK(widgets_draw(s, p, engine, buttons_placed, 1));
+    CHECK(widgets_draw(s, st, p, engine, place(buttons, buttons_placed.rect), 1));
     return paint_list(p, count);
 }
 
@@ -258,7 +297,7 @@ static void test_window_buttons_draw(void)
     const hud_draw *d;
     add_buttons();
 
-    /* A line, a square and a glyph, in the text color, centred in their parts. */
+    /* A line, a square and a glyph, in the color placed, centred in their parts. */
     d = draw_buttons(&count);
     CHECK(count >= 6);
     CHECK(is_rect(d, 118, 16, 10, 1, 0x111827FF));
@@ -272,7 +311,7 @@ static void test_window_buttons_draw(void)
 
     /* Lines as thick as given. */
     paint_begin(p, 2);
-    CHECK(widgets_draw(s, p, engine, buttons_placed, 1));
+    CHECK(widgets_draw(s, st, p, engine, buttons_placed, 1));
     d = paint_list(p, &count);
     CHECK(is_rect(d, 236, 31, 20, 2, 0x111827FF));
 
@@ -319,7 +358,7 @@ static void test_window_buttons_draw(void)
         text_place(engine, HUD_STR("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"), (float)size, 1,
                    &glyphs, &placed_count);
     paint_begin(p, 1);
-    CHECK(!widgets_draw(s, p, engine, buttons_placed, 1));
+    CHECK(!widgets_draw(s, st, p, engine, buttons_placed, 1));
     text_clear_atlas(engine);
     store_delete(s, buttons_window);
 }
@@ -360,6 +399,7 @@ int main(void)
     test_types();
 
     s = store_new();
+    st = style_new();
     p = paint_new();
     test_draw();
     engine = text_new();
@@ -369,6 +409,7 @@ int main(void)
     test_system_buttons();
     text_free(engine);
     paint_free(p);
+    style_free(st);
     store_free(s);
     return 0;
 }

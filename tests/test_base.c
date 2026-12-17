@@ -76,6 +76,21 @@ int main(void)
     property = hud_find_property(&bare, HUD_STR("drag_files"));
     CHECK(property && property->key == HUD_KEY_DRAG_FILES && property->kind == HUD_PROPERTY_PATHS);
     CHECK(!hud_find_property(&bare, HUD_STR("drop_between")));
+    /* Every type may name a style. */
+    property = hud_find_property(&bare, HUD_STR("style"));
+    CHECK(property && property->key == HUD_KEY_STYLE && property->kind == HUD_PROPERTY_STYLE);
+    /* Keys by type: the common ones, its own, and those a shadow or border also sets. */
+    static const hud_property surface[] = {
+        {HUD_STR("shadow"), HUD_KEY_SHADOW, HUD_PROPERTY_SHADOW},
+        {HUD_STR("border"), HUD_KEY_BORDER, HUD_PROPERTY_BORDER},
+    };
+    const hud_type boxed = {.id = 3, .name = HUD_STR("boxed"), .properties = surface, .property_count = 2};
+    CHECK(hud_has_key(&bare, HUD_KEY_MARGIN) && hud_has_key(&bare, HUD_KEY_OPACITY) && hud_has_key(&bare, HUD_KEY_STYLE));
+    CHECK(!hud_has_key(&bare, HUD_KEY_PADDING) && hud_has_key(&full, HUD_KEY_PADDING));
+    CHECK(!hud_has_key(&bare, HUD_KEY_SHADOW_X) && !hud_has_key(&bare, HUD_KEY_BORDER_WIDTH));
+    CHECK(hud_has_key(&boxed, HUD_KEY_SHADOW_Y) && hud_has_key(&boxed, HUD_KEY_SHADOW_BLUR) &&
+          hud_has_key(&boxed, HUD_KEY_BORDER) && hud_has_key(&boxed, HUD_KEY_BORDER_WIDTH));
+    CHECK(!hud_has_key(&boxed, HUD_KEY_COLOR));
     property = hud_find_property(&full, HUD_STR("padding"));
     CHECK(property && property->key == HUD_KEY_PADDING);
     CHECK(!hud_find_property(&bare, HUD_STR("padding")));

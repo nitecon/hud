@@ -72,7 +72,7 @@ static void check(int at, const char *input, const char *want)
 #define CHECK_RUN(input, want) check(__LINE__, input, want)
 
 #define INIT "{'jsonrpc':'2.0','id':1,'method':'hud.initialize','params':{'protocol':1,'app':{'id':'a','name':'A'}}}\n"
-#define INIT_REPLY "{'jsonrpc':'2.0','id':1,'result':{'protocol':1,'version':'" HUD_VERSION "'}}\n"
+#define INIT_REPLY "{'jsonrpc':'2.0','id':1,'result':{'protocol':1,'version':'" HUD_VERSION "','theme':'light'}}\n"
 #define OPEN "{'jsonrpc':'2.0','id':2,'method':'window.open','params':{'window':'main','title':'M','width':480,'height':320}}\n"
 #define OPEN_REPLY "{'jsonrpc':'2.0','id':2,'result':{'revision':4}}\n"
 
@@ -2029,7 +2029,7 @@ static void test_assets(void)
               PARAMS_ERROR(9, "path: the SVG cannot be read")
               PARAMS_ERROR(10, "path: the file is larger than 4 MB")
               PARAMS_ERROR(11, "path: must be an absolute path")
-              PARAMS_ERROR(12, "type: must be \\'image\\', the only type of asset there is yet")
+              PARAMS_ERROR(12, "type: must be \\'image\\' or \\'style\\'")
               PARAMS_ERROR(13, "name: no image of this name is loaded"));
 
     /* A node shows its image once it is loaded, a failed load changes
@@ -2121,6 +2121,24 @@ static void test_platform_assets(void)
     CHECK(dark > 20);
 }
 
+/* Every window is painted again when the theme or a style sheet changes,
+   but not after a change that fails. */
+static void test_platform_style(void)
+{
+    static const step steps[] = {
+        INPUT(INIT WINDOW("a", 10, 10)),
+        INPUT(WINDOW("b", 20, 10)),
+        INPUT("{'jsonrpc':'2.0','id':3,'method':'style.set','params':{'theme':'dark'}}\n"),
+        INPUT("{'jsonrpc':'2.0','id':4,'method':'style.set','params':{'theme':'dim'}}\n"),
+        INPUT("{'jsonrpc':'2.0','id':5,'method':'asset.load','params':{'type':'style','name':'s','sheet':{}}}\n"),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(steps, INIT_REPLY RESULT(2, "{'revision':4}") RESULT(2, "{'revision':4}") RESULT(3, "{}")
+                                PARAMS_ERROR(4, "theme: must be \\'light\\', \\'dark\\' or \\'system\\'")
+                                RESULT(5, "{}")) == 0);
+    CHECK(fake_windows[0].repaints == 2 && fake_windows[1].repaints == 2);
+}
+
 static void test_platform_failures(void)
 {
     /* Reading failed. */
@@ -2187,6 +2205,7 @@ int main(void)
     test_platform_windows();
     test_platform_failures();
     test_platform_assets();
+    test_platform_style();
     for (int i = 0; i < fake_window_count; i++)
         free(fake_windows[i].image);
     return 0;

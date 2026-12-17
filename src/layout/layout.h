@@ -13,6 +13,7 @@
 
 typedef struct hud_layout hud_layout;
 struct hud_store;
+struct hud_style;
 struct hud_paint;
 struct text_engine;
 struct image_library;
@@ -46,12 +47,17 @@ void layout_free(hud_layout *layout); /* NULL is allowed */
    closed, it has no divider and, without an elevation of its own, has 8.
    While closed it has no handle.
 
+   Every value a style can give is asked of style, the window's by
+   style_window_type. Each node is placed with its radius, and the color
+   its own node or style gives it, or else its parent's, the window's, or
+   PRIMITIVES_TEXT_COLOR.
+
    The result does not include the window itself, and is valid until the
    next call. An invalid or empty window gives a count of 0. Text is
    measured with the engine, and images with the library. */
-const hud_placed *layout_arrange(hud_layout *layout, const struct hud_store *store, struct text_engine *engine,
-                                 struct image_library *images, float scale, hud_handle window, bool final,
-                                 size_t *count);
+const hud_placed *layout_arrange(hud_layout *layout, const struct hud_store *store, const struct hud_style *style,
+                                 struct text_engine *engine, struct image_library *images, float scale,
+                                 hud_handle window, bool final, size_t *count);
 
 /* How thick lines are in the last layout_arrange, in logical units: a whole
    number of pixels at its scale, at least one. */
@@ -122,7 +128,8 @@ hud_handle layout_drop_before(const hud_layout *layout, size_t index, float x, f
    its type, and an overlay of another type that is raised to 8 casts that
    shadow. Its children are separate nodes and are
    not drawn here. Draws nothing for an index beyond the list. */
-void layout_draw(const hud_layout *layout, const struct hud_store *store, struct hud_paint *paint, size_t index);
+void layout_draw(const hud_layout *layout, const struct hud_store *store, const struct hud_style *style,
+                 struct hud_paint *paint, size_t index);
 
 /* Draws what goes above node `index` and everything before it: the
    highlight of a handle that is hovered or pressed, after the last node

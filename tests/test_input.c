@@ -15,7 +15,7 @@ static size_t count;
 static hud_handle add(hud_handle parent, uint16_t type, float x, float y, float w, float h)
 {
     hud_handle node = store_create(s, parent, NONE, type, HUD_STR(""));
-    placed[count++] = (hud_placed){node, {x, y, w, h}, HUD_NO_CLIP};
+    placed[count++] = (hud_placed){node, {x, y, w, h}, HUD_NO_CLIP, 0, 0};
     return node;
 }
 
@@ -220,7 +220,7 @@ static void test_cut_off(void)
     count = 0;
     window = store_create(s, NONE, NONE, HUD_WINDOW_TYPE, HUD_STR("main"));
     hud_handle panel = add(window, PANEL, 0, 0, 40, 40);
-    store_set(s, panel, HUD_KEY_RADIUS, hud_number(10));
+    placed[0].radius = 10; /* the panel's, as layout places it */
     hud_handle big = add(panel, BUTTON, -10, -10, 60, 60);
     placed[count - 1].clip = 0;
     hud_handle inner = add(panel, PANEL, 20, 0, 40, 20);
@@ -254,7 +254,7 @@ static void test_cut_off(void)
     SAME(event(INPUT_RELEASE, 35, 5), small);
 
     /* Without a radius, the corners count. */
-    store_set(s, panel, HUD_KEY_RADIUS, hud_none());
+    placed[0].radius = 0;
     SAME(event(INPUT_PRESS, 1, 1), NONE);
     SAME(event(INPUT_RELEASE, 1, 1), big);
     SAME(event(INPUT_PRESS, 39, 1), NONE);
@@ -344,7 +344,7 @@ static void test_hit_cut_off(void)
     count = 0;
     window = store_create(s, NONE, NONE, HUD_WINDOW_TYPE, HUD_STR("main"));
     hud_handle outer = add(window, PANEL, 0, 0, 40, 40);
-    store_set(s, outer, HUD_KEY_RADIUS, hud_number(10));
+    placed[0].radius = 10;
     hud_handle inner = add(outer, PANEL, 0, 0, 40, 40);
     placed[count - 1].clip = 0;
     store_set(s, inner, HUD_KEY_DRAG_WINDOW, hud_bool(true));
@@ -384,7 +384,7 @@ static void test_drag_and_drop(void)
     hud_handle corner = add(list, PANEL, 150, 0, 50, 50);
     placed[count - 1].clip = 0;
     add(window, BOX, 120, 60, 40, 40);
-    store_set(s, list, HUD_KEY_RADIUS, hud_number(20));
+    placed[0].radius = 20;
     set_string(card, HUD_KEY_DRAG, "card", 4);
     set_string(other, HUD_KEY_DRAG, "card", 4);
     set_string(list, HUD_KEY_DROP, "note\0card\0", 10);

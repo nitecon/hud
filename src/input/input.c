@@ -49,13 +49,12 @@ static bool inside(hud_rect r, float x, float y)
 }
 
 /* True if x, y is within the node's rounded outline. */
-static bool inside_outline(const hud_store *store, hud_placed p, float x, float y)
+static bool inside_outline(hud_placed p, float x, float y)
 {
     if (!inside(p.rect, x, y))
         return false;
-    const hud_value *value = store_get(store, p.node, HUD_KEY_RADIUS);
     float half = (p.rect.width < p.rect.height ? p.rect.width : p.rect.height) / 2;
-    float radius = value && value->type == HUD_VALUE_NUMBER ? (float)value->as.number : 0;
+    float radius = p.radius;
     if (radius > half)
         radius = half;
     float left = p.rect.x + radius, right = p.rect.x + p.rect.width - radius;
@@ -67,13 +66,13 @@ static bool inside_outline(const hud_store *store, hud_placed p, float x, float 
 
 /* The index of the topmost node at x, y, or count if there is none. A node
    counts only where its cutting ancestors leave it visible. */
-static size_t topmost(const hud_store *store, const hud_placed *placed, size_t count, float x, float y)
+static size_t topmost(const hud_placed *placed, size_t count, float x, float y)
 {
     for (size_t i = count; i-- > 0;) {
         if (!inside(placed[i].rect, x, y))
             continue;
         size_t clip = placed[i].clip;
-        while (clip != HUD_NO_CLIP && inside_outline(store, placed[clip], x, y))
+        while (clip != HUD_NO_CLIP && inside_outline(placed[clip], x, y))
             clip = placed[clip].clip;
         if (clip == HUD_NO_CLIP)
             return i;
@@ -98,7 +97,7 @@ static bool is_source(const hud_store *store, hud_handle node)
 static hud_handle find(const hud_store *store, const hud_placed *placed, size_t count, float x, float y,
                        bool drag_window)
 {
-    size_t i = topmost(store, placed, count, x, y);
+    size_t i = topmost(placed, count, x, y);
     if (i == count)
         return HUD_NO_HANDLE;
     for (hud_handle node = placed[i].node; store_exists(store, node); node = store_parent(store, node))
@@ -116,7 +115,7 @@ hud_handle input_hit(const hud_store *store, const hud_placed *placed, size_t co
 
 hud_handle input_drag_source(const hud_store *store, const hud_placed *placed, size_t count, float x, float y)
 {
-    size_t i = topmost(store, placed, count, x, y);
+    size_t i = topmost(placed, count, x, y);
     for (hud_handle node = i < count ? placed[i].node : HUD_NO_HANDLE; store_exists(store, node);
          node = store_parent(store, node))
         if (is_source(store, node))
@@ -142,7 +141,7 @@ static bool accepts(const hud_value *kinds, hud_str kind)
 hud_handle input_drop_target(const hud_store *store, const hud_placed *placed, size_t count, float x, float y,
                              hud_str kind, hud_handle source)
 {
-    size_t i = topmost(store, placed, count, x, y);
+    size_t i = topmost(placed, count, x, y);
     if (!kind.len || i == count)
         return HUD_NO_HANDLE;
     /* Up to the source, if the pointer is within it, and on from there. */

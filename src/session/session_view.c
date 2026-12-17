@@ -30,8 +30,7 @@ static const hud_type *type_of(const hud_store *store, hud_handle node)
     return type;
 }
 
-/* "#RRGGBB" or "#RRGGBBAA" to 0xRRGGBBAA. */
-static bool parse_color(hud_str text, uint32_t *color)
+bool session_parse_color(hud_str text, uint32_t *color)
 {
     uint32_t value = 0;
 
@@ -82,7 +81,7 @@ static bool is_position(hud_value v)
 }
 
 #define POSITION "must be a number from -1000000 to 1000000"
-#define COLOR "must be a color, \"#RRGGBB\" or \"#RRGGBBAA\""
+#define COLOR "must be a color, \"#RRGGBB\" or \"#RRGGBBAA\", or a token, \"$name\""
 #define PATH "must be an absolute path"
 
 /* The names of the hud_area, hud_open_as and hud_open_on values, in order. */
@@ -112,24 +111,45 @@ static bool cannot_have_children(hud_session *s, const hud_type *type)
     return false;
 }
 
-/* Nodes */
+/* Properties */
 
-/* Sets a shadow from the host: an object with x, y, blur and color, false
-   for none, or null to remove what was set. The path names it. */
-static bool set_shadow(hud_session *s, hud_handle node, const protocol_json *json)
+/* Reads a color, or "$" and the name of a token, which is kept as its
+   name. The path names it. */
+static bool parse_color_value(hud_session *s, hud_value value, hud_value *out)
+{
+    uint32_t color;
+    if (value.type == HUD_VALUE_STRING && value.as.string.len > 1 && value.as.string.data[0] == '$') {
+        hud_str name = {value.as.string.data + 1, value.as.string.len - 1};
+        if (!style_has_token(s->style, name))
+            return session_fail_quoted(s, "unknown token ", value.as.string);
+        *out = hud_string(name);
+        return true;
+    }
+    if (value.type != HUD_VALUE_STRING || !session_parse_color(value.as.string, &color))
+        return session_fail(s, COLOR);
+    *out = hud_number(color);
+    return true;
+}
+
+/* Reads a color member of an object. The path names the object. */
+static bool color_member(hud_session *s, const protocol_json *json, const char *name, hud_value *out)
+{
+    size_t mark;
+    const protocol_json *member = session_enter(s, json, name, &mark);
+    bool ok = member ? parse_color_value(s, protocol_scalar(member), out) : session_fail(s, "required");
+    session_path_pop(s, mark);
+    return ok;
+}
+
+/* Reads a shadow: an object with x, y, blur and color, or false for none. */
+static bool parse_shadow(hud_session *s, const protocol_json *json, session_value *values)
 {
     static const char *const members[] = {"x", "y", "blur", "color", NULL};
-    static const hud_key keys[] = {HUD_KEY_SHADOW_X, HUD_KEY_SHADOW_Y, HUD_KEY_SHADOW_BLUR};
-    hud_value value = protocol_scalar(json), x = hud_none(), y = hud_none(), blur = hud_none(), color = hud_none();
-    uint32_t rgba;
+    hud_value value = protocol_scalar(json), x = hud_none(), y = hud_none(), blur = hud_none(), color;
 
-    if (protocol_kind_of(json) == PROTOCOL_SCALAR && (value.type == HUD_VALUE_NONE || value.type == HUD_VALUE_BOOL)) {
-        if (value.type == HUD_VALUE_BOOL && value.as.boolean)
-            return session_fail(s, "must be an object with x, y, blur and color, false or null");
+    if (protocol_kind_of(json) == PROTOCOL_SCALAR && value.type == HUD_VALUE_BOOL && !value.as.boolean) {
         /* false is a shadow with no color, so none shows. */
-        store_set(s->store, node, HUD_KEY_SHADOW, value.type == HUD_VALUE_BOOL ? hud_number(0) : hud_none());
-        for (size_t i = 0; i < sizeof keys / sizeof *keys; i++)
-            store_set(s->store, node, (uint16_t)keys[i], hud_none());
+        values[0].value = hud_number(0);
         return true;
     }
     if (protocol_kind_of(json) != PROTOCOL_OBJECT)
@@ -138,16 +158,29 @@ static bool set_shadow(hud_session *s, hud_handle node, const protocol_json *jso
         !session_scalar_member(s, json, "x", true, is_position, POSITION, &x) ||
         !session_scalar_member(s, json, "y", true, is_position, POSITION, &y) ||
         !session_scalar_member(s, json, "blur", true, session_is_size, SESSION_SIZE, &blur) ||
-        !session_scalar_member(s, json, "color", true, session_is_string, COLOR, &color))
+        !color_member(s, json, "color", &color))
         return false;
-    if (!parse_color(color.as.string, &rgba)) {
-        session_path_key(s, HUD_STR("color"));
-        return session_fail(s, COLOR);
-    }
-    store_set(s->store, node, HUD_KEY_SHADOW, hud_number(rgba));
-    store_set(s->store, node, HUD_KEY_SHADOW_X, x);
-    store_set(s->store, node, HUD_KEY_SHADOW_Y, y);
-    store_set(s->store, node, HUD_KEY_SHADOW_BLUR, blur);
+    values[0].value = color;
+    values[1].value = x;
+    values[2].value = y;
+    values[3].value = blur;
+    return true;
+}
+
+/* Reads a border: an object with width and color. */
+static bool parse_border(hud_session *s, const protocol_json *json, session_value *values)
+{
+    static const char *const members[] = {"width", "color", NULL};
+    hud_value width = hud_none(), color;
+
+    if (protocol_kind_of(json) != PROTOCOL_OBJECT)
+        return session_fail(s, "must be an object with width and color, or null");
+    if (!session_only_members(s, json, members) ||
+        !session_scalar_member(s, json, "width", true, session_is_size, SESSION_SIZE, &width) ||
+        !color_member(s, json, "color", &color))
+        return false;
+    values[0].value = color;
+    values[1].value = width;
     return true;
 }
 
@@ -189,23 +222,17 @@ bool session_check_path(hud_session *s, hud_value value)
     return true;
 }
 
-/* Sets a list from the host: the kinds a node accepts, or the paths of the
-   files it drags, or removes it for null. They are kept as one string, each
-   followed by a NUL byte. The path names it. */
-static bool set_list(hud_session *s, hud_handle node, const hud_property *property, const protocol_json *json)
+/* Reads a list: the kinds a node accepts, or the paths of the files it
+   drags. They are kept as one string, each followed by a NUL byte. */
+static bool parse_list(hud_session *s, const hud_property *property, const protocol_json *json, hud_value *out)
 {
     bool paths = property->kind == HUD_PROPERTY_PATHS;
-    if (protocol_kind_of(json) == PROTOCOL_SCALAR && protocol_scalar(json).type == HUD_VALUE_NONE) {
-        store_set(s->store, node, (uint16_t)property->key, hud_none());
-        return true;
-    }
     protocol_iterator items = protocol_iterate(json);
     if (protocol_kind_of(json) != PROTOCOL_ARRAY || (paths && !items.remaining))
         return session_fail(s, paths ? "must be a list of one or more absolute paths, or null"
                                      : "must be a list of kinds, or null");
     hud_str key;
     const protocol_json *item;
-    char *list = NULL;
     size_t len = 0;
     bool ok = true;
     for (size_t i = 0; ok && protocol_next(&items, &key, &item); i++) {
@@ -216,26 +243,111 @@ static bool set_list(hud_session *s, hud_handle node, const hud_property *proper
         else
             ok = paths ? session_check_path(s, value) : check_kind(s, value, true);
         if (ok) {
-            list = hud_realloc(list, len + value.as.string.len + 1, 1);
-            memcpy(list + len, value.as.string.data, value.as.string.len);
+            if (len + value.as.string.len + 1 > s->list_capacity) {
+                s->list_capacity = 2 * (len + value.as.string.len + 1);
+                s->list = hud_realloc(s->list, s->list_capacity, 1);
+            }
+            memcpy(s->list + len, value.as.string.data, value.as.string.len);
             len += value.as.string.len;
-            list[len++] = 0;
+            s->list[len++] = 0;
         }
         session_path_pop(s, mark);
     }
-    if (ok)
-        store_set(s->store, node, (uint16_t)property->key, hud_string((hud_str){list ? list : "", len}));
-    free(list);
+    *out = hud_string((hud_str){len ? s->list : "", len});
     return ok;
 }
+
+bool session_parse_property(hud_session *s, const hud_property *property, const protocol_json *json,
+                            session_value *values, size_t *count)
+{
+    hud_value value = protocol_scalar(json);
+
+    /* The keys it sets, each none until read. */
+    *count = property->kind == HUD_PROPERTY_SHADOW ? 4 : property->kind == HUD_PROPERTY_BORDER ? 2 : 1;
+    for (size_t i = 0; i < *count; i++)
+        values[i] = (session_value){(uint16_t)((size_t)property->key + i), hud_none()};
+    if (protocol_kind_of(json) == PROTOCOL_SCALAR && value.type == HUD_VALUE_NONE)
+        return true; /* null restores the default */
+
+    switch (property->kind) {
+    case HUD_PROPERTY_BOOL:
+        if (value.type != HUD_VALUE_BOOL)
+            return session_fail(s, "must be true or false");
+        break;
+    case HUD_PROPERTY_SIZE:
+        if (!session_is_size(value))
+            return session_fail(s, SESSION_SIZE);
+        break;
+    case HUD_PROPERTY_POSITION:
+        if (!is_position(value))
+            return session_fail(s, POSITION);
+        break;
+    case HUD_PROPERTY_ELEVATION:
+        if (value.type != HUD_VALUE_NUMBER || !(value.as.number >= -(double)HUD_MAX_ELEVATION) ||
+            !(value.as.number <= (double)HUD_MAX_ELEVATION))
+            return session_fail(s, "must be a number from -24 to 24");
+        break;
+    case HUD_PROPERTY_COLOR:
+        if (!parse_color_value(s, value, &value))
+            return false;
+        break;
+    case HUD_PROPERTY_STRING:
+        if (value.type != HUD_VALUE_STRING)
+            return session_fail(s, "must be a string");
+        break;
+    case HUD_PROPERTY_NAME:
+        if (!session_is_name(value))
+            return session_fail(s, SESSION_NAME);
+        break;
+    case HUD_PROPERTY_OPACITY:
+        if (value.type != HUD_VALUE_NUMBER || !(value.as.number >= 0) || !(value.as.number <= 1))
+            return session_fail(s, "must be a number from 0 to 1");
+        break;
+    case HUD_PROPERTY_KIND:
+        if (!check_kind(s, value, false))
+            return false;
+        break;
+    case HUD_PROPERTY_KINDS:
+    case HUD_PROPERTY_PATHS:
+        if (!parse_list(s, property, json, &value))
+            return false;
+        break;
+    case HUD_PROPERTY_AREA:
+        if (!parse_name(value, area_names, sizeof area_names / sizeof *area_names, &value))
+            return session_fail(s, "must be \"top\", \"bottom\", \"left\", \"right\" or \"center\"");
+        break;
+    case HUD_PROPERTY_OPEN_AS:
+        if (!parse_name(value, open_as_names, sizeof open_as_names / sizeof *open_as_names, &value))
+            return session_fail(s, "must be \"displace\" or \"overlay\"");
+        break;
+    case HUD_PROPERTY_OPEN_ON:
+        if (!parse_name(value, open_on_names, sizeof open_on_names / sizeof *open_on_names, &value))
+            return session_fail(s, "must be \"host\" or \"hover\"");
+        break;
+    case HUD_PROPERTY_STYLE:
+        if (!session_is_name(value))
+            return session_fail(s, SESSION_NAME);
+        if (!style_has_style(s->style, value.as.string))
+            return session_fail_quoted(s, "unknown style ", value.as.string);
+        break;
+    case HUD_PROPERTY_SHADOW:
+        return parse_shadow(s, json, values);
+    case HUD_PROPERTY_BORDER:
+        return parse_border(s, json, values);
+    }
+    values[0].value = value;
+    return true;
+}
+
+/* Nodes */
 
 /* Sets a property from the host. The path names it. */
 static bool set_property(hud_session *s, const hud_type *type, hud_handle node, hud_str name,
                          const protocol_json *json)
 {
     const hud_property *property = hud_find_property(type, name);
-    hud_value value = protocol_scalar(json);
-    uint32_t color;
+    session_value values[SESSION_MAX_KEYS];
+    size_t count;
 
     if (!property) {
         session_fail(s, "not a property of ");
@@ -246,75 +358,15 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
         return session_fail(s, "needs the parent to be a dock");
     if ((property->key == HUD_KEY_X || property->key == HUD_KEY_Y) && !is_canvas(s->store, store_parent(s->store, node)))
         return session_fail(s, "needs the parent to be a canvas");
-    if (property->kind == HUD_PROPERTY_SHADOW)
-        return set_shadow(s, node, json);
-
-    /* null restores the default. */
-    bool is_null = protocol_kind_of(json) == PROTOCOL_SCALAR && value.type == HUD_VALUE_NONE;
     /* A drop event names its source and target by ID. */
+    bool is_null = protocol_kind_of(json) == PROTOCOL_SCALAR && protocol_scalar(json).type == HUD_VALUE_NONE;
     if ((property->key == HUD_KEY_DRAG || property->key == HUD_KEY_DROP) && !is_null && !store_id(s->store, node).len)
         return session_fail(s, "needs the node to have an id");
-    if (property->kind == HUD_PROPERTY_KINDS || property->kind == HUD_PROPERTY_PATHS)
-        return set_list(s, node, property, json);
-    if (!is_null) {
-        switch (property->kind) {
-        case HUD_PROPERTY_BOOL:
-            if (value.type != HUD_VALUE_BOOL)
-                return session_fail(s, "must be true or false");
-            break;
-        case HUD_PROPERTY_SIZE:
-            if (!session_is_size(value))
-                return session_fail(s, SESSION_SIZE);
-            break;
-        case HUD_PROPERTY_POSITION:
-            if (!is_position(value))
-                return session_fail(s, POSITION);
-            break;
-        case HUD_PROPERTY_ELEVATION:
-            if (value.type != HUD_VALUE_NUMBER || !(value.as.number >= -(double)HUD_MAX_ELEVATION) ||
-                !(value.as.number <= (double)HUD_MAX_ELEVATION))
-                return session_fail(s, "must be a number from -24 to 24");
-            break;
-        case HUD_PROPERTY_COLOR:
-            if (value.type != HUD_VALUE_STRING || !parse_color(value.as.string, &color))
-                return session_fail(s, COLOR);
-            value = hud_number(color);
-            break;
-        case HUD_PROPERTY_STRING:
-            if (value.type != HUD_VALUE_STRING)
-                return session_fail(s, "must be a string");
-            break;
-        case HUD_PROPERTY_NAME:
-            if (!session_is_name(value))
-                return session_fail(s, SESSION_NAME);
-            break;
-        case HUD_PROPERTY_OPACITY:
-            if (value.type != HUD_VALUE_NUMBER || !(value.as.number >= 0) || !(value.as.number <= 1))
-                return session_fail(s, "must be a number from 0 to 1");
-            break;
-        case HUD_PROPERTY_KIND:
-            if (!check_kind(s, value, false))
-                return false;
-            break;
-        case HUD_PROPERTY_AREA:
-            if (!parse_name(value, area_names, sizeof area_names / sizeof *area_names, &value))
-                return session_fail(s, "must be \"top\", \"bottom\", \"left\", \"right\" or \"center\"");
-            break;
-        case HUD_PROPERTY_OPEN_AS:
-            if (!parse_name(value, open_as_names, sizeof open_as_names / sizeof *open_as_names, &value))
-                return session_fail(s, "must be \"displace\" or \"overlay\"");
-            break;
-        case HUD_PROPERTY_OPEN_ON:
-            if (!parse_name(value, open_on_names, sizeof open_on_names / sizeof *open_on_names, &value))
-                return session_fail(s, "must be \"host\" or \"hover\"");
-            break;
-        case HUD_PROPERTY_SHADOW:
-        case HUD_PROPERTY_KINDS:
-        case HUD_PROPERTY_PATHS:
-            break; /* set above */
-        }
-    }
-    store_set(s->store, node, (uint16_t)property->key, value);
+    if (!session_parse_property(s, property, json, values, &count))
+        return false;
+    for (size_t i = 0; i < count; i++)
+        store_set(s->store, node, values[i].key, values[i].value);
+
     /* Setting the size a section is resized along replaces the user's. */
     const hud_value *area = store_get(s->store, node, HUD_KEY_AREA);
     bool vertical = area && (area->as.number == (double)HUD_AREA_TOP || area->as.number == (double)HUD_AREA_BOTTOM);

@@ -140,8 +140,7 @@ static bool draw_symbol(const hud_store *store, struct hud_paint *paint, struct 
 static bool draw_window_buttons(const hud_store *store, struct hud_paint *paint, struct text_engine *engine,
                                 hud_placed placed, float line)
 {
-    const hud_value *value = store_get(store, placed.node, HUD_KEY_COLOR);
-    uint32_t color = value && value->type == HUD_VALUE_NUMBER ? (uint32_t)value->as.number : PRIMITIVES_TEXT_COLOR;
+    uint32_t color = placed.color;
     int kept = number(store, placed.node, HUD_KEY_WIDGET_PART);
     hud_rect r = placed.rect;
     float width = r.width / 3;
@@ -166,12 +165,12 @@ static bool draw_window_buttons(const hud_store *store, struct hud_paint *paint,
     return complete;
 }
 
-bool widgets_draw(const hud_store *store, struct hud_paint *paint, struct text_engine *engine, hud_placed placed,
-                  float line)
+bool widgets_draw(const hud_store *store, const struct hud_style *style, struct hud_paint *paint,
+                  struct text_engine *engine, hud_placed placed, float line)
 {
     uint16_t type = store_type(store, placed.node);
     if (type == widgets_button_type.id)
-        primitives_draw_box(store, paint, placed);
+        primitives_draw_box(store, style, &widgets_button_type, paint, placed);
     if (type == widgets_window_buttons_type.id && system_buttons(store, placed.node) == 0)
         return draw_window_buttons(store, paint, engine, placed, line);
     return true;

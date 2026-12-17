@@ -441,7 +441,7 @@ A style is a named set of visual properties. Styles live in style sheets, which 
 1. The node itself
 2. The node's `style`, including what it extends
 3. The style named after the node's type, in the sheet in use
-4. The style named after the node's type, in `hud`
+4. The style named after the node's type, in `hud`, with any of its tokens that the sheet in use replaces. Importing `hud` and changing only its `accent` therefore re-themes every default
 5. The type's own default, such as its spacing ([§7.2](#72-measuring-and-arranging))
 
 Within 2 to 4, a state's value comes before the plain one. That is the whole rule. There are no selectors, specificity or cascade.

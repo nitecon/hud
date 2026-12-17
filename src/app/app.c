@@ -86,10 +86,10 @@ static bool paint_nodes(app *a, const hud_placed *placed, size_t from, size_t to
         paint_node(a->paint, placed, i);
         if (i == faded)
             paint_fade(a->paint, opacity, layout_end(a->layout, i));
-        layout_draw(a->layout, a->store, a->paint, i);
-        if (!widgets_draw(a->store, a->paint, a->text, placed[i], layout_line(a->layout)))
+        layout_draw(a->layout, a->store, a->style, a->paint, i);
+        if (!widgets_draw(a->store, a->style, a->paint, a->text, placed[i], layout_line(a->layout)))
             complete = false;
-        if (!primitives_draw(a->store, a->paint, a->text, a->images, placed[i]))
+        if (!primitives_draw(a->store, a->style, a->paint, a->text, a->images, placed[i]))
             complete = false;
         layout_draw_after(a->layout, a->paint, i);
     }
@@ -132,7 +132,7 @@ static bool paint_window(app *a, const app_window *w, const hud_placed *placed, 
     if (drop.index < count && drop.between)
         primitives_draw_drop_line(a->paint, placed, drop.index, drop.line);
     else if (drop.index < count)
-        primitives_draw_drop_target(a->store, a->paint, placed, drop.index);
+        primitives_draw_drop_target(a->paint, placed, drop.index);
     if (over)
         return complete;
     return paint_dragged(a, w, placed, count, source, w->x, w->y) && complete;
@@ -141,7 +141,7 @@ static bool paint_window(app *a, const app_window *w, const hud_placed *placed, 
 uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height, bool final,
                    const hud_placed **placed, size_t *node_count)
 {
-    *placed = layout_arrange(a->layout, a->store, a->text, a->images, scale, window, final, node_count);
+    *placed = layout_arrange(a->layout, a->store, a->style, a->text, a->images, scale, window, final, node_count);
     const app_window *w = app_find(a, window);
     /* With the atlas full, the glyphs in the list may be from before the
        clear, so the whole list is painted again into an empty atlas. Then
@@ -157,8 +157,14 @@ uint32_t *app_draw(app *a, hud_handle window, float scale, int width, int height
     const hud_image *images = paint_images(a->paint, &image_count);
     text_atlas atlas = text_get_atlas(a->text);
 
-    /* A transparent window has nothing behind its content. */
-    uint32_t background = store_get(a->store, window, HUD_KEY_TRANSPARENT) ? 0 : 0xFFFFFFFF;
+    /* A transparent window has nothing behind its content, and another the
+       background its style gives it, or white, whose alpha is left out, as
+       nothing is behind it. Pixels are 0xAARRGGBB. */
+    hud_value color = style_get(a->style, a->store, &style_window_type, window, HUD_KEY_BACKGROUND);
+    uint32_t rgba = color.type == HUD_VALUE_NUMBER ? (uint32_t)color.as.number : 0xFFFFFFFF;
+    uint32_t background = rgba >> 8 | 0xFF000000;
+    if (store_get(a->store, window, HUD_KEY_TRANSPARENT))
+        background = 0;
     size_t pixel_count = (size_t)width * (size_t)height;
     uint32_t *pixels = hud_realloc(NULL, pixel_count, sizeof *pixels);
     for (size_t i = 0; i < pixel_count; i++)
@@ -173,7 +179,7 @@ uint32_t *app_drag_picture(app *a, const app_window *w, int *width, int *height,
 {
     size_t count;
     const hud_placed *placed =
-        layout_arrange(a->layout, a->store, a->text, a->images, w->scale, w->node, false, &count);
+        layout_arrange(a->layout, a->store, a->style, a->text, a->images, w->scale, w->node, false, &count);
     size_t source = index_of(placed, count, w->source);
     int full_width = source < count ? w->width : 0, full_height = source < count ? w->height : 0;
     /* As app_draw does when the atlas fills up. */
@@ -335,6 +341,12 @@ const char *app_receive(app *a, hud_str bytes)
             for (size_t i = 0; !problem && a->platform && i < a->window_count; i++)
                 a->platform->window_repaint(a->windows[i].hal);
         }
+        /* And every window follows a change of style. */
+        if (style_revision(a->style) != a->style_revision) {
+            a->style_revision = style_revision(a->style);
+            for (size_t i = 0; a->platform && i < a->window_count; i++)
+                a->platform->window_repaint(a->windows[i].hal);
+        }
         const char *error = app_send(a, reply);
         if (error)
             return error;
@@ -372,13 +384,15 @@ int app_run(FILE *in, FILE *out, const hal_platform *platform)
         .out = out,
         .platform = platform,
         .store = store_new(),
+        .style = style_new(),
         .input = protocol_input_new(),
         .layout = layout_new(),
         .paint = paint_new(),
         .text = text_new(),
         .images = image_library_new(),
     };
-    a.session = session_new(a.store);
+    a.session = session_new(a.store, a.style);
+    a.style_revision = style_revision(a.style);
 
     const char *error = platform ? app_run_platform(&a, in) : serve(&a, in);
     if (error)
@@ -390,6 +404,7 @@ int app_run(FILE *in, FILE *out, const hal_platform *platform)
     layout_free(a.layout);
     protocol_input_free(a.input);
     session_free(a.session);
+    style_free(a.style);
     store_free(a.store);
     return error != NULL;
 }

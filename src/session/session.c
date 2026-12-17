@@ -44,9 +44,68 @@ static void write_revision(hud_session *s, hud_handle window)
     protocol_end_object(s->writer);
 }
 
+static const hud_str theme_names[] = {HUD_STR("light"), HUD_STR("dark")};
+
+/* Sets the sheet in use and the theme, from the members use and theme, if
+   given. "system" means light for now. The path names the object. */
+static bool use_and_theme(hud_session *s, const protocol_json *object)
+{
+    hud_value use = hud_none(), theme = hud_none();
+    if (!session_scalar_member(s, object, "use", false, session_is_name, SESSION_NAME, &use) ||
+        !session_scalar_member(s, object, "theme", false, session_is_string, "must be a string", &theme))
+        return false;
+    if (use.type != HUD_VALUE_NONE && !style_use(s->style, use.as.string)) {
+        session_path_key(s, HUD_STR("use"));
+        return session_fail_quoted(s, "no style sheet is loaded with the name ", use.as.string);
+    }
+    if (theme.type == HUD_VALUE_NONE)
+        return true;
+    if (hud_str_equal(theme.as.string, HUD_STR("system")))
+        theme.as.string = theme_names[STYLE_LIGHT];
+    for (int i = STYLE_LIGHT; i <= STYLE_DARK; i++) {
+        if (hud_str_equal(theme.as.string, theme_names[i])) {
+            style_set_theme(s->style, (style_theme)i);
+            return true;
+        }
+    }
+    session_path_key(s, HUD_STR("theme"));
+    return session_fail(s, "must be \"light\", \"dark\" or \"system\"");
+}
+
+/* Reads the style of hud.initialize: sheets loaded in order, then the sheet
+   in use and the theme. The path names it. */
+static bool initial_style(hud_session *s, const protocol_json *style)
+{
+    static const char *const members[] = {"theme", "sheets", "use", NULL};
+    static const char *const sheet_members[] = {"name", "sheet", NULL};
+    size_t mark;
+
+    if (!session_require(s, style, PROTOCOL_OBJECT) || !session_only_members(s, style, members))
+        return false;
+    const protocol_json *sheets = session_enter(s, style, "sheets", &mark);
+    protocol_iterator items = protocol_iterate(sheets);
+    hud_str key;
+    const protocol_json *item;
+    bool ok = !sheets || session_require(s, sheets, PROTOCOL_ARRAY);
+    for (size_t i = 0; ok && protocol_next(&items, &key, &item); i++) {
+        size_t item_mark = session_path_index(s, i);
+        ok = session_require(s, item, PROTOCOL_OBJECT) && session_only_members(s, item, sheet_members) &&
+             session_load_sheet(s, item, false);
+        session_path_pop(s, item_mark);
+    }
+    session_path_pop(s, mark);
+    return ok && use_and_theme(s, style);
+}
+
+static void write_theme(hud_session *s)
+{
+    protocol_key(s->writer, HUD_STR("theme"));
+    protocol_value(s->writer, hud_string(theme_names[style_get_theme(s->style)]));
+}
+
 static bool initialize(hud_session *s, const protocol_json *params)
 {
-    static const char *const members[] = {"protocol", "app", NULL};
+    static const char *const members[] = {"protocol", "app", "style", NULL};
     static const char *const app_members[] = {"id", "name", NULL};
     hud_value value;
     size_t mark;
@@ -64,11 +123,27 @@ static bool initialize(hud_session *s, const protocol_json *params)
     if (!ok)
         return false;
 
+    const protocol_json *style = session_enter(s, params, "style", &mark);
+    if (style && !initial_style(s, style))
+        return false;
+    session_path_pop(s, mark);
+
     protocol_begin_object(s->writer);
     protocol_key(s->writer, HUD_STR("protocol"));
     protocol_value(s->writer, hud_number(1));
     protocol_key(s->writer, HUD_STR("version"));
     protocol_value(s->writer, hud_string(HUD_STR(HUD_VERSION)));
+    write_theme(s);
+    protocol_end_object(s->writer);
+    return true;
+}
+
+static bool style_set(hud_session *s, const protocol_json *params)
+{
+    static const char *const members[] = {"theme", "use", NULL};
+    if (!session_only_members(s, params, members) || !use_and_theme(s, params))
+        return false;
+    protocol_begin_object(s->writer);
     protocol_end_object(s->writer);
     return true;
 }
@@ -316,20 +391,38 @@ static bool window_snapshot(hud_session *s, const protocol_json *params)
     return true;
 }
 
-/* Checks an asset request, which app then does. */
+/* Loads or unloads a style sheet. */
+static bool style_asset(hud_session *s, const protocol_json *params, bool load)
+{
+    static const char *const load_members[] = {"type", "name", "sheet", NULL};
+    static const char *const unload_members[] = {"type", "name", NULL};
+
+    if (!session_only_members(s, params, load ? load_members : unload_members) ||
+        !(load ? session_load_sheet(s, params, false) : session_unload_sheet(s, params)))
+        return false;
+    protocol_begin_object(s->writer);
+    protocol_end_object(s->writer);
+    return true;
+}
+
+/* Checks an asset request: a style sheet, which is done here, or an image,
+   which app then does. */
 static bool asset(hud_session *s, const protocol_json *params, bool load)
 {
     static const char *const load_members[] = {"type", "name", "path", NULL};
     static const char *const unload_members[] = {"type", "name", NULL};
     hud_value type, name, path = hud_none();
 
-    if (!session_only_members(s, params, load ? load_members : unload_members) ||
-        !session_scalar_member(s, params, "type", true, session_is_string, "must be a string", &type))
+    if (!session_scalar_member(s, params, "type", true, session_is_string, "must be a string", &type))
         return false;
+    if (hud_str_equal(type.as.string, HUD_STR("style")))
+        return style_asset(s, params, load);
     if (!hud_str_equal(type.as.string, HUD_STR("image"))) {
         session_path_key(s, HUD_STR("type"));
-        return session_fail(s, "must be \"image\", the only type of asset there is yet");
+        return session_fail(s, "must be \"image\" or \"style\"");
     }
+    if (!session_only_members(s, params, load ? load_members : unload_members))
+        return false;
     if (!session_scalar_member(s, params, "name", true, session_is_name, SESSION_NAME, &name))
         return false;
     if (name.as.string.len >= 4 && memcmp(name.as.string.data, "hud.", 4) == 0) {
@@ -374,6 +467,7 @@ static const method methods[] = {
     {"window.snapshot", window_snapshot},
     {"asset.load", asset_load},
     {"asset.unload", asset_unload},
+    {"style.set", style_set},
 };
 
 /* Messages */
@@ -410,20 +504,47 @@ static bool handle(hud_session *s, const protocol_message *message, protocol_sta
 
     protocol_begin_result(s->writer, message->id);
     store_begin(s->store);
+    style_begin(s->style);
     bool ok = m->run(s, message->params);
     if (ok) {
         store_commit(s->store);
+        style_commit(s->style);
         s->connection = next;
     } else {
         store_rollback(s->store);
+        style_rollback(s->style);
     }
     return ok;
 }
 
-hud_session *session_new(hud_store *store)
+/* hud's own style sheet, assets/hud.json, from session_hud_sheet up to
+   session_hud_sheet_end, in session_sheet.c. */
+extern const char session_hud_sheet[], session_hud_sheet_end[];
+
+/* Loads hud's own sheet as any other is loaded, from a message that gives it. */
+static void load_hud_sheet(hud_session *s)
+{
+    static const char before[] = "{\"jsonrpc\":\"2.0\",\"method\":\"asset.load\",\"params\":{\"name\":\"hud\",\"sheet\":";
+    static const char after[] = "}}";
+    size_t len = (size_t)(session_hud_sheet_end - session_hud_sheet);
+    char *line = hud_realloc(NULL, sizeof before + len + sizeof after, 1);
+    memcpy(line, before, sizeof before - 1);
+    memcpy(line + sizeof before - 1, session_hud_sheet, len);
+    memcpy(line + sizeof before - 1 + len, after, sizeof after);
+    protocol_message message;
+    protocol_status status = protocol_parse((hud_str){line, sizeof before - 1 + len + sizeof after - 1}, &message);
+    if (status != PROTOCOL_OK || !session_load_sheet(s, message.params, true))
+        fprintf(stderr, "hud: hud's own style sheet: %.*s\n", (int)s->message.len, s->message.data);
+    protocol_message_free(&message);
+    free(line);
+}
+
+hud_session *session_new(hud_store *store, hud_style *style)
 {
     hud_session *s = hud_realloc(NULL, 1, sizeof *s);
-    *s = (hud_session){.store = store, .writer = protocol_writer_new(), .connection = CONNECTION_WAITING};
+    *s = (hud_session){.store = store, .style = style, .writer = protocol_writer_new(),
+                       .connection = CONNECTION_WAITING};
+    load_hud_sheet(s);
     return s;
 }
 
@@ -434,6 +555,7 @@ void session_free(hud_session *s)
     protocol_writer_free(s->writer);
     if (s->asset_pending)
         protocol_message_free(&s->asset_message);
+    free(s->list);
     free(s);
 }
 

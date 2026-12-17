@@ -8,6 +8,7 @@ static const hud_property properties[] = {
     {HUD_STR("elevation"), HUD_KEY_ELEVATION, HUD_PROPERTY_ELEVATION},
     {HUD_STR("shadow"), HUD_KEY_SHADOW, HUD_PROPERTY_SHADOW},
     {HUD_STR("disabled"), HUD_KEY_DISABLED, HUD_PROPERTY_BOOL},
+    {HUD_STR("border"), HUD_KEY_BORDER, HUD_PROPERTY_BORDER},
 };
 
 static const hud_event events[] = {

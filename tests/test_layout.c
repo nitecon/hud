@@ -3,6 +3,7 @@
 #include "paint.h"
 #include "primitives.h"
 #include "store.h"
+#include "style.h"
 #include "test.h"
 #include "text.h"
 
@@ -47,7 +48,8 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("panel")));
     CHECK(type->id == 0x102);
     CHECK(type->has_children == true);
-    CHECK(type->property_count == 6);
+    CHECK(type->property_count == 7);
+    CHECK(hud_str_equal(type->properties[6].name, HUD_STR("border")) && type->properties[6].key == HUD_KEY_BORDER);
     CHECK(type->event_count == 0);
     CHECK(hud_str_equal(type->properties[5].name, HUD_STR("drag_window")) &&
           type->properties[5].key == HUD_KEY_DRAG_WINDOW && type->properties[5].kind == HUD_PROPERTY_BOOL);
@@ -68,7 +70,8 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("dock")));
     CHECK(type->id == 0x103);
     CHECK(type->has_children == true);
-    CHECK(type->property_count == 7);
+    CHECK(type->property_count == 8);
+    CHECK(hud_str_equal(type->properties[7].name, HUD_STR("border")) && type->properties[7].key == HUD_KEY_BORDER);
     CHECK(type->event_count == 0);
     CHECK(hud_str_equal(type->properties[6].name, HUD_STR("drag_window")) &&
           type->properties[6].key == HUD_KEY_DRAG_WINDOW && type->properties[6].kind == HUD_PROPERTY_BOOL);
@@ -138,6 +141,7 @@ enum { BUTTON = HUD_WIDGET_TYPES, BOX = HUD_PRIMITIVE_TYPES, TEXT, HEADING, DIVI
 
 static hud_store *s;
 static hud_layout *l;
+static hud_style *st;
 static text_engine *engine;
 static image_library *images;
 static const hud_placed *placed;
@@ -182,13 +186,13 @@ static void set(hud_handle node, uint16_t key, double value)
 /* Arranges for drawing at the scale. */
 static void arrange_at(hud_handle window, float scale)
 {
-    placed = layout_arrange(l, s, engine, images, scale, window, false, &count);
+    placed = layout_arrange(l, s, st, engine, images, scale, window, false, &count);
 }
 
 /* Arranges sections that open or close as they end. */
 static void arrange_final(hud_handle window)
 {
-    placed = layout_arrange(l, s, engine, images, 1, window, true, &count);
+    placed = layout_arrange(l, s, st, engine, images, 1, window, true, &count);
 }
 
 static void arrange(hud_handle window)
@@ -1747,8 +1751,8 @@ static void test_line_thickness(void)
         paint_begin(paint, scale);
         for (size_t i = 0; i < count; i++) {
             paint_node(paint, placed, i);
-            layout_draw(l, s, paint, i);
-            CHECK(primitives_draw(s, paint, engine, images, placed[i]));
+            layout_draw(l, s, st, paint, i);
+            CHECK(primitives_draw(s, st, paint, engine, images, placed[i]));
             if (store_type(s, placed[i].node) == BOX)
                 paint_box(paint, placed[i].rect, 0, 0x123456FF);
         }
@@ -1867,7 +1871,7 @@ static const hud_draw *draw_window(hud_handle window, size_t *n)
     paint_begin(p, 2);
     for (size_t i = 0; i < count; i++) {
         paint_node(p, placed, i);
-        layout_draw(l, s, p, i);
+        layout_draw(l, s, st, p, i);
     }
     return paint_list(p, n);
 }
@@ -1914,11 +1918,11 @@ static void test_draw(void)
     /* An index beyond the list draws nothing, and a node deleted since it was
        arranged draws nothing but still cuts. */
     paint_begin(p, 2);
-    layout_draw(l, s, p, count);
-    layout_draw(l, s, p, 1000);
+    layout_draw(l, s, st, p, count);
+    layout_draw(l, s, st, p, 1000);
     store_delete(s, panel);
     paint_node(p, placed, 0);
-    layout_draw(l, s, p, 0);
+    layout_draw(l, s, st, p, 0);
     paint_list(p, &n);
     c = paint_clips(p, &clip_count);
     CHECK(n == 0 && clip_count == 1 && c->radius == 0);
@@ -2030,7 +2034,7 @@ static void test_draw_dock(void)
     paint_begin(p, 0.5f);
     for (size_t i = 0; i < count; i++) {
         paint_node(p, placed, i);
-        layout_draw(l, s, p, i);
+        layout_draw(l, s, st, p, i);
     }
     d = paint_list(p, &n);
     CHECK(n == 3 && d[0].rect.height == 1 && d[1].rect.height == 1); /* 94.5 to 95 would be none */
@@ -2080,7 +2084,7 @@ static void test_draw_highlight(void)
     paint_begin(p, 2);
     for (size_t i = 0; i < count; i++) {
         paint_node(p, placed, i);
-        layout_draw(l, s, p, i);
+        layout_draw(l, s, st, p, i);
         layout_draw_after(l, p, i);
     }
     paint_list(p, &n);
@@ -2091,7 +2095,7 @@ static void test_draw_highlight(void)
     paint_begin(p, 2);
     for (size_t i = 0; i < count; i++) {
         paint_node(p, placed, i);
-        layout_draw(l, s, p, i);
+        layout_draw(l, s, st, p, i);
         layout_draw_after(l, p, i);
     }
     const hud_draw *d = paint_list(p, &n);
@@ -2163,6 +2167,7 @@ int main(void)
 
     layout_free(NULL);
     l = layout_new();
+    st = style_new();
     engine = text_new();
     images = image_library_new();
     test_default_spacing();
@@ -2214,6 +2219,7 @@ int main(void)
     paint_free(p);
     image_library_free(images);
     text_free(engine);
+    style_free(st);
     layout_free(l);
     return 0;
 }

@@ -2,6 +2,7 @@
 #include "layout_types.h"
 #include "primitives.h"
 #include "store.h"
+#include "style.h"
 #include "widgets.h"
 
 #include <float.h>
@@ -109,6 +110,7 @@ struct hud_layout {
     bool raised;  /* some node has an elevation above 0 */
     bool active;  /* some handle is hovered or pressed */
     bool final;   /* sections that open or close are arranged as they end */
+    uint32_t color; /* the window's */
     size_t *openings; /* the indices of sections that open, in order */
     size_t opening_count, opening_capacity;
     /* The handle highlighted, drawn after the node at highlight_after, or
@@ -158,6 +160,14 @@ static float number(const hud_store *store, hud_handle node, uint16_t key, float
 {
     const hud_value *value = store_get(store, node, key);
     return value && value->type == HUD_VALUE_NUMBER ? (float)value->as.number : fallback;
+}
+
+/* A value a style can give, for a node of a known type, or the fallback. */
+static float styled(const hud_style *style, const hud_store *store, const hud_type *type, hud_handle node,
+                    uint16_t key, float fallback)
+{
+    hud_value value = type ? style_get(style, store, type, node, key) : hud_none();
+    return value.type == HUD_VALUE_NUMBER ? (float)value.as.number : fallback;
 }
 
 static const hud_type *type_of(uint16_t id)
@@ -210,7 +220,8 @@ static bool is_true(const hud_store *store, hud_handle node, uint16_t key)
    section takes the space it shows from the dock, and an overlay keeps its
    closed size there and reaches over its neighbours. While closed, it has
    no handle. */
-static void read_opening(hud_layout *layout, const hud_store *store, hud_handle node, item *it)
+static void read_opening(hud_layout *layout, const hud_store *store, const hud_style *style, hud_handle node,
+                         item *it)
 {
     float open_size = number(store, node, HUD_KEY_OPEN_SIZE, -1);
     if (open_size < 0 || it->area == HUD_AREA_CENTER)
@@ -224,7 +235,8 @@ static void read_opening(hud_layout *layout, const hud_store *store, hud_handle 
     it->open = max_of(it->low, min_of(number(store, node, HUD_KEY_OPEN_USER_SIZE, open_size), it->high));
     it->shown = it->closed + (it->open - it->closed) * max_of(0, min_of(part, 1));
     it->over = it->overlay && it->shown > it->closed;
-    it->lifted = it->over && !store_get(store, node, HUD_KEY_ELEVATION);
+    const hud_type *type = type_of(store_type(store, node));
+    it->lifted = it->over && !(type && style_get(style, store, type, node, HUD_KEY_ELEVATION).type != HUD_VALUE_NONE);
     if (it->lifted) {
         it->elevation = OVERLAY_ELEVATION;
         layout->raised = true;
@@ -237,7 +249,8 @@ static void read_opening(hud_layout *layout, const hud_store *store, hud_handle 
 /* Reads what a child of a dock has for its handle: whether it has one, its
    limits, the user's size, and whether the handle is hovered or pressed. A
    min above the max wins. */
-static void read_section(hud_layout *layout, const hud_store *store, hud_handle node, size_t parent, size_t index)
+static void read_section(hud_layout *layout, const hud_store *store, const hud_style *style, hud_handle node,
+                         size_t parent, size_t index)
 {
     item *dock = &layout->items[parent], *it = &layout->items[index];
     const hud_value *resizable = store_get(store, node, HUD_KEY_RESIZABLE);
@@ -249,7 +262,7 @@ static void read_section(hud_layout *layout, const hud_store *store, hud_handle 
     if (it->area != HUD_AREA_CENTER) {
         if (it->user >= 0)
             it->set[axis_of[it->area]] = it->user;
-        read_opening(layout, store, node, it);
+        read_opening(layout, store, style, node, it);
         it->active = it->active && it->resizable;
         if (it->active)
             layout->active = true;
@@ -267,7 +280,7 @@ static void read_section(hud_layout *layout, const hud_store *store, hud_handle 
 }
 
 /* Adds the node to the end of the list, reading what measuring needs. */
-static void add(hud_layout *layout, const hud_store *store, struct text_engine *engine,
+static void add(hud_layout *layout, const hud_store *store, const hud_style *style, struct text_engine *engine,
                 struct image_library *images, uint16_t button, hud_handle node, size_t parent, size_t index)
 {
     if (index == layout->capacity) {
@@ -286,21 +299,21 @@ static void add(hud_layout *layout, const hud_store *store, struct text_engine *
         .cuts = id == layout_panel_type.id || id == layout_dock_type.id,
         .dock = id == layout_dock_type.id,
         .canvas = id == layout_canvas_type.id,
-        .elevation = number(store, node, HUD_KEY_ELEVATION, 0),
-        .opacity = number(store, node, HUD_KEY_OPACITY, 1),
+        .elevation = styled(style, store, type, node, HUD_KEY_ELEVATION, 0),
+        .opacity = styled(style, store, type, node, HUD_KEY_OPACITY, 1),
         .nodes = 1,
         .area = (int)number(store, node, HUD_KEY_AREA, HUD_AREA_CENTER),
-        .padding = number(store, node, HUD_KEY_PADDING, type ? type->padding : 0),
-        .gap = number(store, node, HUD_KEY_GAP, type ? type->gap : 0),
+        .padding = styled(style, store, type, node, HUD_KEY_PADDING, type ? type->padding : 0),
+        .gap = styled(style, store, type, node, HUD_KEY_GAP, type ? type->gap : 0),
         .grow = number(store, node, HUD_KEY_GROW, 0),
-        .margin = number(store, node, HUD_KEY_MARGIN, 0),
+        .margin = styled(style, store, type, node, HUD_KEY_MARGIN, 0),
         .set = {number(store, node, HUD_KEY_WIDTH, -1), number(store, node, HUD_KEY_HEIGHT, -1)},
         .next_centre = NO_PARENT,
     };
     /* Its own content, such as text, is measured here, once, as if it were
        the largest of its children. */
     if (id >= HUD_PRIMITIVE_TYPES && (it->set[0] < 0 || it->set[1] < 0))
-        primitives_measure(store, engine, images, node, layout->line, &it->max[0], &it->max[1]);
+        primitives_measure(store, style, engine, images, node, layout->line, &it->max[0], &it->max[1]);
     else if (id >= HUD_WIDGET_TYPES && (it->set[0] < 0 || it->set[1] < 0))
         widgets_measure(store, node, &it->max[0], &it->max[1]);
     if (it->elevation > 0)
@@ -309,6 +322,12 @@ static void add(hud_layout *layout, const hud_store *store, struct text_engine *
     hud_placed *placed = &layout->placed[index];
     placed->node = node;
     placed->clip = HUD_NO_CLIP;
+    placed->radius = styled(style, store, type, node, HUD_KEY_RADIUS, 0);
+    /* Its own color, or the one passed down to its parent. */
+    hud_value color = type ? style_get(style, store, type, node, HUD_KEY_COLOR) : hud_none();
+    placed->color = color.type == HUD_VALUE_NUMBER ? (uint32_t)color.as.number
+                    : parent == NO_PARENT                ? layout->color
+                                                         : layout->placed[parent].color;
     item *p = parent == NO_PARENT ? NULL : &layout->items[parent];
     if (!(p && p->dock) || it->area < HUD_AREA_CENTER || it->area > HUD_AREA_RIGHT)
         it->area = HUD_AREA_CENTER;
@@ -321,7 +340,7 @@ static void add(hud_layout *layout, const hud_store *store, struct text_engine *
     placed->clip = p->cuts || p->opens ? parent : layout->placed[parent].clip;
     if (p->dock) {
         list_in_dock(p, it);
-        read_section(layout, store, node, parent, index);
+        read_section(layout, store, style, node, parent, index);
     }
     /* It keeps its own width, so the others start after it. */
     if (p->direction == 0 && !p->centre && widgets_at_start(store, node)) {
@@ -331,7 +350,7 @@ static void add(hud_layout *layout, const hud_store *store, struct text_engine *
 }
 
 /* Lists the window's nodes in pre-order, without recursion. Returns the count. */
-static size_t list(hud_layout *layout, const hud_store *store, struct text_engine *engine,
+static size_t list(hud_layout *layout, const hud_store *store, const hud_style *style, struct text_engine *engine,
                    struct image_library *images, hud_handle window)
 {
     size_t count = 0, parent = NO_PARENT;
@@ -339,7 +358,7 @@ static size_t list(hud_layout *layout, const hud_store *store, struct text_engin
     uint16_t button = widgets_type(HUD_STR("button"))->id;
 
     while (store_exists(store, node)) {
-        add(layout, store, engine, images, button, node, parent, count);
+        add(layout, store, style, engine, images, button, node, parent, count);
         hud_handle child = store_first_child(store, node);
         if (store_exists(store, child)) {
             parent = count++;
@@ -789,9 +808,9 @@ static void find_openings(hud_layout *layout, size_t count)
             layout->openings[layout->opening_count++] = i;
 }
 
-const hud_placed *layout_arrange(hud_layout *layout, const hud_store *store, struct text_engine *engine,
-                                 struct image_library *images, float scale, hud_handle window, bool final,
-                                 size_t *count)
+const hud_placed *layout_arrange(hud_layout *layout, const hud_store *store, const hud_style *style,
+                                 struct text_engine *engine, struct image_library *images, float scale,
+                                 hud_handle window, bool final, size_t *count)
 {
     *count = layout->count = layout->opening_count = 0;
     if (store_type(store, window) != HUD_WINDOW_TYPE)
@@ -806,11 +825,13 @@ const hud_placed *layout_arrange(hud_layout *layout, const hud_store *store, str
 
     /* Sections are part of the window, so they reach its edges by default. */
     bool sections = store_type(store, store_first_child(store, window)) == layout_dock_type.id;
-    float padding = number(store, window, HUD_KEY_PADDING, sections ? 0 : HUD_DEFAULT_SPACING);
+    float padding = styled(style, store, &style_window_type, window, HUD_KEY_PADDING, sections ? 0 : HUD_DEFAULT_SPACING);
+    hud_value color = style_get(style, store, &style_window_type, window, HUD_KEY_COLOR);
+    layout->color = color.type == HUD_VALUE_NUMBER ? (uint32_t)color.as.number : PRIMITIVES_TEXT_COLOR;
     float pos[2] = {padding, padding};
     float size[2] = {max_of(0, number(store, window, HUD_KEY_WIDTH, 0) - 2 * padding),
                      max_of(0, number(store, window, HUD_KEY_HEIGHT, 0) - 2 * padding)};
-    *count = layout->count = list(layout, store, engine, images, window);
+    *count = layout->count = list(layout, store, style, engine, images, window);
     measure(layout, *count);
     place(layout, *count, pos, size);
     if (layout->raised)
@@ -891,33 +912,39 @@ hud_handle layout_drop_before(const hud_layout *layout, size_t index, float x, f
 
 /* Draws the lines, each line thick, on the sides of a dock's child. The top
    and bottom ones run across the left and right ones. */
-static void draw_lines(struct hud_paint *paint, unsigned lines, hud_rect r, float line)
+static void draw_lines(const hud_style *style, struct hud_paint *paint, unsigned lines, hud_rect r, float line)
 {
     float left = lines & LINE_AT(HUD_AREA_LEFT) ? line : 0, right = lines & LINE_AT(HUD_AREA_RIGHT) ? line : 0;
     float x = r.x - left, width = r.width + left + right;
     if (lines & LINE_AT(HUD_AREA_TOP))
-        primitives_draw_line(paint, (hud_rect){x, r.y - line, width, line});
+        primitives_draw_line(style, paint, (hud_rect){x, r.y - line, width, line});
     if (lines & LINE_AT(HUD_AREA_BOTTOM))
-        primitives_draw_line(paint, (hud_rect){x, r.y + r.height, width, line});
+        primitives_draw_line(style, paint, (hud_rect){x, r.y + r.height, width, line});
     if (left > 0)
-        primitives_draw_line(paint, (hud_rect){r.x - line, r.y, line, r.height});
+        primitives_draw_line(style, paint, (hud_rect){r.x - line, r.y, line, r.height});
     if (right > 0)
-        primitives_draw_line(paint, (hud_rect){r.x + r.width, r.y, line, r.height});
+        primitives_draw_line(style, paint, (hud_rect){r.x + r.width, r.y, line, r.height});
 }
 
-void layout_draw(const hud_layout *layout, const hud_store *store, struct hud_paint *paint, size_t index)
+void layout_draw(const hud_layout *layout, const hud_store *store, const hud_style *style, struct hud_paint *paint,
+                 size_t index)
 {
     if (index >= layout->count)
         return;
     const item *it = &layout->items[index];
+    const hud_placed *placed = &layout->placed[index];
+    /* A node deleted since it was arranged still cuts. */
+    const hud_type *type = type_of(store_type(store, placed->node));
+    if (!type)
+        type = it->dock ? &layout_dock_type : &layout_panel_type;
     if (it->opacity < 1)
         primitives_draw_fade(paint, it->opacity, index + it->nodes);
     if (it->lines && !it->over)
-        draw_lines(paint, it->lines, layout->placed[index].rect, layout->line);
+        draw_lines(style, paint, it->lines, placed->rect, layout->line);
     if (it->cuts)
-        primitives_draw_cutting_box(store, paint, layout->placed[index], it->elevation);
+        primitives_draw_cutting_box(store, style, type, paint, *placed, it->elevation);
     else if (it->opens)
-        primitives_draw_cut(store, paint, layout->placed[index], it->lifted ? it->elevation : 0);
+        primitives_draw_cut(store, style, type, paint, *placed, it->lifted ? it->elevation : 0);
 }
 
 void layout_draw_after(const hud_layout *layout, struct hud_paint *paint, size_t index)

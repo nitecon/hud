@@ -10,6 +10,7 @@
 #include "protocol.h"
 #include "session.h"
 #include "store.h"
+#include "style.h"
 #include "text.h"
 
 /* The size last sent in a resized event for a node, in logical units. */
@@ -88,6 +89,8 @@ typedef struct {
     FILE *out;
     const hal_platform *platform; /* NULL when headless */
     hud_store *store;
+    hud_style *style;
+    uint64_t style_revision; /* the style's, when windows were last drawn again for it */
     hud_session *session;
     protocol_input *input;
     hud_layout *layout;

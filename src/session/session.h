@@ -10,9 +10,11 @@
 
 typedef struct hud_session hud_session;
 struct hud_store;
+struct hud_style;
 
-/* The store must outlive the session. */
-hud_session *session_new(struct hud_store *store);
+/* The store and style must outlive the session, which loads hud's own style
+   sheet into the style. */
+hud_session *session_new(struct hud_store *store, struct hud_style *style);
 void session_free(hud_session *session);
 
 /* Handles one line from the host. Returns the complete reply line, or an empty
@@ -36,8 +38,8 @@ bool session_snapshot_pending(const hud_session *session, session_snapshot *snap
    string if no request is waiting. */
 hud_str session_snapshot_reply(hud_session *session, const uint8_t *png, size_t len);
 
-/* An asset.load or asset.unload request waiting for app to do it, for an
-   image, the only type there is yet. */
+/* An asset.load or asset.unload request for an image, waiting for app to do
+   it. Style sheets are loaded and unloaded by the session itself. */
 typedef struct {
     bool load;    /* or else unload */
     hud_str name; /* not starting with "hud." */

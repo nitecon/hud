@@ -3,7 +3,10 @@
 #include "image.h"
 #include "paint.h"
 #include "store.h"
+#include "style.h"
 #include "text.h"
+
+#include <string.h>
 
 static const hud_type *const types[] = {
     &primitives_box_type,
@@ -13,7 +16,8 @@ static const hud_type *const types[] = {
     &primitives_image_type,
 };
 
-/* Defaults. A line is translucent, so it shows on white and on light grey. */
+/* Defaults, where no style gives a value. A line is translucent, so it
+   shows on white and on light grey. */
 #define TEXT_SIZE 14
 #define HEADING_SIZE 20
 #define LINE_COLOR 0x00000026u
@@ -58,14 +62,22 @@ static double number(const hud_store *store, hud_handle node, uint16_t key, doub
     return value && value->type == HUD_VALUE_NUMBER ? value->as.number : fallback;
 }
 
+/* A styled value of the node, a number, or the fallback. */
+static double styled(const hud_store *store, const hud_style *style, const hud_type *type, hud_handle node,
+                     uint16_t key, double fallback)
+{
+    hud_value value = style_get(style, store, type, node, key);
+    return value.type == HUD_VALUE_NUMBER ? value.as.number : fallback;
+}
+
 /* The text size of a text or heading node, and 0 for any other. */
-static float text_size(const hud_store *store, hud_handle node)
+static float text_size(const hud_store *store, const hud_style *style, hud_handle node)
 {
     uint16_t type = store_type(store, node);
     if (type == primitives_text_type.id)
-        return (float)number(store, node, HUD_KEY_SIZE, TEXT_SIZE);
+        return (float)styled(store, style, &primitives_text_type, node, HUD_KEY_SIZE, TEXT_SIZE);
     if (type == primitives_heading_type.id)
-        return (float)number(store, node, HUD_KEY_SIZE, HEADING_SIZE);
+        return (float)styled(store, style, &primitives_heading_type, node, HUD_KEY_SIZE, HEADING_SIZE);
     return 0;
 }
 
@@ -94,8 +106,8 @@ static void measure_image(const hud_store *store, image_library *images, hud_han
     }
 }
 
-void primitives_measure(const hud_store *store, text_engine *engine, image_library *images, hud_handle node,
-                        float line, float *width, float *height)
+void primitives_measure(const hud_store *store, const hud_style *style, text_engine *engine, image_library *images,
+                        hud_handle node, float line, float *width, float *height)
 {
     *width = *height = 0;
     uint16_t type = store_type(store, node);
@@ -107,7 +119,7 @@ void primitives_measure(const hud_store *store, text_engine *engine, image_libra
         measure_image(store, images, node, width, height);
         return;
     }
-    float size = text_size(store, node);
+    float size = text_size(store, style, node);
     if (size == 0)
         return;
     text_metrics m = text_measure(engine, text_of(store, node), size);
@@ -115,30 +127,32 @@ void primitives_measure(const hud_store *store, text_engine *engine, image_libra
     *height = m.line_height;
 }
 
-bool primitives_draw(const hud_store *store, hud_paint *paint, text_engine *engine, image_library *images,
-                     hud_placed placed)
+bool primitives_draw(const hud_store *store, const hud_style *style, hud_paint *paint, text_engine *engine,
+                     image_library *images, hud_placed placed)
 {
-    uint16_t type = store_type(store, placed.node);
+    const hud_type *type = primitives_type_by_id(store_type(store, placed.node));
     hud_rect rect = placed.rect;
-    if (type == primitives_image_type.id) {
-        const hud_value *color = store_get(store, placed.node, HUD_KEY_COLOR);
-        bool tinted = color && color->type == HUD_VALUE_NUMBER;
-        paint_image(paint, images, rect, image_of(store, placed.node), tinted, tinted ? (uint32_t)color->as.number : 0);
+    if (type == &primitives_image_type) {
+        /* A built-in icon takes the color passed to it, like text. */
+        hud_str name = image_of(store, placed.node);
+        hud_value own = style_get(style, store, type, placed.node, HUD_KEY_COLOR);
+        bool icon = name.len >= 4 && memcmp(name.data, "hud.", 4) == 0;
+        bool tinted = icon || own.type == HUD_VALUE_NUMBER;
+        paint_image(paint, images, rect, name, tinted, icon ? placed.color : tinted ? (uint32_t)own.as.number : 0);
         return true;
     }
-    if (type == primitives_box_type.id || type == primitives_heading_type.id)
-        primitives_draw_box(store, paint, placed);
-    if (type == primitives_divider_type.id)
-        paint_line(paint, rect, (uint32_t)number(store, placed.node, HUD_KEY_COLOR, LINE_COLOR));
-    if (type == primitives_heading_type.id) {
-        float padding = (float)number(store, placed.node, HUD_KEY_PADDING, primitives_heading_type.padding);
+    if (type == &primitives_box_type || type == &primitives_heading_type)
+        primitives_draw_box(store, style, type, paint, placed);
+    if (type == &primitives_divider_type)
+        paint_line(paint, rect, (uint32_t)styled(store, style, type, placed.node, HUD_KEY_COLOR, LINE_COLOR));
+    if (type == &primitives_heading_type) {
+        float padding = (float)styled(store, style, type, placed.node, HUD_KEY_PADDING, type->padding);
         rect = (hud_rect){rect.x + padding, rect.y + padding, rect.width - 2 * padding, rect.height - 2 * padding};
     }
-    float size = text_size(store, placed.node);
+    float size = text_size(store, style, placed.node);
     if (size == 0)
         return true;
-    return paint_text(paint, engine, rect, text_of(store, placed.node), size,
-                      (uint32_t)number(store, placed.node, HUD_KEY_COLOR, PRIMITIVES_TEXT_COLOR));
+    return paint_text(paint, engine, rect, text_of(store, placed.node), size, placed.color);
 }
 
 /* A shadow in logical units. blur is twice the gaussian's standard deviation. */
@@ -160,51 +174,87 @@ static shadow standard_shadow(float elevation)
     return (shadow){0, e / 2, e, (uint32_t)(strength * 255 + 0.5f)};
 }
 
+/* What a surface draws: its node and type, and the style that gives its values. */
+typedef struct {
+    const hud_store *store;
+    const hud_style *style;
+    const hud_type *type;
+    hud_placed placed;
+} surface;
+
+static hud_value value_of(surface it, uint16_t key)
+{
+    return style_get(it.style, it.store, it.type, it.placed.node, key);
+}
+
+static float number_of(surface it, uint16_t key, float fallback)
+{
+    hud_value value = value_of(it, key);
+    return value.type == HUD_VALUE_NUMBER ? (float)value.as.number : fallback;
+}
+
 /* Draws the node's shadow if it falls on this side of its outline: inside
    for a sunken surface, and outside otherwise. */
-static void draw_shadow(const hud_store *store, hud_paint *paint, hud_placed placed, float elevation, bool inside)
+static void draw_shadow(surface it, hud_paint *paint, float elevation, bool inside)
 {
     if ((elevation < 0) != inside)
         return;
-    const hud_value *color = store_get(store, placed.node, HUD_KEY_SHADOW);
-    bool custom = color && color->type == HUD_VALUE_NUMBER;
+    hud_value color = value_of(it, HUD_KEY_SHADOW);
+    bool custom = color.type == HUD_VALUE_NUMBER;
     if (elevation == 0 && !custom)
         return;
     shadow s = standard_shadow(elevation);
     if (custom)
-        s = (shadow){(float)number(store, placed.node, HUD_KEY_SHADOW_X, 0),
-                     (float)number(store, placed.node, HUD_KEY_SHADOW_Y, 0),
-                     (float)number(store, placed.node, HUD_KEY_SHADOW_BLUR, 0), (uint32_t)color->as.number};
-    paint_shadow(paint, placed.rect, (float)number(store, placed.node, HUD_KEY_RADIUS, 0), s.x, s.y, s.blur / 2,
-                 s.color, inside);
+        s = (shadow){number_of(it, HUD_KEY_SHADOW_X, 0), number_of(it, HUD_KEY_SHADOW_Y, 0),
+                     number_of(it, HUD_KEY_SHADOW_BLUR, 0), (uint32_t)color.as.number};
+    paint_shadow(paint, it.placed.rect, it.placed.radius, s.x, s.y, s.blur / 2, s.color, inside);
 }
 
-void primitives_draw_box(const hud_store *store, hud_paint *paint, hud_placed placed)
+static void draw_background(surface it, hud_paint *paint, float radius)
 {
-    const hud_value *background = store_get(store, placed.node, HUD_KEY_BACKGROUND);
-    float elevation = (float)number(store, placed.node, HUD_KEY_ELEVATION, 0);
-    draw_shadow(store, paint, placed, elevation, false);
-    if (background && background->type == HUD_VALUE_NUMBER)
-        paint_box(paint, placed.rect, (float)number(store, placed.node, HUD_KEY_RADIUS, 0),
-                  (uint32_t)background->as.number);
-    draw_shadow(store, paint, placed, elevation, true);
+    hud_value background = value_of(it, HUD_KEY_BACKGROUND);
+    if (background.type == HUD_VALUE_NUMBER)
+        paint_box(paint, it.placed.rect, radius, (uint32_t)background.as.number);
 }
 
-void primitives_draw_cutting_box(const hud_store *store, hud_paint *paint, hud_placed placed, float elevation)
+/* A border is drawn inside the outline, so it takes no space. */
+static void draw_border(surface it, hud_paint *paint)
 {
-    draw_shadow(store, paint, placed, elevation, false);
-    paint_cut(paint, placed.rect, (float)number(store, placed.node, HUD_KEY_RADIUS, 0));
-    const hud_value *background = store_get(store, placed.node, HUD_KEY_BACKGROUND);
-    if (background && background->type == HUD_VALUE_NUMBER)
-        paint_box(paint, placed.rect, 0, (uint32_t)background->as.number);
-    draw_shadow(store, paint, placed, elevation, true);
+    hud_value color = value_of(it, HUD_KEY_BORDER);
+    float width = number_of(it, HUD_KEY_BORDER_WIDTH, 0);
+    if (color.type == HUD_VALUE_NUMBER && width > 0)
+        paint_outline(paint, it.placed.rect, it.placed.radius, width, (uint32_t)color.as.number);
 }
 
-void primitives_draw_cut(const hud_store *store, hud_paint *paint, hud_placed placed, float elevation)
+void primitives_draw_box(const hud_store *store, const hud_style *style, const hud_type *type, hud_paint *paint,
+                         hud_placed placed)
 {
-    if (elevation > 0 && !store_get(store, placed.node, HUD_KEY_SHADOW))
-        draw_shadow(store, paint, placed, elevation, false);
-    paint_cut(paint, placed.rect, (float)number(store, placed.node, HUD_KEY_RADIUS, 0));
+    surface it = {store, style, type, placed};
+    float elevation = number_of(it, HUD_KEY_ELEVATION, 0);
+    draw_shadow(it, paint, elevation, false);
+    draw_background(it, paint, placed.radius);
+    draw_shadow(it, paint, elevation, true);
+    draw_border(it, paint);
+}
+
+void primitives_draw_cutting_box(const hud_store *store, const hud_style *style, const hud_type *type,
+                                 hud_paint *paint, hud_placed placed, float elevation)
+{
+    surface it = {store, style, type, placed};
+    draw_shadow(it, paint, elevation, false);
+    paint_cut(paint, placed.rect, placed.radius);
+    draw_background(it, paint, 0);
+    draw_shadow(it, paint, elevation, true);
+    draw_border(it, paint);
+}
+
+void primitives_draw_cut(const hud_store *store, const hud_style *style, const hud_type *type, hud_paint *paint,
+                         hud_placed placed, float elevation)
+{
+    surface it = {store, style, type, placed};
+    if (elevation > 0 && value_of(it, HUD_KEY_SHADOW).type == HUD_VALUE_NONE)
+        draw_shadow(it, paint, elevation, false);
+    paint_cut(paint, placed.rect, placed.radius);
 }
 
 void primitives_draw_fade(hud_paint *paint, float opacity, size_t end)
@@ -212,9 +262,10 @@ void primitives_draw_fade(hud_paint *paint, float opacity, size_t end)
     paint_fade(paint, opacity, end);
 }
 
-void primitives_draw_line(hud_paint *paint, hud_rect rect)
+void primitives_draw_line(const hud_style *style, hud_paint *paint, hud_rect rect)
 {
-    paint_line(paint, rect, LINE_COLOR);
+    paint_line(paint, rect,
+               (uint32_t)styled(NULL, style, &primitives_divider_type, HUD_NO_HANDLE, HUD_KEY_COLOR, LINE_COLOR));
 }
 
 /* Draws a line of the accent color, thick, centred on the line given
@@ -238,11 +289,10 @@ void primitives_draw_drop_line(hud_paint *paint, const hud_placed *placed, size_
     draw_accent_line(paint, placed, index, line, DROP_MARK);
 }
 
-void primitives_draw_drop_target(const hud_store *store, hud_paint *paint, const hud_placed *placed, size_t index)
+void primitives_draw_drop_target(hud_paint *paint, const hud_placed *placed, size_t index)
 {
     paint_node(paint, placed, index);
-    paint_outline(paint, placed[index].rect, (float)number(store, placed[index].node, HUD_KEY_RADIUS, 0), DROP_MARK,
-                  HIGHLIGHT_COLOR);
+    paint_outline(paint, placed[index].rect, placed[index].radius, DROP_MARK, HIGHLIGHT_COLOR);
 }
 
 bool primitives_draw_drag_label(hud_paint *paint, text_engine *engine, float x, float y, hud_str text)

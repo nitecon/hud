@@ -1,5 +1,6 @@
 #include "session.h"
 #include "store.h"
+#include "style.h"
 #include "test.h"
 
 #include <string.h>
@@ -8,6 +9,7 @@
    strings. */
 
 static hud_store *store;
+static hud_style *style;
 static hud_session *session;
 static int next_id;
 static char sent[1 << 16], want[1 << 16];
@@ -90,7 +92,8 @@ static void fail(int at, const char *method, const char *params, int code, const
 static void begin(void)
 {
     store = store_new();
-    session = session_new(store);
+    style = style_new();
+    session = session_new(store, style);
     next_id = 0;
 }
 
@@ -98,6 +101,7 @@ static void end(void)
 {
     session_free(session);
     store_free(store);
+    style_free(style);
 }
 
 /* Begins with an initialized session and a window "main" at revision 4. */
@@ -105,7 +109,7 @@ static void begin_main(void)
 {
     begin();
     OK("hud.initialize", "{'protocol':1,'app':{'id':'test','name':'Test'}}",
-       "{'protocol':1,'version':'" HUD_VERSION "'}");
+       "{'protocol':1,'version':'" HUD_VERSION "','theme':'light'}");
     OK("window.open", "{'window':'main','title':'Main','width':480,'height':320}", "{'revision':4}");
 }
 
@@ -192,7 +196,7 @@ static void test_example(void)
     /* The example in architecture 6.4. */
     begin();
     OK("hud.initialize", "{'protocol':1,'app':{'id':'com.example.notes','name':'Notes'}}",
-       "{'protocol':1,'version':'" HUD_VERSION "'}");
+       "{'protocol':1,'version':'" HUD_VERSION "','theme':'light'}");
     OK("window.open", "{'window':'main','title':'Notes','width':480,'height':320}", "{'revision':4}");
     OK("view.set",
        "{'window':'main','root':{'type':'column','padding':16,'gap':8,'children':["
@@ -269,7 +273,7 @@ static void test_text(void)
     FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'text','size':1000001}]}}",
          "root.children[0].size: must be a number from 0 to 1000000");
     FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'text','color':'red'}]}}",
-         "root.children[0].color: must be a color, '#RRGGBB' or '#RRGGBBAA'");
+         "root.children[0].color: must be a color, '#RRGGBB' or '#RRGGBBAA', or a token, '$name'");
     FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'text','children':[]}]}}",
          "root.children[0].children: text cannot have children");
     FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'text','background':'#000000'}]}}",
@@ -432,8 +436,8 @@ static void test_depth(void)
         {"{'x':'0','y':0,'blur':0,'color':'#000000'}", "shadow.x: must be a number from -1000000 to 1000000"},
         {"{'x':0,'y':0,'blur':-1,'color':'#000000'}", "shadow.blur: must be a number from 0 to 1000000"},
         {"{'x':0,'y':0,'blur':null,'color':'#000000'}", "shadow.blur: must be a number from 0 to 1000000"},
-        {"{'x':0,'y':0,'blur':0,'color':'black'}", "shadow.color: must be a color, '#RRGGBB' or '#RRGGBBAA'"},
-        {"{'x':0,'y':0,'blur':0,'color':5}", "shadow.color: must be a color, '#RRGGBB' or '#RRGGBBAA'"},
+        {"{'x':0,'y':0,'blur':0,'color':'black'}", "shadow.color: must be a color, '#RRGGBB' or '#RRGGBBAA', or a token, '$name'"},
+        {"{'x':0,'y':0,'blur':0,'color':5}", "shadow.color: must be a color, '#RRGGBB' or '#RRGGBBAA', or a token, '$name'"},
     };
     for (size_t i = 0; i < sizeof bad_shadows / sizeof *bad_shadows; i++) {
         char params[256], message[256];
@@ -495,7 +499,7 @@ static void test_state_rules(void)
     FAIL("hud.initialize", "{'protocol':2,'app':{'id':'a','name':'b'}}", "protocol: only version 1 is supported");
     FAIL_CODE("state.get", "{}", -32000, "state.get is not allowed while waiting for hud.initialize");
 
-    OK("hud.initialize", "{'protocol':1,'app':{'id':'a','name':'b'}}", "{'protocol':1,'version':'" HUD_VERSION "'}");
+    OK("hud.initialize", "{'protocol':1,'app':{'id':'a','name':'b'}}", "{'protocol':1,'version':'" HUD_VERSION "','theme':'light'}");
     FAIL_CODE("hud.initialize", "{'protocol':1,'app':{'id':'a','name':'b'}}", -32000,
               "hud.initialize is not allowed while ready");
     FAIL_CODE("window.frob", "{}", -32601, "unknown method 'window.frob'");
@@ -519,6 +523,132 @@ static void test_initialize_errors(void)
     FAIL("hud.initialize", "{'protocol':1,'app':{'id':'a','name':'b'},'extra':true}", "extra: unknown member");
     RAW("{'jsonrpc':'2.0','id':9,'method':'hud.initialize','params':[1]}",
         "{'jsonrpc':'2.0','id':9,'error':{'code':-32602,'message':'params: must be an object'}}");
+    end();
+}
+
+#define INIT "{'protocol':1,'app':{'id':'a','name':'b'},"
+#define INIT_REPLY(theme) "{'protocol':1,'version':'" HUD_VERSION "','theme':'" theme "'}"
+#define APP_MEMBERS "'name':'app','sheet':{'imports':{'hud':'hud'},'tokens':{'brand':'#7C3AED'}," \
+                    "'themes':{'dark':{'brand':'#A78BFA'}},'styles':{'card':{'background':'$hud.surface','radius':8}}}"
+#define APP_SHEET "{" APP_MEMBERS "}"
+
+/* Style sheets given in hud.initialize, and what goes wrong there. */
+static void test_initialize_style(void)
+{
+    begin();
+    FAIL("hud.initialize", INIT "'style':[]}", "style: must be an object");
+    FAIL("hud.initialize", INIT "'style':{'fonts':[]}}", "style.fonts: unknown member");
+    FAIL("hud.initialize", INIT "'style':{'theme':'dim'}}", "style.theme: must be 'light', 'dark' or 'system'");
+    FAIL("hud.initialize", INIT "'style':{'theme':1}}", "style.theme: must be a string");
+    FAIL("hud.initialize", INIT "'style':{'use':'nope'}}", "style.use: no style sheet is loaded with the name 'nope'");
+    FAIL("hud.initialize", INIT "'style':{'sheets':{}}}", "style.sheets: must be an array");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'sheet':{}}]}}", "style.sheets[0].name: required");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'hudson','sheet':{}}]}}",
+         "style.sheets[0].name: names starting with 'hud' are reserved for hud");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a'}]}}", "style.sheets[0].sheet: required");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'fonts':{}}}]}}",
+         "style.sheets[0].sheet.fonts: unknown member");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'radius':-1}}}}]}}",
+         "style.sheets[0].sheet.styles.button.radius: must be a number from 0 to 1000000");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'hover':{}}}}}]}}",
+         "style.sheets[0].sheet.styles.button.hover: not supported yet");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'transition':1}}}}]}}",
+         "style.sheets[0].sheet.styles.button.transition: not supported yet");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'text':'x'}}}}]}}",
+         "style.sheets[0].sheet.styles.button.text: not a property a style can set");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'color':null}}}}]}}",
+         "style.sheets[0].sheet.styles.button.color: must not be null in a style");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'color':'$x'}}}}]}}",
+         "style.sheets[0].sheet.styles.button.color: unknown token '$x'");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'b':{'extends':'c'}}}}]}}",
+         "style.sheets[0].sheet.styles.b.extends: extends no style of this sheet or its imports");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'b':{'extends':'b'}}}}]}}",
+         "style.sheets[0].sheet.styles.b.extends: extends itself, through the styles it extends");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'tokens':{'t':'red'}}}]}}",
+         "style.sheets[0].sheet.tokens.t: must be a color, '#RRGGBB' or '#RRGGBBAA'");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'themes':{'dim':{}}}}]}}",
+         "style.sheets[0].sheet.themes.dim: unknown member");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'imports':{'x':'nope'}}}]}}",
+         "style.sheets[0].sheet.imports.x: not a loaded style sheet");
+    /* A later error undoes the sheets before it, so the call can be sent
+       again. */
+    FAIL("hud.initialize", INIT "'style':{'sheets':[" APP_SHEET "],'use':'app','theme':'nope'}}",
+         "style.theme: must be 'light', 'dark' or 'system'");
+    FAIL_CODE("view.set", "{'window':'main','root':{'type':'box'}}", -32000,
+              "view.set is not allowed while waiting for hud.initialize");
+    OK("hud.initialize", INIT "'style':{'sheets':[" APP_SHEET "],'use':'app','theme':'dark'}}",
+       INIT_REPLY("dark"));
+    OK("window.open", "{'window':'main','title':'','width':100,'height':100}", "{'revision':4}");
+    OK("view.set", "{'window':'main','root':{'type':'panel','id':'p','style':'card','background':'$brand',"
+                   "'children':[{'type':'text','text':'x','color':'$hud.muted'}]}}", "{'revision':10}");
+    CHECK(hud_value_equal(*value("p", HUD_KEY_BACKGROUND), hud_string(HUD_STR("brand"))));
+    CHECK(style_get_theme(style) == STYLE_DARK);
+    end();
+
+    begin();
+    OK("hud.initialize", INIT "'style':{'theme':'system'}}", INIT_REPLY("light"));
+    end();
+}
+
+/* style.set, asset.load and asset.unload of style sheets, and the properties
+   that use them. */
+static void test_style_messages(void)
+{
+    begin_main();
+    OK("style.set", "{'theme':'dark'}", "{}");
+    CHECK(style_get_theme(style) == STYLE_DARK);
+    OK("style.set", "{}", "{}");
+    CHECK(style_get_theme(style) == STYLE_DARK);
+    FAIL("style.set", "{'theme':'dim'}", "theme: must be 'light', 'dark' or 'system'");
+    FAIL("style.set", "{'use':'app'}", "use: no style sheet is loaded with the name 'app'");
+    FAIL("style.set", "{'fonts':[]}", "fonts: unknown member");
+    FAIL("style.set", "{'theme':'light','use':'app'}", "use: no style sheet is loaded with the name 'app'");
+    CHECK(style_get_theme(style) == STYLE_DARK);
+
+    /* Tokens and styles are those of the sheet in use, hud to begin with. */
+    OK("view.set", "{'window':'main','root':{'type':'panel','id':'b','background':'$surface','style':'button.primary',"
+                   "'border':{'width':1,'color':'$border'}}}", "{'revision':9}");
+    CHECK(hud_value_equal(*value("b", HUD_KEY_BORDER_WIDTH), hud_number(1)));
+    CHECK(hud_value_equal(*value("b", HUD_KEY_BORDER), hud_string(HUD_STR("border"))));
+    FAIL("view.set", "{'window':'main','root':{'type':'panel','background':'$brand'}}",
+         "root.background: unknown token '$brand'");
+    FAIL("view.set", "{'window':'main','root':{'type':'panel','style':'card'}}", "root.style: unknown style 'card'");
+    FAIL("view.set", "{'window':'main','root':{'type':'panel','style':3}}", "root.style: must be a non-empty string");
+    FAIL("view.set", "{'window':'main','root':{'type':'panel','border':{'width':1}}}", "root.border.color: required");
+    FAIL("view.set", "{'window':'main','root':{'type':'panel','border':{'color':'#000000'}}}",
+         "root.border.width: required");
+    FAIL("view.set", "{'window':'main','root':{'type':'panel','border':{'width':1,'color':'#000000','x':1}}}",
+         "root.border.x: unknown member");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'text','text':'x',"
+                   "'border':{'width':1,'color':'#000000'}}]}}",
+         "root.children[0].border: not a property of text");
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'b','props':{'border':null,'style':null}}]}",
+       "{'revision':12}");
+    CHECK(!value("b", HUD_KEY_BORDER) && !value("b", HUD_KEY_BORDER_WIDTH) && !value("b", HUD_KEY_STYLE));
+
+    /* A sheet is loaded, used, replaced and unloaded. */
+    OK("asset.load", "{'type':'style'," APP_MEMBERS "}", "{}");
+    OK("style.set", "{'use':'app','theme':'light'}", "{}");
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'b','props':{'style':'card','background':'$brand'}}]}",
+       "{'revision':14}");
+    FAIL("asset.unload", "{'type':'style','name':'app'}", "name: the sheet is in use");
+    OK("asset.load", "{'type':'style','name':'lib','sheet':{'tokens':{'x':'#000000'}}}", "{}");
+    OK("asset.load", "{'type':'style','name':'user','sheet':{'imports':{'lib':'lib'}}}", "{}");
+    FAIL("asset.unload", "{'type':'style','name':'lib'}", "name: the sheet is imported by another");
+    FAIL("asset.load", "{'type':'style','name':'lib','sheet':{'imports':{'u':'user'}}}",
+         "sheet.imports.u: would make imports circular");
+    OK("asset.unload", "{'type':'style','name':'user'}", "{}");
+    OK("asset.unload", "{'type':'style','name':'lib'}", "{}");
+    FAIL("asset.unload", "{'type':'style','name':'lib'}", "name: no style sheet of this name is loaded");
+    FAIL("asset.unload", "{'type':'style','name':'hud'}", "name: names starting with 'hud' are reserved for hud");
+    FAIL("asset.load", "{'type':'style','name':'hud','sheet':{}}",
+         "name: names starting with 'hud' are reserved for hud");
+    FAIL("asset.load", "{'type':'style','name':'x'}", "sheet: required");
+    FAIL("asset.load", "{'type':'style','name':'x','sheet':{},'path':'/x'}", "path: unknown member");
+    FAIL("asset.load", "{'type':'style','name':'x','sheet':{'styles':{'s':{'size':'big'}}}}",
+         "sheet.styles.s.size: must be a number from 0 to 1000000");
+    FAIL("asset.unload", "{'type':'style'}", "name: required");
+    CHECK(!session_asset_pending(session, &(session_asset){0}));
     end();
 }
 
@@ -723,7 +853,7 @@ static void test_view_set(void)
     for (size_t i = 0; i < sizeof bad_colors / sizeof *bad_colors; i++) {
         char params[256];
         snprintf(params, sizeof params, "{'window':'main','root':{'type':'panel','background':%s}}", bad_colors[i]);
-        FAIL("view.set", params, "root.background: must be a color, '#RRGGBB' or '#RRGGBBAA'");
+        FAIL("view.set", params, "root.background: must be a color, '#RRGGBB' or '#RRGGBBAA', or a token, '$name'");
     }
     FAIL("view.set", "{'window':'main','root':{'type':'row'},'x':1}", "x: unknown member");
     FAIL("view.set", "{'root':{'type':'row'}}", "window: required");
@@ -1167,6 +1297,53 @@ static void check_event(int at, hud_str got, const char *line)
 
 #define EVENT(got, line) check_event(__LINE__, got, line)
 
+/* Style sheets a host could give to make hud do too much are refused. */
+static void test_hostile_sheets(void)
+{
+    static char params[1 << 15];
+    char name[128];
+    size_t len;
+
+    begin_main();
+    /* A name longer than 64 bytes. */
+    memset(name, 'a', 65);
+    name[65] = 0;
+    snprintf(params, sizeof params, "{'type':'style','name':'%s','sheet':{}}", name);
+    FAIL("asset.load", params, "name: names must be 1 to 64 bytes");
+
+    /* More than 256 tokens. */
+    len = (size_t)snprintf(params, sizeof params, "{'type':'style','name':'t','sheet':{'tokens':{");
+    for (int i = 0; i < 257; i++)
+        len += (size_t)snprintf(params + len, sizeof params - len, "%s't%d':'#000000'", i ? "," : "", i);
+    snprintf(params + len, sizeof params - len, "}}}");
+    FAIL("asset.load", params, "sheet.tokens.t256: too many tokens: at most 256");
+
+    /* More than 16 levels of extends. */
+    len = (size_t)snprintf(params, sizeof params, "{'type':'style','name':'e','sheet':{'styles':{'s0':{}");
+    for (int i = 1; i < 18; i++)
+        len += (size_t)snprintf(params + len, sizeof params - len, ",'s%d':{'extends':'s%d'}", i, i - 1);
+    snprintf(params + len, sizeof params - len, "}}}");
+    FAIL("asset.load", params, "sheet.styles.s17.extends: has more than 16 levels of extends");
+
+    /* Imports more than 8 levels deep. */
+    OK("asset.load", "{'type':'style','name':'i0','sheet':{}}", "{}");
+    for (int i = 1; i <= 8; i++) {
+        snprintf(params, sizeof params, "{'type':'style','name':'i%d','sheet':{'imports':{'x':'i%d'}}}", i, i - 1);
+        OK("asset.load", params, "{}");
+    }
+    FAIL("asset.load", "{'type':'style','name':'i9','sheet':{'imports':{'x':'i8'}}}",
+         "sheet: would make imports more than 8 levels deep");
+
+    /* More than 64 sheets. */
+    for (int i = 10; i < 64; i++) {
+        snprintf(params, sizeof params, "{'type':'style','name':'n%d','sheet':{}}", i);
+        OK("asset.load", params, "{}");
+    }
+    FAIL("asset.load", "{'type':'style','name':'last','sheet':{}}",
+         "name: too many style sheets: at most 64 are loaded");
+    end();
+}
+
 static void test_events(void)
 {
     begin_main();
@@ -1597,7 +1774,7 @@ static void test_assets(void)
 
     /* Before any window is open, a load waits for app, which answers with
        the size, or an error about the path. */
-    OK("hud.initialize", "{'protocol':1,'app':{'id':'a','name':'b'}}", "{'protocol':1,'version':'" HUD_VERSION "'}");
+    OK("hud.initialize", "{'protocol':1,'app':{'id':'a','name':'b'}}", "{'protocol':1,'version':'" HUD_VERSION "','theme':'light'}");
     ASSET_WAITS("asset.load", "{'type':'image','name':'logo','path':'" ABSOLUTE "'}", true, "logo",
                 STORED);
     ASSET_REPLY(NULL, 24, 12.5f, "{'jsonrpc':'2.0','id':3,'result':{'width':24,'height':12.5}}");
@@ -1620,9 +1797,9 @@ static void test_assets(void)
     /* Checked before app sees it. */
     FAIL("asset.load", "{'name':'a','path':'" ABSOLUTE "'}", "type: required");
     FAIL("asset.load", "{'type':'font','name':'a','path':'" ABSOLUTE "'}",
-         "type: must be 'image', the only type of asset there is yet");
+         "type: must be 'image' or 'style'");
     FAIL("asset.load", "{'type':1,'name':'a','path':'" ABSOLUTE "'}", "type: must be a string");
-    FAIL("asset.unload", "{'type':'view','name':'a'}", "type: must be 'image', the only type of asset there is yet");
+    FAIL("asset.unload", "{'type':'view','name':'a'}", "type: must be 'image' or 'style'");
     FAIL("asset.load", "{'type':'image','path':'" ABSOLUTE "'}", "name: required");
     FAIL("asset.load", "{'type':'image','name':'','path':'" ABSOLUTE "'}", "name: must be a non-empty string");
     FAIL("asset.load", "{'type':'image','name':'hud.folder','path':'" ABSOLUTE "'}",
@@ -1685,6 +1862,8 @@ int main(void)
     test_depth();
     test_state_rules();
     test_initialize_errors();
+    test_initialize_style();
+    test_style_messages();
     test_window();
     test_title_bar();
     test_transparent();
@@ -1697,6 +1876,7 @@ int main(void)
     test_notifications();
     test_windows_share_ids();
     test_hostile_text();
+    test_hostile_sheets();
     test_events();
     test_resizable();
     test_open();

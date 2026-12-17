@@ -68,6 +68,7 @@ static const hud_property common_properties[] = {
     {HUD_STR("grow"), HUD_KEY_GROW, HUD_PROPERTY_SIZE},
     {HUD_STR("margin"), HUD_KEY_MARGIN, HUD_PROPERTY_SIZE},
     {HUD_STR("opacity"), HUD_KEY_OPACITY, HUD_PROPERTY_OPACITY},
+    {HUD_STR("style"), HUD_KEY_STYLE, HUD_PROPERTY_STYLE},
     {HUD_STR("drag"), HUD_KEY_DRAG, HUD_PROPERTY_KIND},
     {HUD_STR("drop"), HUD_KEY_DROP, HUD_PROPERTY_KINDS},
     {HUD_STR("drag_label"), HUD_KEY_DRAG_LABEL, HUD_PROPERTY_STRING},
@@ -93,6 +94,21 @@ const hud_property *hud_find_property(const hud_type *type, hud_str name)
         if (hud_str_equal(type->properties[i].name, name))
             return &type->properties[i];
     return NULL;
+}
+
+bool hud_has_key(const hud_type *type, uint16_t key)
+{
+    if (key >= HUD_KEY_SHADOW_X && key <= HUD_KEY_SHADOW_BLUR)
+        key = HUD_KEY_SHADOW;
+    if (key == HUD_KEY_BORDER_WIDTH)
+        key = HUD_KEY_BORDER;
+    for (size_t i = 0; i < sizeof common_properties / sizeof *common_properties; i++)
+        if (common_properties[i].key == key)
+            return true;
+    for (size_t i = 0; i < type->property_count; i++)
+        if (type->properties[i].key == key)
+            return true;
+    return false;
 }
 
 /* The events every type has. */

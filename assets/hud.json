@@ -1,0 +1,31 @@
+{
+  "tokens": {
+    "background": "#FFFFFF",
+    "surface": "#F3F4F6",
+    "text": "#111827",
+    "muted": "#4B5563",
+    "border": "#00000026",
+    "accent": "#2563EB",
+    "accent-text": "#FFFFFF",
+    "danger": "#DC2626"
+  },
+  "themes": {
+    "dark": {
+      "background": "#111827",
+      "surface": "#1F2937",
+      "text": "#F9FAFB",
+      "muted": "#9CA3AF",
+      "border": "#FFFFFF26",
+      "accent": "#60A5FA",
+      "accent-text": "#111827",
+      "danger": "#F87171"
+    }
+  },
+  "styles": {
+    "window": {"background": "$background", "color": "$text"},
+    "button": {"background": "$surface", "border": {"width": 1, "color": "$border"}, "radius": 6},
+    "button.primary": {"extends": "button", "background": "$accent", "color": "$accent-text",
+                       "border": {"width": 1, "color": "$accent"}},
+    "divider": {"color": "$border"}
+  }
+}

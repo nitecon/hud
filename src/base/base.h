@@ -78,6 +78,9 @@ typedef enum {
     HUD_KEY_OPEN_SIZE, HUD_KEY_OPEN, HUD_KEY_OPEN_AS, HUD_KEY_OPEN_ON, /* for a child of a dock */
     HUD_KEY_ON_OPEN_CHANGED,
     HUD_KEY_IMAGE,        /* an image's name */
+    HUD_KEY_STYLE,        /* the name of a style */
+    HUD_KEY_BORDER,       /* a border's color; the border property also sets the next key */
+    HUD_KEY_BORDER_WIDTH,
     /* Internal: never set or read by the host. */
     HUD_KEY_WIDGET_STATE, /* kept by input */
     HUD_KEY_WIDGET_PART,  /* kept by widgets: the part of a widget hovered or pressed */
@@ -101,7 +104,8 @@ typedef enum {
     HUD_PROPERTY_SIZE,      /* a number from 0 to HUD_MAX_SIZE */
     HUD_PROPERTY_POSITION,  /* a number from -HUD_MAX_SIZE to HUD_MAX_SIZE */
     HUD_PROPERTY_ELEVATION, /* a number from -HUD_MAX_ELEVATION to HUD_MAX_ELEVATION */
-    HUD_PROPERTY_COLOR,     /* "#RRGGBB" or "#RRGGBBAA" */
+    HUD_PROPERTY_COLOR,     /* "#RRGGBB" or "#RRGGBBAA", or "$" and the name of a token, kept
+                               as the name without "$" */
     HUD_PROPERTY_STRING,    /* any string, including an empty one */
     HUD_PROPERTY_NAME,      /* a non-empty string */
     HUD_PROPERTY_OPACITY,   /* a number from 0 to 1 */
@@ -111,9 +115,11 @@ typedef enum {
     HUD_PROPERTY_AREA,      /* a hud_area, given by name */
     HUD_PROPERTY_OPEN_AS,   /* a hud_open_as, given by name */
     HUD_PROPERTY_OPEN_ON,   /* a hud_open_on, given by name */
-    HUD_PROPERTY_SHADOW     /* {"x", "y", "blur", "color"}, kept under HUD_KEY_SHADOW and the
+    HUD_PROPERTY_SHADOW,    /* {"x", "y", "blur", "color"}, kept under HUD_KEY_SHADOW and the
                                three keys after it, or false for none, kept as a color
                                without alpha */
+    HUD_PROPERTY_BORDER,    /* {"width", "color"}, kept under HUD_KEY_BORDER and HUD_KEY_BORDER_WIDTH */
+    HUD_PROPERTY_STYLE      /* the name of a style in the sheet in use */
 } hud_property_kind;
 
 /* The kind of files dropped from another program (architecture 7.9). */
@@ -168,11 +174,14 @@ typedef struct {
 
 /* Where a node is within its window, in logical units. clip is the index, in
    the same list, of the nearest ancestor that cuts it at its outline, or
-   HUD_NO_CLIP. */
+   HUD_NO_CLIP. radius is its corner radius, and color the color its own or
+   the nearest ancestor's style or node gives it (architecture 7.3), 0xRRGGBBAA. */
 typedef struct {
     hud_handle node;
     hud_rect rect;
     size_t clip;
+    float radius;
+    uint32_t color;
 } hud_placed;
 
 #define HUD_NO_CLIP SIZE_MAX
@@ -246,12 +255,16 @@ typedef struct {
 } hud_clip;
 
 /* Finds a property of this type, including those every type has (width,
-   height, grow, margin, opacity, drag, drop, drag_label and drag_files, area,
+   height, grow, margin, opacity, style, drag, drop, drag_label and drag_files, area,
    resizable, min, max, open_size, open, open_as and open_on, which only a
    child of a dock may have, and x and y, which only a child of a canvas
    may have).
    NULL if there is none. */
 const hud_property *hud_find_property(const hud_type *type, hud_str name);
+
+/* Whether the type has the property kept under the key, as hud_find_property
+   finds them. The keys a shadow or border also sets count as theirs. */
+bool hud_has_key(const hud_type *type, uint16_t key);
 
 /* Finds an event of this type, including resized and open_changed, which
    every type has.

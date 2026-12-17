@@ -6,6 +6,7 @@
 #include "base.h"
 
 struct hud_store;
+struct hud_style;
 struct hud_paint;
 struct text_engine;
 
@@ -42,10 +43,12 @@ widgets_part widgets_pointer(struct hud_store *store, const hud_placed *placed, 
                              hud_handle clicked);
 
 /* Draws one node of this module at its place, with lines line thick, in
-   logical units, as layout makes them. Its children are separate nodes and
-   are not drawn here. A node the module does not own draws nothing. Returns
-   false if the text atlas is full, as paint_text does. */
-bool widgets_draw(const struct hud_store *store, struct hud_paint *paint, struct text_engine *engine,
-                  hud_placed placed, float line);
+   logical units, as layout makes them, and the values a style can give
+   from style. window_buttons draws in the placed color. Its children are
+   separate nodes and are not drawn here. A node the module does not own
+   draws nothing. Returns false if the text atlas is full, as paint_text
+   does. */
+bool widgets_draw(const struct hud_store *store, const struct hud_style *style, struct hud_paint *paint,
+                  struct text_engine *engine, hud_placed placed, float line);
 
 #endif

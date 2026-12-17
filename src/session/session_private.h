@@ -5,6 +5,7 @@
 #include "protocol.h"
 #include "session.h"
 #include "store.h"
+#include "style.h"
 
 enum { SESSION_BUFFER_SIZE = 512 };
 
@@ -16,6 +17,7 @@ typedef struct {
 
 struct hud_session {
     hud_store *store;
+    hud_style *style;
     protocol_writer *writer;
     int connection;
     session_buffer path; /* where the value being read is, such as root.children[1] */
@@ -26,6 +28,8 @@ struct hud_session {
     bool asset_pending;     /* asset_message is kept for the reply, and asset's strings are in it */
     session_asset asset;
     protocol_message asset_message;
+    char *list;             /* a list parse_property read, kept as one string */
+    size_t list_capacity;
 };
 
 #define SESSION_NAME "must be a non-empty string"
@@ -64,12 +68,39 @@ bool session_node_member(hud_session *s, const protocol_json *object, const char
 
 /* session_view.c */
 
+/* "#RRGGBB" or "#RRGGBBAA" to 0xRRGGBBAA. */
+bool session_parse_color(hud_str text, uint32_t *color);
+
 /* Checks a path of a file: absolute in the system's own form, without NUL.
    The path names it. */
 bool session_check_path(hud_session *s, hud_value value);
 
+/* The most keys one property sets: a shadow's four. */
+enum { SESSION_MAX_KEYS = 4 };
+
+typedef struct {
+    uint16_t key;
+    hud_value value;
+} session_value;
+
+/* Reads a property's value from the host into the values of the keys it
+   sets, setting *count, as the store keeps them. null gives none for each.
+   The path names it. A string value is valid until the next call. */
+bool session_parse_property(hud_session *s, const hud_property *property, const protocol_json *json,
+                            session_value *values, size_t *count);
+
 bool session_create_node(hud_session *s, const protocol_json *json, hud_handle window,
                          hud_handle parent, hud_handle before, bool must_be_layout);
 bool session_apply_op(hud_session *s, const protocol_json *op, hud_handle window);
+
+/* session_style.c */
+
+/* Loads the sheet that the object names and gives, {"name", "sheet"} with
+   any other members already checked, replacing one of the same name. Names
+   starting with "hud" are reserved unless builtin. The path names the
+   object. */
+bool session_load_sheet(hud_session *s, const protocol_json *object, bool builtin);
+/* Unloads the sheet that the params {"name"} name; hud's own cannot be. */
+bool session_unload_sheet(hud_session *s, const protocol_json *params);
 
 #endif

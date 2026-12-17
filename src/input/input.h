@@ -25,9 +25,9 @@ typedef enum {
    HUD_NO_HANDLE; it wins over the widgets beneath it. Otherwise the event
    goes to the topmost node under the pointer, the last in the list, then up
    to the nearest widget containing it. What a cutting ancestor cuts off, at
-   its rectangle and rounded corners, is not under the pointer. Disabled
-   widgets do nothing. While a handle is pressed widgets do nothing, and
-   while a widget is pressed handles do nothing.
+   its rectangle and the radius it was placed with, is not under the
+   pointer. Disabled widgets do nothing. While a handle is pressed widgets do
+   nothing, and while a widget is pressed handles do nothing.
 
    A handle's state, from the same machine, is kept on its section under
    HUD_KEY_HANDLE_STATE. Sets *active to the section whose handle is hovered
