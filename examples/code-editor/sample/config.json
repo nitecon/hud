@@ -1,0 +1,21 @@
+{
+  "name": "garden-planner",
+  "version": "0.3.1",
+  "debug": false,
+  "window": {
+    "width": 1024,
+    "height": 720,
+    "theme": "system"
+  },
+  "beds": [
+    {"id": 1, "plant": "tomato", "rows": 4, "spacing": 0.6},
+    {"id": 2, "plant": "lettuce", "rows": 6, "spacing": 0.25},
+    {"id": 3, "plant": "basil", "rows": 2, "spacing": 0.3}
+  ],
+  "watering": {
+    "days": ["mon", "wed", "fri"],
+    "minutes": 15,
+    "skip_if_rain": true
+  },
+  "notes": null
+}

@@ -1,0 +1,46 @@
+{
+  "imports": {"hud": "hud"},
+  "tokens": {
+    "keyword": "#7E22CE",
+    "string": "#15803D",
+    "comment": "#6B7280",
+    "number": "#B45309",
+    "name": "#1D4ED8"
+  },
+  "themes": {
+    "dark": {
+      "keyword": "#C9A4FF",
+      "string": "#8AD69C",
+      "comment": "#8E939B",
+      "number": "#F0B46E",
+      "name": "#7DB9FF"
+    }
+  },
+  "styles": {
+    "header": {"background": "$hud.surface", "color": "$hud.text"},
+    "status": {"background": "$hud.surface", "color": "$hud.muted"},
+    "activity": {"background": "$hud.surface"},
+    "activity.button": {"background": "$hud.surface", "color": "$hud.muted", "padding": 6, "radius": 6,
+                        "border": {"width": 0, "color": "$hud.border"},
+                        "hover": {"background": "$hud.surface-hover", "color": "$hud.text"},
+                        "pressed": {"background": "$hud.surface-pressed"}},
+    "activity.on": {"extends": "activity.button", "background": "$hud.surface-pressed", "color": "$hud.text"},
+    "side": {"background": "$hud.surface"},
+    "title": {"size": 11, "color": "$hud.muted"},
+    "editor": {"background": "$hud.background"},
+    "code": {"font": "hud.mono", "size": 13},
+    "code.line-number": {"extends": "code", "color": "$hud.muted"},
+    "code.keyword": {"extends": "code", "color": "$keyword"},
+    "code.string": {"extends": "code", "color": "$string"},
+    "code.comment": {"extends": "code", "color": "$comment"},
+    "code.number": {"extends": "code", "color": "$number"},
+    "code.name": {"extends": "code", "color": "$name"},
+    "agent": {"background": "$hud.surface"},
+    "bubble.user": {"background": "$hud.accent", "color": "$hud.accent-text", "radius": 10, "padding": 8},
+    "bubble.agent": {"background": "$hud.background", "color": "$hud.text", "radius": 10, "padding": 8,
+                     "border": {"width": 1, "color": "$hud.border"}},
+    "input": {"background": "$hud.background", "color": "$hud.muted", "radius": 6, "padding": 8,
+              "border": {"width": 1, "color": "$hud.border"}},
+    "small": {"size": 12, "color": "$hud.muted"}
+  }
+}

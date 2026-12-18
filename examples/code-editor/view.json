@@ -1,0 +1,40 @@
+{"type": "dock", "children": [
+  {"type": "panel", "area": "top", "padding": 0, "drag_window": true, "style": "header", "children": [
+    {"type": "row", "gap": 0, "children": [
+      {"type": "heading", "text": "Code editor", "size": 14, "grow": 1},
+      {"type": "window_buttons"}]}]},
+
+  {"type": "panel", "area": "bottom", "padding": 0, "style": "status", "children": [
+    {"type": "row", "padding": 5, "gap": 16, "children": [
+      {"type": "image", "image": "hud.file-code", "width": 16},
+      {"type": "text", "id": "status-file", "text": "No file open", "size": 12, "grow": 1},
+      {"type": "text", "id": "status-theme", "text": "", "size": 12}]}]},
+
+  {"type": "panel", "area": "left", "width": 48, "padding": 6, "style": "activity", "children": [
+    {"type": "column", "gap": 6, "children": [
+      {"type": "button", "id": "act-files", "style": "activity.on", "on": ["click"], "children": [
+        {"type": "image", "image": "hud.folder", "width": 24}]},
+      {"type": "button", "id": "act-ext", "style": "activity.button", "on": ["click"], "children": [
+        {"type": "image", "image": "hud.puzzle", "width": 24}]}]}]},
+
+  {"type": "panel", "id": "side", "area": "left", "width": 220, "resizable": true, "min": 160, "max": 420,
+   "padding": 0, "style": "side", "children": []},
+
+  {"type": "panel", "area": "right", "width": 320, "resizable": true, "min": 240, "max": 560,
+   "padding": 0, "style": "agent", "children": [
+    {"type": "column", "gap": 0, "grow": 1, "children": [
+      {"type": "row", "padding": 10, "children": [
+        {"type": "image", "image": "hud.chat", "width": 16},
+        {"type": "text", "text": "AGENT", "style": "title"}]},
+      {"type": "scroll", "id": "chat", "grow": 1, "children": [
+        {"type": "column", "id": "messages", "padding": 10, "children": []}]},
+      {"type": "row", "padding": 10, "children": [
+        {"type": "panel", "grow": 1, "style": "input", "children": [
+          {"type": "text", "text": "Ask the agent something", "size": 13}]},
+        {"type": "button", "id": "send", "style": "hud.button.primary", "on": ["click"], "children": [
+          {"type": "image", "image": "hud.send", "width": 16},
+          {"type": "text", "text": "Send"}]}]}]}]},
+
+  {"type": "panel", "padding": 0, "style": "editor", "children": [
+    {"type": "tabs", "id": "editors", "padding": 0, "on": ["selected", "close"], "children": []}]}
+]}

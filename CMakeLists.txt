@@ -337,6 +337,9 @@ set_tests_properties(usage PROPERTIES PASS_REGULAR_EXPRESSION "^usage: hud ")
 # Runs the real executable over real pipes.
 add_test(NAME pipe COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tests/pipe_test.py $<TARGET_FILE:hud>)
 
+# Runs the examples' hosts against the real executable.
+add_test(NAME examples COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tests/example_test.py $<TARGET_FILE:hud>)
+
 # Draws recorded sessions and compares them with the saved images.
 file(GLOB image_sessions CONFIGURE_DEPENDS tests/images/*.jsonl)
 foreach(session_file ${image_sessions})
