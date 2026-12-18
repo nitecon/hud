@@ -9,9 +9,10 @@ SHEET = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Text tokens, and the tokens they are drawn on.
 PAIRS = [
     ("text", "background"), ("text", "surface"),
+    ("text", "surface-hover"), ("text", "surface-pressed"),
     ("muted", "background"), ("muted", "surface"),
     ("accent", "background"), ("danger", "background"),
-    ("accent-text", "accent"),
+    ("accent-text", "accent"), ("accent-text", "accent-hover"), ("accent-text", "accent-pressed"),
 ]
 
 

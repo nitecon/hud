@@ -60,6 +60,11 @@ const char *style_define(hud_style *style, hud_str name, hud_str extends);
    as a color. */
 const char *style_value(hud_style *style, uint16_t key, hud_value value);
 
+/* After this, style_value gives the values of the style last started for
+   the state, WIDGET_HOVERED, WIDGET_PRESSED or WIDGET_DISABLED, until the
+   next style_state or style_define. */
+const char *style_state(hud_style *style, int state);
+
 /* Ends the sheet, which takes its place if every style it extends exists,
    without a circle. Otherwise sets *at to the name of the style at fault, or
    leaves it empty if the fault is in the imports. */
@@ -85,8 +90,11 @@ bool style_has_style(const hud_style *style, hud_str name);
 /* The node's value for a styled key, from the first of: the node itself,
    the style it names, the style named after its type in the sheet in use,
    and the same in "hud", with the tokens of it that the sheet in use
-   replaces. A token is given as its color, and one that is
-   missing counts as not set. A key the type has no property for is never
+   replaces. In each style, and each it extends, the value for the node's
+   state comes before the plain one. The state is disabled if the node's
+   disabled is true, otherwise pressed or hovered as its widget state says.
+   Pressed takes the style's hovered value where it has none of its own.
+   A token is given as its color, and one that is missing counts as not set. A key the type has no property for is never
    set, except color, which a node passes on to what is in it. hud_none()
    if none has it, for the caller's default. HUD_NO_HANDLE as the node gives
    the styles of the type alone, and the store may then be NULL. */

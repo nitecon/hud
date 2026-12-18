@@ -17,8 +17,19 @@ static const hud_property style_properties[] = {
     {HUD_STR("size"), HUD_KEY_SIZE, HUD_PROPERTY_SIZE},
 };
 
+/* The states a style may give values for. */
+static const char *const states[] = {"hover", "pressed", "disabled", NULL};
+
 /* Parts of a style that are designed but not built yet. */
-static const char *const not_yet[] = {"hover", "pressed", "focused", "disabled", "selected", "transition", NULL};
+static const char *const not_yet[] = {"focused", "selected", "transition", NULL};
+
+static bool listed(hud_str key, const char *const *names)
+{
+    for (const char *const *name = names; *name; name++)
+        if (hud_str_equal(key, session_cstr(*name)))
+            return true;
+    return false;
+}
 
 /* Fails with what style returned, if anything. */
 static bool check(hud_session *s, const char *problem)
@@ -87,28 +98,31 @@ static bool read_themes(hud_session *s, const protocol_json *themes)
     return true;
 }
 
-/* Reads one style's properties, after its extends. */
-static bool read_style(hud_session *s, const protocol_json *json)
+/* Reads one style's plain properties, after its extends, or those of one of
+   its states. A state cannot move the layout. */
+static bool read_style(hud_session *s, const protocol_json *json, bool in_state)
 {
     protocol_iterator members = protocol_iterate(json);
     hud_str key;
     const protocol_json *value;
     bool ok = true;
     while (ok && protocol_next(&members, &key, &value)) {
-        if (hud_str_equal(key, HUD_STR("extends")))
+        bool extends = hud_str_equal(key, HUD_STR("extends")), state = listed(key, states);
+        if (!in_state && (extends || state))
             continue;
         size_t mark = session_path_key(s, key);
         const hud_property *property = NULL;
         for (size_t i = 0; i < sizeof style_properties / sizeof *style_properties; i++)
             if (hud_str_equal(style_properties[i].name, key))
                 property = &style_properties[i];
-        bool later = false;
-        for (const char *const *name = not_yet; *name; name++)
-            later = later || hud_str_equal(key, session_cstr(*name));
+        bool moves = property && (property->key == HUD_KEY_PADDING || property->key == HUD_KEY_GAP ||
+                                  property->key == HUD_KEY_MARGIN || property->key == HUD_KEY_SIZE);
         session_value values[SESSION_MAX_KEYS];
         size_t count = 0;
-        if (later)
+        if (listed(key, not_yet))
             ok = session_fail(s, "not supported yet");
+        else if (in_state && (extends || state || moves))
+            ok = session_fail(s, "cannot be set in a state");
         else if (!property)
             ok = session_fail(s, "not a property a style can set");
         else if (protocol_kind_of(value) == PROTOCOL_SCALAR && protocol_scalar(value).type == HUD_VALUE_NONE)
@@ -123,6 +137,22 @@ static bool read_style(hud_session *s, const protocol_json *json)
     return ok;
 }
 
+/* Reads the style's states, after its plain properties. */
+static bool read_states(hud_session *s, const protocol_json *json)
+{
+    static const int state_of[] = {WIDGET_HOVERED, WIDGET_PRESSED, WIDGET_DISABLED};
+    for (size_t i = 0; states[i]; i++) {
+        const protocol_json *state;
+        size_t mark;
+        bool ok = optional_object(s, json, states[i], &state, &mark) &&
+                  (!state || (check(s, style_state(s->style, state_of[i])) && read_style(s, state, true)));
+        session_path_pop(s, mark);
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
 static bool read_styles(hud_session *s, const protocol_json *styles)
 {
     protocol_iterator members = protocol_iterate(styles);
@@ -134,7 +164,8 @@ static bool read_styles(hud_session *s, const protocol_json *styles)
         hud_value extends = hud_string(HUD_STR(""));
         ok = session_require(s, json, PROTOCOL_OBJECT) &&
              session_scalar_member(s, json, "extends", false, session_is_name, SESSION_NAME, &extends) &&
-             check(s, style_define(s->style, name, extends.as.string)) && read_style(s, json);
+             check(s, style_define(s->style, name, extends.as.string)) && read_style(s, json, false) &&
+             read_states(s, json);
         session_path_pop(s, mark);
     }
     return ok;

@@ -550,8 +550,36 @@ static void test_initialize_style(void)
          "style.sheets[0].sheet.fonts: unknown member");
     FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'radius':-1}}}}]}}",
          "style.sheets[0].sheet.styles.button.radius: must be a number from 0 to 1000000");
-    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'hover':{}}}}}]}}",
-         "style.sheets[0].sheet.styles.button.hover: not supported yet");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'focused':{}}}}}]}}",
+         "style.sheets[0].sheet.styles.button.focused: not supported yet");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'selected':{}}}}}]}}",
+         "style.sheets[0].sheet.styles.button.selected: not supported yet");
+    /* What a state cannot set. */
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'hover':1}}}}]}}",
+         "style.sheets[0].sheet.styles.button.hover: must be an object");
+    static const char *const refused[][2] = {
+        {"padding", "1"}, {"gap", "1"}, {"margin", "1"}, {"size", "1"}, {"extends", "'button'"},
+        {"hover", "{}"}, {"pressed", "{}"}, {"disabled", "{}"},
+    };
+    for (size_t i = 0; i < sizeof refused / sizeof *refused; i++) {
+        char params[256], message[128];
+        snprintf(params, sizeof params,
+                 INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'pressed':{'%s':%s}}}}}]}}",
+                 refused[i][0], refused[i][1]);
+        snprintf(message, sizeof message, "style.sheets[0].sheet.styles.button.pressed.%s: cannot be set in a state",
+                 refused[i][0]);
+        FAIL("hud.initialize", params, message);
+    }
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'hover':{'focused':{}}}}}}]}}",
+         "style.sheets[0].sheet.styles.button.hover.focused: not supported yet");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'disabled':{'text':'x'}}}}}]}}",
+         "style.sheets[0].sheet.styles.button.disabled.text: not a property a style can set");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'hover':{'color':null}}}}}]}}",
+         "style.sheets[0].sheet.styles.button.hover.color: must not be null in a style");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'hover':{'color':'$x'}}}}}]}}",
+         "style.sheets[0].sheet.styles.button.hover.color: unknown token '$x'");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'hover':{'opacity':2}}}}}]}}",
+         "style.sheets[0].sheet.styles.button.hover.opacity: must be a number from 0 to 1");
     FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'transition':1}}}}]}}",
          "style.sheets[0].sheet.styles.button.transition: not supported yet");
     FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'text':'x'}}}}]}}",
@@ -648,6 +676,29 @@ static void test_style_messages(void)
     FAIL("asset.load", "{'type':'style','name':'x','sheet':{'styles':{'s':{'size':'big'}}}}",
          "sheet.styles.s.size: must be a number from 0 to 1000000");
     FAIL("asset.unload", "{'type':'style'}", "name: required");
+
+    /* A sheet with states, which style shows for the node's state. b's style
+       and token are not in it, so count as not set. */
+    OK("asset.load", "{'type':'style','name':'states','sheet':{'tokens':{'h':'#112233'},'styles':{'button':{"
+                     "'background':'#000000','hover':{'background':'$h','opacity':0.9},"
+                     "'pressed':{'border':{'width':2,'color':'#445566'}},'disabled':{'opacity':0.5}}}}}",
+       "{}");
+    OK("style.set", "{'use':'states'}", "{'theme':'light'}");
+    static const hud_property properties[] = {{HUD_STR("background"), HUD_KEY_BACKGROUND, HUD_PROPERTY_COLOR},
+                                              {HUD_STR("border"), HUD_KEY_BORDER, HUD_PROPERTY_BORDER}};
+    static const hud_type button = {.id = 0x200, .name = HUD_STR("button"), .properties = properties,
+                                    .property_count = 2};
+    hud_handle b = node("main", "b");
+    CHECK(style_get(style, store, &button, b, HUD_KEY_BACKGROUND).as.number == 0x000000FF);
+    store_set(store, b, HUD_KEY_WIDGET_STATE, hud_number(WIDGET_HOVERED));
+    CHECK(style_get(style, store, &button, b, HUD_KEY_BACKGROUND).as.number == 0x112233FF);
+    CHECK(style_get(style, store, &button, b, HUD_KEY_OPACITY).as.number == 0.9);
+    store_set(store, b, HUD_KEY_WIDGET_STATE, hud_number(WIDGET_PRESSED));
+    CHECK(style_get(style, store, &button, b, HUD_KEY_BACKGROUND).as.number == 0x112233FF);
+    CHECK(style_get(style, store, &button, b, HUD_KEY_BORDER_WIDTH).as.number == 2);
+    store_set(store, b, HUD_KEY_DISABLED, hud_bool(true));
+    CHECK(style_get(style, store, &button, b, HUD_KEY_OPACITY).as.number == 0.5);
+    CHECK(style_get(style, store, &button, b, HUD_KEY_BACKGROUND).as.number == 0x000000FF);
     CHECK(!session_asset_pending(session, &(session_asset){0}));
     end();
 }

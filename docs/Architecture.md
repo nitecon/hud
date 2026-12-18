@@ -432,9 +432,9 @@ A style is a named set of visual properties. Styles live in style sheets, which 
 - **Tokens:** `$name` refers to a shared value. A sheet can override an imported token, such as `base.accent`, to re-theme everything it imports. The imported sheet itself does not change.
 - **Themes:** `themes.light` and `themes.dark` replace token values. Nothing else differs between themes.
 - **Properties:** `background`, `color`, `border`, `radius`, `padding`, `gap`, `margin`, `elevation`, `shadow`, `opacity` and `size`. Content and behaviour are never part of a style.
-- **States:** `hover`, `pressed`, `focused`, `disabled` and `selected` are applied by hud without contacting the host. They cannot set `padding`, `gap`, `margin` or `size`, so moving the pointer never moves the layout.
+- **States:** `hover`, `pressed` and `disabled` are applied by hud without contacting the host. `focused` and `selected` are designed but not built yet. A state is an object inside a style, such as `"hover": {"background": "$surface-hover"}`, and may set `background`, `color`, `border`, `radius`, `elevation`, `shadow` and `opacity`. It cannot set `padding`, `gap`, `margin` or `size`, so moving the pointer never moves the layout, nor `extends` or another state. States show on widgets, which are what the pointer hovers and presses. `disabled` follows the node's `disabled` property, and comes before `hover` and `pressed`.
 
-**hud's own sheet.** `hud` is built in, light and dark, so a view with no styling looks finished. It cannot be replaced, only imported, and sheet names starting with `hud` are reserved. A style named after a node type, such as `button` or `window`, is the default for that type. The one in the sheet in use comes before hud's.
+**hud's own sheet.** `hud` is built in, light and dark, so a view with no styling looks finished. It cannot be replaced, only imported, and sheet names starting with `hud` are reserved. Its tokens are `background`, `surface`, `surface-hover`, `surface-pressed`, `text`, `muted`, `border`, `accent`, `accent-hover`, `accent-pressed`, `accent-text` and `danger`, and their names do not change. A style named after a node type, such as `button` or `window`, is the default for that type. The one in the sheet in use comes before hud's.
 
 **Finding a value.** A property's value comes from the first place that defines it:
 
@@ -444,7 +444,7 @@ A style is a named set of visual properties. Styles live in style sheets, which 
 4. The style named after the node's type, in `hud`, with any of its tokens that the sheet in use replaces. Importing `hud` and changing only its `accent` therefore re-themes every default
 5. The type's own default, such as its spacing ([§7.2](#72-measuring-and-arranging))
 
-Within 2 to 4, a state's value comes before the plain one. That is the whole rule. There are no selectors, specificity or cascade.
+Within 2 to 4, each style is read before the one it extends, and in each style the state's value comes before the plain one. So a style that sets only a plain `background` keeps it when hovered, even if the style it extends has a hover `background`. `pressed` takes the same style's `hover` value where it has none of its own. That is the whole rule. There are no selectors, specificity or cascade.
 
 The one exception is `color`, which passes from parent to child. Text, and images that are built-in icons, take the colour of the nearest parent that has one, so a button's label and icon follow the button. Other images are tinted only when they have a `color` of their own.
 
@@ -464,7 +464,7 @@ Inheritance and tokens are worked out when a sheet is loaded or the theme change
 
 **In the code.** `session` reads sheets, checking values exactly as it does for nodes, and gives them to `style`. `layout`, `widgets` and `primitives` ask `style` for every styled value and never read one from `store` themselves. `layout` puts the corner radius in what it places, so `input` needs nothing from `style`. The platform reports the system's theme, and `app` passes it on.
 
-**Order of building:** sheets, themes and hud's own sheet first; then `hover`, `pressed` and `disabled`; then following the system. `focused` comes with keyboard focus, `selected` with lists, and transitions with animation.
+**Order of building:** sheets, themes, hud's own sheet, `hover`, `pressed`, `disabled` and following the system are built. `focused` comes with keyboard focus, `selected` with lists, and transitions with animation.
 
 ### 7.4 Animation
 

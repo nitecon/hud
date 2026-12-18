@@ -1,0 +1,3 @@
+{"jsonrpc":"2.0","id":1,"method":"hud.initialize","params":{"protocol":1,"app":{"id":"test","name":"Test"},"style":{"theme":"light"}}}
+{"jsonrpc":"2.0","id":2,"method":"window.open","params":{"window":"main","title":"States","width":360,"height":56}}
+{"jsonrpc":"2.0","id":3,"method":"view.set","params":{"window":"main","root":{"type":"row","padding":12,"gap":8,"children":[{"type":"button","children":[{"type":"text","text":"Normal"}]},{"type":"button","disabled":true,"children":[{"type":"text","text":"Disabled"}]},{"type":"button","style":"button.primary","children":[{"type":"text","text":"Primary"}]},{"type":"button","style":"button.primary","disabled":true,"children":[{"type":"text","text":"Disabled"}]}]}}}

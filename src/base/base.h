@@ -95,6 +95,9 @@ typedef enum {
                              from 0 for closed to 1 for open */
 } hud_key;
 
+/* The values kept under HUD_KEY_WIDGET_STATE and HUD_KEY_HANDLE_STATE. */
+enum { WIDGET_NORMAL, WIDGET_HOVERED, WIDGET_PRESSED, WIDGET_DISABLED };
+
 /* Keeps sizes well within what a float can add up. */
 enum { HUD_MAX_SIZE = 1000000 };
 

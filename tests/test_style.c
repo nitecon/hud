@@ -494,6 +494,141 @@ static void test_unchanged(void)
     store_delete(s, window);
 }
 
+static void state(int which)
+{
+    CHECK(!style_state(st, which));
+}
+
+static void set_state(hud_handle node, int which)
+{
+    store_set(s, node, HUD_KEY_WIDGET_STATE, which == WIDGET_NORMAL ? hud_none() : hud_number(which));
+}
+
+/* hud's own sheet, as a small one with states. */
+static void load_hud_with_states(void)
+{
+    begin("hud");
+    token(-1, "surface", 0xEEEEEEFF);
+    token(-1, "surface-hover", 0xDDDDDDFF);
+    token(STYLE_DARK, "surface-hover", 0x333333FF);
+    define("button", "");
+    value(HUD_KEY_BACKGROUND, hud_string(HUD_STR("surface")));
+    state(WIDGET_HOVERED);
+    value(HUD_KEY_BACKGROUND, hud_string(HUD_STR("surface-hover")));
+    state(WIDGET_DISABLED);
+    value(HUD_KEY_OPACITY, hud_number(0.5));
+    end();
+}
+
+static void test_states(void)
+{
+    hud_handle window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("w"));
+    hud_handle b = store_create(s, window, HUD_NO_HANDLE, button.id, HUD_STR(""));
+    load_hud_with_states();
+
+    /* hud's defaults: plain, each state, pressed taking hover's value, and
+       disabled before the widget state. */
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0xEEEEEEFF && get(&button, b, HUD_KEY_OPACITY) == -1);
+    set_state(b, WIDGET_HOVERED);
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0xDDDDDDFF);
+    CHECK(get(&button, HUD_NO_HANDLE, HUD_KEY_BACKGROUND) == 0xEEEEEEFF); /* no node, no state */
+    style_set_theme(st, STYLE_DARK);
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0x333333FF);
+    style_set_theme(st, STYLE_LIGHT);
+    set_state(b, WIDGET_PRESSED);
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0xDDDDDDFF);
+    store_set(s, b, HUD_KEY_DISABLED, hud_bool(true));
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0xEEEEEEFF && get(&button, b, HUD_KEY_OPACITY) == 0.5);
+    set_state(b, WIDGET_DISABLED); /* as input keeps it */
+    CHECK(get(&button, b, HUD_KEY_OPACITY) == 0.5);
+    store_set(s, b, HUD_KEY_DISABLED, hud_bool(false));
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0xEEEEEEFF && get(&button, b, HUD_KEY_OPACITY) == -1);
+
+    /* An importing sheet's token replaces hud's in its defaults' states. */
+    begin("app");
+    CHECK(!style_import(st, HUD_STR("base"), HUD_STR("hud")));
+    token(-1, "base.surface-hover", 0xAA0000FF);
+    token(-1, "t", 0x000001FF);
+    token(STYLE_DARK, "t", 0x000002FF);
+    define("parent", "");
+    value(HUD_KEY_BACKGROUND, hud_number(1));
+    state(WIDGET_HOVERED);
+    value(HUD_KEY_BACKGROUND, hud_number(2));
+    value(HUD_KEY_COLOR, hud_string(HUD_STR("t")));
+    state(WIDGET_PRESSED);
+    value(HUD_KEY_BACKGROUND, hud_number(3));
+    define("child", "parent"); /* a plain background, no hover */
+    value(HUD_KEY_BACKGROUND, hud_number(10));
+    define("kid", "parent"); /* sets neither */
+    value(HUD_KEY_RADIUS, hud_number(4));
+    define("own", "parent"); /* its own hover, and no pressed */
+    state(WIDGET_HOVERED);
+    value(HUD_KEY_BACKGROUND, hud_number(20));
+    define("plain", ""); /* back to plain values after define */
+    value(HUD_KEY_RADIUS, hud_number(5));
+    end();
+    CHECK(style_use(st, HUD_STR("app")));
+    set_state(b, WIDGET_HOVERED);
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0xAA0000FF);
+    set_state(b, WIDGET_NORMAL);
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0xEEEEEEFF);
+
+    /* The node's style: at each style in the chain, the state's value
+       before the plain one. */
+    struct {
+        const char *style;
+        int state;
+        double background;
+    } cases[] = {
+        {"parent", WIDGET_NORMAL, 1}, {"parent", WIDGET_HOVERED, 2}, {"parent", WIDGET_PRESSED, 3},
+        {"child", WIDGET_NORMAL, 10}, {"child", WIDGET_HOVERED, 10}, {"child", WIDGET_PRESSED, 10},
+        {"kid", WIDGET_NORMAL, 1},    {"kid", WIDGET_HOVERED, 2},    {"kid", WIDGET_PRESSED, 3},
+        {"own", WIDGET_HOVERED, 20},  {"own", WIDGET_PRESSED, 20},   {"own", WIDGET_NORMAL, 1},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        store_set(s, b, HUD_KEY_STYLE, hud_string(str(cases[i].style)));
+        set_state(b, cases[i].state);
+        CHECK(get(&button, b, HUD_KEY_BACKGROUND) == cases[i].background);
+    }
+    store_set(s, b, HUD_KEY_STYLE, hud_string(HUD_STR("child")));
+    set_state(b, WIDGET_HOVERED);
+    CHECK(get(&button, b, HUD_KEY_COLOR) == 0x000001FF && get(&button, b, HUD_KEY_RADIUS) == -1);
+    style_set_theme(st, STYLE_DARK);
+    CHECK(get(&button, b, HUD_KEY_COLOR) == 0x000002FF);
+    style_set_theme(st, STYLE_LIGHT);
+    store_set(s, b, HUD_KEY_STYLE, hud_string(HUD_STR("plain")));
+    CHECK(get(&button, b, HUD_KEY_RADIUS) == 5);
+    /* The node's own value comes before every state. */
+    store_set(s, b, HUD_KEY_STYLE, hud_string(HUD_STR("parent")));
+    store_set(s, b, HUD_KEY_BACKGROUND, hud_number(99));
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 99);
+    store_set(s, b, HUD_KEY_BACKGROUND, hud_none());
+
+    /* A rollback restores the states as they were. */
+    style_begin(st);
+    begin("app");
+    define("parent", "");
+    state(WIDGET_HOVERED);
+    value(HUD_KEY_BACKGROUND, hud_number(50));
+    end();
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 50);
+    style_rollback(st);
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 2);
+
+    /* A state needs a style started, and must be one a style has. */
+    begin("a");
+    CHECK(style_state(st, WIDGET_HOVERED));
+    begin("a");
+    define("s", "");
+    CHECK(style_state(st, WIDGET_NORMAL));
+    begin("a");
+    define("s", "");
+    CHECK(style_state(st, 9));
+    CHECK(style_state(st, WIDGET_HOVERED)); /* the sheet was dropped */
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 2);
+    store_delete(s, window);
+}
+
 int main(void)
 {
     s = store_new();
@@ -509,6 +644,10 @@ int main(void)
 
     st = style_new();
     test_defaults_follow_tokens();
+    style_free(st);
+
+    st = style_new();
+    test_states();
     style_free(st);
 
     st = style_new();

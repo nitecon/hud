@@ -2,10 +2,14 @@
   "tokens": {
     "background": "#FFFFFF",
     "surface": "#F3F4F6",
+    "surface-hover": "#E5E7EB",
+    "surface-pressed": "#D1D5DB",
     "text": "#111827",
     "muted": "#4B5563",
     "border": "#00000026",
     "accent": "#2563EB",
+    "accent-hover": "#1D4ED8",
+    "accent-pressed": "#1E40AF",
     "accent-text": "#FFFFFF",
     "danger": "#DC2626"
   },
@@ -13,19 +17,28 @@
     "dark": {
       "background": "#1F2023",
       "surface": "#2B2D31",
+      "surface-hover": "#35373C",
+      "surface-pressed": "#3F4147",
       "text": "#D7D9DD",
       "muted": "#9DA1A8",
       "border": "#FFFFFF1F",
       "accent": "#4DAAFC",
+      "accent-hover": "#6BB8FD",
+      "accent-pressed": "#8CC8FD",
       "accent-text": "#18191B",
       "danger": "#F87171"
     }
   },
   "styles": {
     "window": {"background": "$background", "color": "$text"},
-    "button": {"background": "$surface", "border": {"width": 1, "color": "$border"}, "radius": 6},
+    "button": {"background": "$surface", "border": {"width": 1, "color": "$border"}, "radius": 6,
+               "hover": {"background": "$surface-hover"}, "pressed": {"background": "$surface-pressed"},
+               "disabled": {"opacity": 0.5}},
     "button.primary": {"extends": "button", "background": "$accent", "color": "$accent-text",
-                       "border": {"width": 1, "color": "$accent"}},
+                       "border": {"width": 1, "color": "$accent"},
+                       "hover": {"background": "$accent-hover", "border": {"width": 1, "color": "$accent-hover"}},
+                       "pressed": {"background": "$accent-pressed",
+                                   "border": {"width": 1, "color": "$accent-pressed"}}},
     "divider": {"color": "$border"}
   }
 }

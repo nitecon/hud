@@ -714,6 +714,41 @@ static void test_platform_label(void)
     CHECK(white && blue && between);
 }
 
+/* A 100 x 50 button "ok" at the top left, with hud's own look. */
+#define PLAIN_BUTTON_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'row'," \
+                          "'padding':0,'children':[{'type':'button','id':'ok','width':100,'height':50}]}}}\n"
+
+/* hud's button shows its state, and each change of state draws the window
+   again. The window is drawn after the first count of the events. */
+static void test_platform_button_states(void)
+{
+    static const step events[] = {
+        AT(HAL_POINTER_MOVE, 0, 10, 10), /* hovered */
+        AT(HAL_POINTER_DOWN, 0, 10, 10), /* pressed */
+        AT(HAL_POINTER_UP, 0, 10, 10),   /* hovered */
+        ON(HAL_POINTER_LEAVE, 0),        /* normal */
+    };
+    /* surface, surface-hover and surface-pressed in hud's light theme. */
+    static const uint32_t colors[] = {0xFFF3F4F6, 0xFFE5E7EB, 0xFFD1D5DB, 0xFFE5E7EB, 0xFFF3F4F6};
+    enum { EVENTS = sizeof events / sizeof *events };
+    system_dark = false;
+    int repaints = 0;
+    for (size_t count = 0; count <= EVENTS; count++) {
+        step steps[EVENTS + 4] = {
+            INPUT(INIT OPEN PLAIN_BUTTON_VIEW),
+            {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        };
+        memcpy(steps + 2, events, count * sizeof *events);
+        steps[2 + count] = (step)ON(HAL_PAINT, 0);
+        steps[3 + count] = (step)ENDED;
+        CHECK(run_fake(steps, count + 4) == 0);
+        hal_window *w = &fake_windows[0];
+        CHECK(w->image[20 * 480 + 20] == colors[count]);
+        CHECK(count == 0 || w->repaints == repaints + 1);
+        repaints = w->repaints;
+    }
+}
+
 /* Two buttons on a canvas that overlap at x 60 to 110: "a" is listed first
    but raised, so it is on top, until it is not. */
 #define DEPTH_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'canvas'," \
@@ -2237,6 +2272,7 @@ int main(void)
     test_platform_window();
     test_platform_click();
     test_platform_label();
+    test_platform_button_states();
     test_platform_depth();
     test_platform_title_bar();
     test_platform_transparent();

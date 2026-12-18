@@ -30,9 +30,10 @@ const hud_type style_window_type = {
     .property_count = sizeof window_properties / sizeof *window_properties,
 };
 
-/* A value of a style. A string is the name of a token. */
+/* A value of a style, for a state or for none, WIDGET_NORMAL. A string is
+   the name of a token. */
 typedef struct {
-    uint16_t key;
+    uint16_t key, state;
     hud_value value;
 } pair;
 
@@ -65,7 +66,8 @@ typedef struct {
 
 /* A sheet worked out for the theme: every token and style it reaches, by the
    names it knows them by, sorted by name. Styles hold what they extend, and
-   colors in place of tokens. */
+   colors in place of tokens, and have every value for each state, with the
+   plain ones where the state has none. */
 typedef struct {
     token *tokens;
     size_t token_count;
@@ -79,6 +81,7 @@ struct hud_style {
     hud_str use;
     style_theme theme;
     sheet *building; /* between style_sheet_begin and style_sheet_end */
+    int state;       /* what style_value gives values for */
     hud_str fault;   /* the style style_sheet_end last named */
     bool in_transaction;
     sheet *saved[MAX_SHEETS];
@@ -274,16 +277,16 @@ static const entry *find_style(const flat *f, hud_str name)
 
 /* Working out */
 
-static void add_pair(entry *e, uint16_t key, hud_value value)
+static void add_pair(entry *e, uint16_t key, int state, hud_value value)
 {
     e->pairs = hud_realloc(e->pairs, e->count + 1, sizeof *e->pairs);
-    e->pairs[e->count++] = (pair){key, value};
+    e->pairs[e->count++] = (pair){key, (uint16_t)state, value};
 }
 
-static const pair *find_pair(const entry *e, uint16_t key)
+static const pair *find_pair(const entry *e, uint16_t key, int state)
 {
     for (size_t i = 0; i < e->count; i++)
-        if (e->pairs[i].key == key)
+        if (e->pairs[i].key == key && e->pairs[i].state == state)
             return &e->pairs[i];
     return NULL;
 }
@@ -320,7 +323,7 @@ static void flatten_sheet(const hud_style *style, const sheet *sh, hud_str prefi
             hud_value v = e->pairs[k].value;
             if (v.type == HUD_VALUE_STRING)
                 v.as.string = join(prefix, v.as.string);
-            add_pair(f, e->pairs[k].key, v);
+            add_pair(f, e->pairs[k].key, e->pairs[k].state, v);
         }
     }
 }
@@ -374,25 +377,36 @@ static void flatten(const hud_style *style, hud_str name, const flat *outer, hud
     if (out->style_count)
         qsort(out->styles, out->style_count, sizeof *out->styles, by_name);
 
-    /* Each style takes what it does not set from those it extends, nearest
-       first. Then tokens become colors. */
+    /* For each state, each style takes what it does not set from those it
+       extends, nearest first. In each of them, the state's values come
+       before the plain ones, and for pressed the hovered ones between. Then
+       tokens become colors. */
+    static const int levels[][4] = {
+        [WIDGET_NORMAL] = {WIDGET_NORMAL, -1},
+        [WIDGET_HOVERED] = {WIDGET_HOVERED, WIDGET_NORMAL, -1},
+        [WIDGET_PRESSED] = {WIDGET_PRESSED, WIDGET_HOVERED, WIDGET_NORMAL, -1},
+        [WIDGET_DISABLED] = {WIDGET_DISABLED, WIDGET_NORMAL, -1},
+    };
     pair **merged = hud_realloc(NULL, out->style_count ? out->style_count : 1, sizeof *merged);
     size_t *counts = hud_realloc(NULL, out->style_count ? out->style_count : 1, sizeof *counts);
     for (size_t i = 0; i < out->style_count; i++) {
         entry e = {0};
-        const entry *from = &out->styles[i];
-        for (int steps = 0; from && steps <= MAX_DEPTH * MAX_EXTENDS; steps++) {
-            for (size_t k = 0; k < from->count; k++) {
-                if (find_pair(&e, from->pairs[k].key))
-                    continue;
-                hud_value v = from->pairs[k].value;
-                if (v.type == HUD_VALUE_STRING) {
-                    const token *t = find_token(out, v.as.string);
-                    v = t ? hud_number(t->color) : hud_none();
-                }
-                add_pair(&e, from->pairs[k].key, v);
+        for (int state = WIDGET_NORMAL; state <= WIDGET_DISABLED; state++) {
+            const entry *from = &out->styles[i];
+            for (int steps = 0; from && steps <= MAX_DEPTH * MAX_EXTENDS; steps++) {
+                for (const int *level = levels[state]; *level >= 0; level++)
+                    for (size_t k = 0; k < from->count; k++) {
+                        if (from->pairs[k].state != *level || find_pair(&e, from->pairs[k].key, state))
+                            continue;
+                        hud_value v = from->pairs[k].value;
+                        if (v.type == HUD_VALUE_STRING) {
+                            const token *t = find_token(out, v.as.string);
+                            v = t ? hud_number(t->color) : hud_none();
+                        }
+                        add_pair(&e, from->pairs[k].key, state, v);
+                    }
+                from = from->extends.len ? find_style(out, from->extends) : NULL;
             }
-            from = from->extends.len ? find_style(out, from->extends) : NULL;
         }
         merged[i] = e.pairs;
         counts[i] = e.count;
@@ -539,6 +553,7 @@ const char *style_sheet_begin(hud_style *style, hud_str name)
         return "too many style sheets: at most 64 are loaded";
     style->building = hud_realloc(NULL, 1, sizeof *style->building);
     *style->building = (sheet){.name = copy(name)};
+    style->state = WIDGET_NORMAL;
     return NULL;
 }
 
@@ -599,6 +614,18 @@ const char *style_define(hud_style *style, hud_str name, hud_str extends)
         return fail(style, "given twice");
     b->styles = hud_realloc(b->styles, b->style_count + 1, sizeof *b->styles);
     b->styles[b->style_count++] = (entry){copy(name), extends.len ? copy(extends) : empty, NULL, 0};
+    style->state = WIDGET_NORMAL;
+    return NULL;
+}
+
+const char *style_state(hud_style *style, int state)
+{
+    sheet *b = style->building;
+    if (!b || !b->style_count)
+        return fail(style, "no style is started");
+    if (state != WIDGET_HOVERED && state != WIDGET_PRESSED && state != WIDGET_DISABLED)
+        return fail(style, "not a state a style has");
+    style->state = state;
     return NULL;
 }
 
@@ -611,13 +638,13 @@ const char *style_value(hud_style *style, uint16_t key, hud_value value)
             return fail(style, "not a token of this sheet");
         value.as.string = copy(value.as.string);
     }
-    pair *old = (pair *)(uintptr_t)find_pair(e, key);
+    pair *old = (pair *)(uintptr_t)find_pair(e, key, style->state);
     if (old) {
         if (old->value.type == HUD_VALUE_STRING)
             release(old->value.as.string);
         old->value = value;
     } else {
-        add_pair(e, key, value);
+        add_pair(e, key, style->state, value);
     }
     return NULL;
 }
@@ -784,12 +811,23 @@ bool style_has_style(const hud_style *style, hud_str name)
     return find_style(&style->used, name) != NULL;
 }
 
-/* The value of the style of this name, or none. */
-static hud_value from_style(const flat *f, hud_str name, uint16_t key)
+/* The value of the style of this name for the state, or none. */
+static hud_value from_style(const flat *f, hud_str name, uint16_t key, int state)
 {
     const entry *e = find_style(f, name);
-    const pair *p = e ? find_pair(e, key) : NULL;
+    const pair *p = e ? find_pair(e, key, state) : NULL;
     return p ? p->value : hud_none();
+}
+
+/* The state a node's styles show. Only widgets have a widget state. */
+static int state_of(const hud_store *store, hud_handle node)
+{
+    const hud_value *disabled = store_get(store, node, HUD_KEY_DISABLED);
+    if (disabled && disabled->type == HUD_VALUE_BOOL && disabled->as.boolean)
+        return WIDGET_DISABLED;
+    const hud_value *widget = store_get(store, node, HUD_KEY_WIDGET_STATE);
+    int state = widget && widget->type == HUD_VALUE_NUMBER ? (int)widget->as.number : WIDGET_NORMAL;
+    return state == WIDGET_HOVERED || state == WIDGET_PRESSED ? state : WIDGET_NORMAL;
 }
 
 hud_value style_get(const hud_style *style, const hud_store *store, const hud_type *type, hud_handle node,
@@ -805,12 +843,13 @@ hud_value style_get(const hud_style *style, const hud_store *store, const hud_ty
         value = t ? hud_number(t->color) : hud_none();
     }
     const hud_value *named = alone ? NULL : store_get(store, node, HUD_KEY_STYLE);
+    int state = alone ? WIDGET_NORMAL : state_of(store, node);
     if (value.type == HUD_VALUE_NONE && named && named->type == HUD_VALUE_STRING)
-        value = from_style(&style->used, named->as.string, key);
+        value = from_style(&style->used, named->as.string, key, state);
     if (value.type == HUD_VALUE_NONE)
-        value = from_style(&style->used, type->name, key);
+        value = from_style(&style->used, type->name, key, state);
     if (value.type == HUD_VALUE_NONE)
-        value = from_style(&style->own, type->name, key);
+        value = from_style(&style->own, type->name, key, state);
     return value;
 }
 
