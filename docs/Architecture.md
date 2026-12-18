@@ -656,7 +656,74 @@ A `scroll` shows content that is larger than itself. It cuts what is outside its
 
 **Not yet:** scrolling with keys comes with the other keys, scrolling near the edges during a drag ([§7.9](#79-drag-and-drop)) and the `scroll` event come with lists.
 
-### 7.11 How these are built
+### 7.11 Tabs, trees and accordions
+
+> **Proposed, not yet agreed.** Nothing here is built. When agreed, the six types join the widgets in [§7.1](#71-nodes).
+
+Three controls that most applications need and that must respond without the host: a row of buttons that swaps content only after the host answers would lag whenever the host is busy. In each, hud changes what shows at once and then tells the host. The host owns what the tabs, items and sections are, and adds and removes them with ordinary patches. hud never removes a node itself.
+
+**What they share**
+
+- **Selection and open are interaction state,** like a scroll's position ([§7.10](#710-scrolling)): `state.get` returns them, the host may set them, and other patches leave them alone.
+- **The `selected` state of styles** ([§7.3](#73-styles)) applies to the selected tab or item, and comes before `hover`.
+- **One stop for Tab.** Each control takes the keyboard focus as a whole, and the arrow keys move within it, so Tab still crosses a long tree in one press.
+- **Their look is in hud's sheet,** under the type names, so a sheet restyles them as it does a button.
+
+**Tabs.** `tabs` shows one of its `tab` children at a time, under a strip of their titles.
+
+```json
+{"type":"tabs","id":"editors","selected":"main.c","events":["selected","close"],"children":[
+  {"type":"tab","id":"main.c","title":"main.c","icon":"hud.file-code","closable":true,"children":[]},
+  {"type":"tab","id":"notes","title":"Notes","children":[]}]}
+```
+
+- **Selecting:** a press on a title shows that tab at once. `selected` names it by ID, and is the first tab if not given. The host hears of it with the `selected` event.
+- **Closing:** a `closable` tab shows a close mark. A press on it, or a middle press on the title, sends `close` with the tab's ID. The host removes the tab if it agrees, as it may first want to ask about unsaved work. When the selected tab is removed, the one after it is selected, or else the one before.
+- **Tabs that are not selected** are kept but not arranged or drawn, so they cost nothing and keep their own state, such as how far they are scrolled.
+- **Too many to fit:** the strip scrolls sideways with the wheel, and moves to show a tab that is selected.
+- **Keys:** Left and Right select the tab before or after.
+- **Moving tabs:** a `tab` can take `drag` and `drop` like any node ([§7.9](#79-drag-and-drop)), so the host can let the user reorder them or move one to another `tabs`.
+
+**Trees.** `tree` shows `tree_item` children, which may hold further items to any depth.
+
+```json
+{"type":"tree","id":"files","selected":"main.c","events":["selected","activated","open_changed"],"children":[
+  {"type":"tree_item","id":"src","open":true,"children":[
+    {"type":"image","image":"hud.folder"},{"type":"text","text":"src"},
+    {"type":"tree_item","id":"main.c","children":[
+      {"type":"image","image":"hud.file-code"},{"type":"text","text":"main.c"}]}]}]}
+```
+
+- **An item's row and its items:** the children of a `tree_item` that are themselves items are what it holds. Its other children are arranged as a row and are what it shows, so a row can hold an icon, text, a badge or a button.
+- **Opening:** an item that holds items shows an arrow. A press on the arrow, or a double press on the row, opens or closes it at once, with the `open_changed` event. Each level is set in by one step.
+- **Filling in later:** an item with `"expandable": true` shows the arrow while it holds nothing. When the user opens it, the host adds its items in answer to `open_changed`, so a deep folder tree is only sent as far as it has been opened.
+- **Selecting:** a press on a row selects it, with the `selected` event. `activated` is sent for a double press on a row that holds no items, and for Enter: opening a file, for example. One item is selected at a time.
+- **Keys:** Up and Down move the selection through the rows that show. Right opens an item, or goes to its first item. Left closes it, or goes to the item that holds it. Home and End go to the first and last row.
+- **Scrolling:** a tree is as tall as its open rows. Put it in a `scroll` ([§7.10](#710-scrolling)), which moves to keep the selection in view.
+- **Size:** only the rows of open items are arranged. A tree is not virtualised, so tens of thousands of rows open at once will be slow. That is what `list` is for.
+
+**Accordions.** `accordion` stacks `accordion_item` children, each a title that opens and closes what is under it.
+
+```json
+{"type":"accordion","id":"side","children":[
+  {"type":"accordion_item","id":"outline","title":"Outline","open":true,"grow":1,"children":[]},
+  {"type":"accordion_item","id":"timeline","title":"Timeline","children":[]}]}
+```
+
+- **Opening:** a press on a title opens or closes its item at once, with `open_changed`. It is animated as sections that open are ([§7.8](#78-sections-that-open)).
+- **`"single": true`** on the accordion closes the others when one opens. Otherwise any number may be open.
+- **Height:** an open item is as tall as its content. One with `grow` instead takes a share of what is left of the accordion's height, and its content would then be a `scroll`.
+- **Keys:** Up and Down move between the titles, and Enter or Space opens or closes the one focused.
+
+**Needed first, in this order**
+
+1. The `selected` state of styles.
+2. More keys from the platform: the arrows, Home and End. A double press and a middle press of the pointer.
+3. `tabs`, then `accordion`, then `tree`, each with its look in hud's sheet.
+
+**Not in this proposal:** several items selected at once, renaming an item in place, typing to find an item, tabs along another edge, dragging a tab out into a window of its own, and resizing accordion items against each other.
+
+### 7.12 How these are built
 
 No new module is needed:
 
