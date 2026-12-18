@@ -1,5 +1,7 @@
 #include "widgets.h"
+#include "image.h"
 #include "paint.h"
+#include "primitives.h"
 #include "state.h"
 #include "store.h"
 #include "style.h"
@@ -46,8 +48,41 @@ static void test_types(void)
     CHECK(type->padding == 0 && type->gap == 0);
     CHECK(widgets_type_by_id(0x201) == type);
 
+    /* tabs: its selection, the padding and gap of its page, and its strip's
+       background and color, and it has the focus for its tabs. */
+    type = widgets_type(HUD_STR("tabs"));
+    CHECK(type && type->id == 0x202 && type->has_children && type->property_count == 5 && type->event_count == 2);
+    CHECK(hud_str_equal(type->properties[0].name, HUD_STR("selected")) && type->properties[0].key == HUD_KEY_SELECTED &&
+          type->properties[0].kind == HUD_PROPERTY_ITEM);
+    CHECK(hud_find_property(type, HUD_STR("padding")) && hud_find_property(type, HUD_STR("gap")) &&
+          hud_find_property(type, HUD_STR("background"))->key == HUD_KEY_BACKGROUND &&
+          hud_find_property(type, HUD_STR("color"))->key == HUD_KEY_COLOR);
+    CHECK(!hud_find_property(type, HUD_STR("radius")) && !hud_find_property(type, HUD_STR("disabled")));
+    CHECK(hud_str_equal(type->events[0].name, HUD_STR("selected")) && type->events[0].key == HUD_KEY_ON_SELECTED);
+    CHECK(hud_str_equal(type->events[1].name, HUD_STR("close")) && type->events[1].key == HUD_KEY_ON_CLOSE);
+    CHECK(type->padding == 10 && type->gap == 10 && type->focusable);
+    CHECK(widgets_type_by_id(0x202) == type);
+
+    /* tab: its title, and what a widget with content has, but not the
+       focus, which its tabs has. */
+    type = widgets_type(HUD_STR("tab"));
+    CHECK(type && type->id == 0x203 && type->has_children && type->property_count == 10 && type->event_count == 0);
+    CHECK(hud_find_property(type, HUD_STR("title"))->key == HUD_KEY_TITLE &&
+          hud_find_property(type, HUD_STR("title"))->kind == HUD_PROPERTY_STRING);
+    CHECK(hud_find_property(type, HUD_STR("icon"))->key == HUD_KEY_IMAGE &&
+          hud_find_property(type, HUD_STR("icon"))->kind == HUD_PROPERTY_NAME);
+    CHECK(hud_find_property(type, HUD_STR("closable"))->key == HUD_KEY_CLOSABLE &&
+          hud_find_property(type, HUD_STR("closable"))->kind == HUD_PROPERTY_BOOL);
+    CHECK(hud_find_property(type, HUD_STR("disabled"))->key == HUD_KEY_DISABLED);
+    static const char *const styled[] = {"padding", "gap", "background", "color", "radius", "border"};
+    for (size_t i = 0; i < sizeof styled / sizeof *styled; i++)
+        CHECK(hud_find_property(type, (hud_str){styled[i], strlen(styled[i])}));
+    CHECK(!hud_find_property(type, HUD_STR("selected")) && !hud_find_property(type, HUD_STR("elevation")));
+    CHECK(type->padding == 10 && type->gap == 10 && !type->focusable);
+    CHECK(widgets_type_by_id(0x203) == type);
+
     /* IDs are in this module's range and unique. */
-    static const char *const names[] = {"button", "window_buttons"};
+    static const char *const names[] = {"button", "window_buttons", "tabs", "tab"};
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
         hud_str name = {names[i], strlen(names[i])};
         type = widgets_type(name);
@@ -72,7 +107,7 @@ static void test_types(void)
     CHECK(!widgets_type_by_id(1));
     CHECK(!widgets_type_by_id(0x100));
     CHECK(!widgets_type_by_id(0x300));
-    CHECK(!widgets_type_by_id(0x202));
+    CHECK(!widgets_type_by_id(0x204));
 }
 
 static hud_store *s;
@@ -91,7 +126,7 @@ static hud_placed place(hud_handle node, hud_rect rect)
 static const hud_draw *draw(hud_handle node, size_t *count)
 {
     paint_begin(p, 2);
-    CHECK(widgets_draw(s, st, p, NULL, place(node, (hud_rect){1, 2, 30, 40}), 0.5f));
+    CHECK(widgets_draw(s, st, p, NULL, NULL, place(node, (hud_rect){1, 2, 30, 40}), 0.5f));
     return paint_list(p, count);
 }
 
@@ -191,14 +226,14 @@ static void test_window_buttons_parts(void)
 {
     float width, height;
     add_buttons();
-    widgets_measure(s, buttons, &width, &height);
+    widgets_measure(s, st, engine, buttons, &width, &height);
     CHECK(width == 138 && height == 32);
 
     /* Other nodes have no content of their own. */
     hud_handle button = store_create(s, buttons_window, HUD_NO_HANDLE, HUD_WIDGET_TYPES + 0, HUD_STR(""));
-    widgets_measure(s, button, &width, &height);
+    widgets_measure(s, st, engine, button, &width, &height);
     CHECK(width == 0 && height == 0);
-    widgets_measure(s, HUD_NO_HANDLE, &width, &height);
+    widgets_measure(s, st, engine, HUD_NO_HANDLE, &width, &height);
     CHECK(width == 0 && height == 0);
 
     /* Three equal parts, whatever the width. */
@@ -226,7 +261,7 @@ static void test_window_buttons_parts(void)
 static widgets_part pointer(int state, float x, float y, bool clicked)
 {
     store_set(s, buttons, HUD_KEY_WIDGET_STATE, state == WIDGET_NORMAL ? hud_none() : hud_number(state));
-    return widgets_pointer(s, &buttons_placed, 1, x, y, clicked ? buttons : HUD_NO_HANDLE);
+    return widgets_pointer(s, st, &buttons_placed, 1, x, y, clicked ? buttons : HUD_NO_HANDLE);
 }
 
 static int kept(void)
@@ -273,7 +308,7 @@ static void test_window_buttons_pointer(void)
     hud_handle button = store_create(s, buttons_window, HUD_NO_HANDLE, HUD_WIDGET_TYPES + 0, HUD_STR(""));
     hud_placed list[] = {{button, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0, {0, 0}, false}};
     store_set(s, button, HUD_KEY_WIDGET_STATE, hud_number(WIDGET_PRESSED));
-    CHECK(widgets_pointer(s, list, 1, 120, 10, button) == WIDGETS_NO_PART);
+    CHECK(widgets_pointer(s, st, list, 1, 120, 10, button) == WIDGETS_NO_PART);
     CHECK(!store_get(s, button, HUD_KEY_WIDGET_PART));
     store_delete(s, buttons_window);
 }
@@ -281,7 +316,7 @@ static void test_window_buttons_pointer(void)
 static const hud_draw *draw_buttons(size_t *count)
 {
     paint_begin(p, 1);
-    CHECK(widgets_draw(s, st, p, engine, place(buttons, buttons_placed.rect), 1));
+    CHECK(widgets_draw(s, st, p, engine, NULL, place(buttons, buttons_placed.rect), 1));
     return paint_list(p, count);
 }
 
@@ -311,7 +346,7 @@ static void test_window_buttons_draw(void)
 
     /* Lines as thick as given. */
     paint_begin(p, 2);
-    CHECK(widgets_draw(s, st, p, engine, buttons_placed, 1));
+    CHECK(widgets_draw(s, st, p, engine, NULL, buttons_placed, 1));
     d = paint_list(p, &count);
     CHECK(is_rect(d, 236, 31, 20, 2, 0x111827FF));
 
@@ -358,7 +393,7 @@ static void test_window_buttons_draw(void)
         text_place(engine, HUD_STR("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"), TEXT_SANS,
                    (float)size, 1, &glyphs, &placed_count);
     paint_begin(p, 1);
-    CHECK(!widgets_draw(s, st, p, engine, buttons_placed, 1));
+    CHECK(!widgets_draw(s, st, p, engine, NULL, buttons_placed, 1));
     text_clear_atlas(engine);
     store_delete(s, buttons_window);
 }
@@ -374,9 +409,9 @@ static void test_system_buttons(void)
     CHECK(!widgets_at_start(s, buttons) && !widgets_at_start(s, button));
     store_set(s, buttons_window, HUD_KEY_SYSTEM_BUTTONS, hud_number(78));
     CHECK(widgets_at_start(s, buttons) && !widgets_at_start(s, button) && !widgets_at_start(s, HUD_NO_HANDLE));
-    widgets_measure(s, buttons, &width, &height);
+    widgets_measure(s, st, engine, buttons, &width, &height);
     CHECK(width == 78 && height == 32);
-    widgets_measure(s, button, &width, &height);
+    widgets_measure(s, st, engine, button, &width, &height);
     CHECK(width == 0 && height == 0);
 
     /* No parts, nothing kept and nothing drawn. */
@@ -394,6 +429,232 @@ static void test_system_buttons(void)
     store_delete(s, buttons_window);
 }
 
+/* A tabs node with tabs a, b, c and d, in a window. */
+static hud_handle tabs_window, tabs, tab_a, tab_b, tab_c, tab_d;
+
+static void add_tabs(void)
+{
+    tabs_window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("t"));
+    tabs = store_create(s, tabs_window, HUD_NO_HANDLE, HUD_WIDGET_TYPES + 2, HUD_STR(""));
+    tab_a = store_create(s, tabs, HUD_NO_HANDLE, HUD_WIDGET_TYPES + 3, HUD_STR("a"));
+    tab_b = store_create(s, tabs, HUD_NO_HANDLE, HUD_WIDGET_TYPES + 3, HUD_STR("b"));
+    tab_c = store_create(s, tabs, HUD_NO_HANDLE, HUD_WIDGET_TYPES + 3, HUD_STR("c"));
+    tab_d = store_create(s, tabs, HUD_NO_HANDLE, HUD_WIDGET_TYPES + 3, HUD_STR("d"));
+}
+
+static hud_handle selected(void)
+{
+    const hud_value *value = store_get(s, tabs, HUD_KEY_SELECTED);
+    return value && value->type == HUD_VALUE_HANDLE ? value->as.handle : HUD_NO_HANDLE;
+}
+
+static void test_tab_measure(void)
+{
+    float width, height, text_width, text_height, w, h;
+    add_tabs();
+    primitives_measure_text(engine, HUD_STR("Notes"), &text_width, &text_height);
+    CHECK(text_width > 0 && text_height > 0);
+
+    /* Its title's text, with the padding around it, and at least an icon high. */
+    store_set(s, tab_a, HUD_KEY_TITLE, hud_string(HUD_STR("Notes")));
+    widgets_measure(s, st, engine, tab_a, &width, &height);
+    float line = text_height > 16 ? text_height : 16;
+    CHECK(width == text_width + 20 && height == line + 20);
+
+    /* An icon and a close mark each add their width and a gap. */
+    store_set(s, tab_a, HUD_KEY_IMAGE, hud_string(HUD_STR("hud.close")));
+    widgets_measure(s, st, engine, tab_a, &w, &h);
+    CHECK(w == width + 26 && h == height);
+    store_set(s, tab_a, HUD_KEY_CLOSABLE, hud_bool(true));
+    widgets_measure(s, st, engine, tab_a, &w, &h);
+    CHECK(w == width + 52 && h == height);
+
+    /* The tab's own padding and gap. */
+    store_set(s, tab_a, HUD_KEY_PADDING, hud_number(4));
+    store_set(s, tab_a, HUD_KEY_GAP, hud_number(2));
+    widgets_measure(s, st, engine, tab_a, &w, &h);
+    CHECK(w == text_width + 32 + 4 + 8 && h == line + 8);
+
+    /* Without a title, only what it has: nothing but its padding, or its
+       close mark. */
+    widgets_measure(s, st, engine, tab_b, &w, &h);
+    CHECK(w == 20 && h == line + 20);
+    store_set(s, tab_b, HUD_KEY_CLOSABLE, hud_bool(true));
+    widgets_measure(s, st, engine, tab_b, &w, &h);
+    CHECK(w == 36 && h == line + 20);
+
+    /* tabs has no content of its own. */
+    widgets_measure(s, st, engine, tabs, &w, &h);
+    CHECK(w == 0 && h == 0);
+    store_delete(s, tabs_window);
+}
+
+/* Gives the tab the state input would, then follows the event over a and
+   b, side by side, 100 x 40 each. */
+static widgets_part tab_pointer(hud_handle tab, int state, float x, bool clicked)
+{
+    hud_placed list[] = {{tab_a, {0, 0, 100, 40}, HUD_NO_CLIP, 0, 0, {0, 0}, false},
+                         {tab_b, {100, 0, 100, 40}, HUD_NO_CLIP, 0, 0, {0, 0}, false}};
+    store_set(s, tab, HUD_KEY_WIDGET_STATE, state == WIDGET_NORMAL ? hud_none() : hud_number(state));
+    return widgets_pointer(s, st, list, 2, x, 10, clicked ? tab : HUD_NO_HANDLE);
+}
+
+static int tab_part(hud_handle tab)
+{
+    const hud_value *value = store_get(s, tab, HUD_KEY_WIDGET_PART);
+    return value ? (int)value->as.number : 0;
+}
+
+static void test_tab_pointer(void)
+{
+    add_tabs();
+    store_set(s, tab_b, HUD_KEY_CLOSABLE, hud_bool(true));
+
+    /* Hovered, a tab keeps whether the pointer is on its title or its close
+       mark, which runs from the mark's left to the tab's right. */
+    CHECK(tab_pointer(tab_b, WIDGET_HOVERED, 110, false) == WIDGETS_NO_PART && tab_part(tab_b) == 1);
+    CHECK(tab_pointer(tab_b, WIDGET_HOVERED, 173.9f, false) == WIDGETS_NO_PART && tab_part(tab_b) == 1);
+    CHECK(tab_pointer(tab_b, WIDGET_HOVERED, 174, false) == WIDGETS_NO_PART && tab_part(tab_b) == 2);
+    CHECK(tab_pointer(tab_b, WIDGET_HOVERED, 199.9f, false) == WIDGETS_NO_PART && tab_part(tab_b) == 2);
+    CHECK(tab_pointer(tab_b, WIDGET_NORMAL, 300, false) == WIDGETS_NO_PART && tab_part(tab_b) == 0);
+    /* A tab that is not closable is all title. */
+    CHECK(tab_pointer(tab_a, WIDGET_HOVERED, 95, false) == WIDGETS_NO_PART && tab_part(tab_a) == 1);
+
+    /* A click on its title selects it, once. */
+    tab_pointer(tab_b, WIDGET_PRESSED, 110, false);
+    CHECK(tab_pointer(tab_b, WIDGET_HOVERED, 110, true) == WIDGETS_SELECT && hud_handle_equal(selected(), tab_b));
+    tab_pointer(tab_b, WIDGET_PRESSED, 110, false);
+    CHECK(tab_pointer(tab_b, WIDGET_HOVERED, 110, true) == WIDGETS_NO_PART && hud_handle_equal(selected(), tab_b));
+    tab_pointer(tab_a, WIDGET_PRESSED, 50, false);
+    CHECK(tab_pointer(tab_a, WIDGET_HOVERED, 95, true) == WIDGETS_SELECT && hud_handle_equal(selected(), tab_a));
+
+    /* A click on its close mark asks to close it, and changes nothing. */
+    tab_pointer(tab_b, WIDGET_PRESSED, 180, false);
+    CHECK(tab_pointer(tab_b, WIDGET_HOVERED, 180, true) == WIDGETS_CLOSE_TAB && hud_handle_equal(selected(), tab_a));
+    CHECK(store_exists(s, tab_b));
+
+    /* Pressed on one part and released on the other: nothing. */
+    tab_pointer(tab_b, WIDGET_PRESSED, 180, false);
+    CHECK(tab_pointer(tab_b, WIDGET_HOVERED, 110, true) == WIDGETS_NO_PART && hud_handle_equal(selected(), tab_a));
+    tab_pointer(tab_b, WIDGET_PRESSED, 110, false);
+    CHECK(tab_pointer(tab_b, WIDGET_HOVERED, 180, true) == WIDGETS_NO_PART && hud_handle_equal(selected(), tab_a));
+    store_delete(s, tabs_window);
+}
+
+static void test_tab_middle(void)
+{
+    add_tabs();
+    store_set(s, tab_b, HUD_KEY_CLOSABLE, hud_bool(true));
+    CHECK(widgets_middle(s, tab_b) == WIDGETS_CLOSE_TAB && store_exists(s, tab_b));
+    CHECK(widgets_middle(s, tab_a) == WIDGETS_NO_PART);
+    store_set(s, tab_b, HUD_KEY_DISABLED, hud_bool(true));
+    CHECK(widgets_middle(s, tab_b) == WIDGETS_NO_PART);
+    CHECK(widgets_middle(s, tabs) == WIDGETS_NO_PART && widgets_middle(s, HUD_NO_HANDLE) == WIDGETS_NO_PART);
+    store_delete(s, tabs_window);
+}
+
+static void test_tab_select(void)
+{
+    add_tabs();
+    store_set(s, tab_b, HUD_KEY_DISABLED, hud_bool(true));
+
+    /* With nothing selected, only the first or the last. */
+    CHECK(!widgets_select(s, tabs, WIDGETS_NEXT) && !widgets_select(s, tabs, WIDGETS_PREVIOUS));
+    CHECK(widgets_select(s, tabs, WIDGETS_FIRST) && hud_handle_equal(selected(), tab_a));
+    CHECK(!widgets_select(s, tabs, WIDGETS_FIRST));
+
+    /* Along the tabs, leaving out disabled ones, without wrapping. */
+    CHECK(widgets_select(s, tabs, WIDGETS_NEXT) && hud_handle_equal(selected(), tab_c));
+    CHECK(widgets_select(s, tabs, WIDGETS_NEXT) && hud_handle_equal(selected(), tab_d));
+    CHECK(!widgets_select(s, tabs, WIDGETS_NEXT) && hud_handle_equal(selected(), tab_d));
+    CHECK(widgets_select(s, tabs, WIDGETS_PREVIOUS) && hud_handle_equal(selected(), tab_c));
+    CHECK(widgets_select(s, tabs, WIDGETS_PREVIOUS) && hud_handle_equal(selected(), tab_a));
+    CHECK(!widgets_select(s, tabs, WIDGETS_PREVIOUS) && hud_handle_equal(selected(), tab_a));
+    CHECK(widgets_select(s, tabs, WIDGETS_LAST) && hud_handle_equal(selected(), tab_d));
+    CHECK(!widgets_select(s, tabs, WIDGETS_LAST));
+
+    /* A disabled first or last is passed over too. */
+    store_set(s, tab_d, HUD_KEY_DISABLED, hud_bool(true));
+    CHECK(widgets_select(s, tabs, WIDGETS_LAST) && hud_handle_equal(selected(), tab_c));
+    store_set(s, tab_a, HUD_KEY_DISABLED, hud_bool(true));
+    CHECK(!widgets_select(s, tabs, WIDGETS_FIRST) && hud_handle_equal(selected(), tab_c));
+
+    /* All disabled: nowhere to go. */
+    store_set(s, tab_c, HUD_KEY_DISABLED, hud_bool(true));
+    store_set(s, tabs, HUD_KEY_SELECTED, hud_none());
+    CHECK(!widgets_select(s, tabs, WIDGETS_FIRST) && !widgets_select(s, tabs, WIDGETS_LAST) &&
+          !store_exists(s, selected()));
+
+    /* A selection that is not one of its tabs has nothing before or after. */
+    store_set(s, tab_c, HUD_KEY_DISABLED, hud_none());
+    store_set(s, tabs, HUD_KEY_SELECTED, hud_handle_value(tabs_window));
+    CHECK(!widgets_select(s, tabs, WIDGETS_NEXT) && !widgets_select(s, tabs, WIDGETS_PREVIOUS));
+    CHECK(widgets_select(s, tabs, WIDGETS_FIRST) && hud_handle_equal(selected(), tab_c));
+
+    /* Other nodes. */
+    CHECK(!widgets_select(s, tab_c, WIDGETS_FIRST) && !widgets_select(s, HUD_NO_HANDLE, WIDGETS_FIRST));
+    store_delete(s, tabs_window);
+}
+
+static void test_tab_draw(void)
+{
+    size_t count;
+    const hud_draw *d;
+    image_library *images = image_library_new();
+    add_tabs();
+    store_set(s, tab_a, HUD_KEY_BACKGROUND, hud_number(0x336699FF));
+    store_set(s, tab_a, HUD_KEY_TITLE, hud_string(HUD_STR("Notes")));
+    store_set(s, tab_a, HUD_KEY_IMAGE, hud_string(HUD_STR("hud.close")));
+    store_set(s, tab_a, HUD_KEY_CLOSABLE, hud_bool(true));
+    hud_placed placed = {tab_a, {0, 0, 200, 40}, HUD_NO_CLIP, 0, 0x111827FF, {0, 0}, false};
+
+    /* Its box, its icon in its color, and its title after it. */
+    paint_begin(p, 1);
+    CHECK(widgets_draw(s, st, p, engine, images, placed, 1));
+    d = paint_list(p, &count);
+    CHECK(count > 2 && d[0].kind == HUD_DRAW_BOX && d[0].color == 0x336699FF);
+    CHECK(d[1].kind == HUD_DRAW_TINTED_IMAGE && d[1].color == 0x111827FF && d[1].rect.x == 10 && d[1].rect.y == 12 &&
+          d[1].rect.width == 16);
+    for (size_t i = 2; i < count; i++)
+        CHECK(d[i].kind == HUD_DRAW_GLYPH && d[i].color == 0x111827FF && d[i].rect.x >= 36);
+    size_t plain = count;
+
+    /* Its close mark, at its right, only while it is selected, hovered or
+       pressed. */
+    store_set(s, tab_a, HUD_KEY_SELECTED_MARK, hud_bool(true));
+    paint_begin(p, 1);
+    CHECK(widgets_draw(s, st, p, engine, images, placed, 1));
+    d = paint_list(p, &count);
+    CHECK(count == plain + 1 && d[count - 1].kind == HUD_DRAW_TINTED_IMAGE && d[count - 1].rect.x == 174 &&
+          d[count - 1].color == 0x111827FF);
+    store_set(s, tab_a, HUD_KEY_SELECTED_MARK, hud_none());
+    for (int state = WIDGET_HOVERED; state <= WIDGET_PRESSED; state++) {
+        store_set(s, tab_a, HUD_KEY_WIDGET_STATE, hud_number(state));
+        paint_begin(p, 1);
+        CHECK(widgets_draw(s, st, p, engine, images, placed, 1));
+        paint_list(p, &count);
+        CHECK(count == plain + 1);
+    }
+    store_set(s, tab_a, HUD_KEY_WIDGET_STATE, hud_none());
+
+    /* A title too long for its tab is cut before the close mark. */
+    placed.rect.width = 80;
+    paint_begin(p, 1);
+    CHECK(widgets_draw(s, st, p, engine, images, placed, 1));
+    d = paint_list(p, &count);
+    for (size_t i = 2; i < count; i++)
+        CHECK(d[i].rect.x < 80 - 10 - 26);
+
+    /* tabs draws nothing itself. */
+    store_set(s, tabs, HUD_KEY_BACKGROUND, hud_number(0x336699FF));
+    paint_begin(p, 1);
+    CHECK(widgets_draw(s, st, p, engine, images, (hud_placed){tabs, {0, 0, 200, 40}, HUD_NO_CLIP, 0, 0, {0, 0}, false}, 1));
+    paint_list(p, &count);
+    CHECK(count == 0);
+    store_delete(s, tabs_window);
+    image_library_free(images);
+}
+
 int main(void)
 {
     test_types();
@@ -407,6 +668,11 @@ int main(void)
     test_window_buttons_pointer();
     test_window_buttons_draw();
     test_system_buttons();
+    test_tab_measure();
+    test_tab_pointer();
+    test_tab_middle();
+    test_tab_select();
+    test_tab_draw();
     text_free(engine);
     paint_free(p);
     style_free(st);

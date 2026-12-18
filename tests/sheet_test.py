@@ -10,7 +10,7 @@ SHEET = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAIRS = [
     ("text", "background"), ("text", "surface"),
     ("text", "surface-hover"), ("text", "surface-pressed"),
-    ("muted", "background"), ("muted", "surface"),
+    ("muted", "background"), ("muted", "surface"), ("muted", "surface-hover"),
     ("accent", "background"), ("danger", "background"),
     ("accent-text", "accent"), ("accent-text", "accent-hover"), ("accent-text", "accent-pressed"),
 ]

@@ -127,6 +127,7 @@ struct hal_window {
     double wake_at;    /* when a paint is due, or 0 */
     double painted_at; /* when the last paint was delivered */
     bool pressed; /* the primary button went down here and has not come up */
+    bool middle;  /* the middle button went down here and has not come up */
     int edge;     /* the resize direction at the pointer, or NOWHERE */
     hal_cursor content; /* the cursor asked for over the content */
     Cursor shown;
@@ -160,7 +161,7 @@ static struct {
     Cursor content[6]; /* by hal_cursor; None for the arrow, also for a move or a copy, which X has no cursor for */
     Cursor accept;     /* a drag can be dropped on another program there */
     unsigned escape;   /* the key code of Escape */
-    unsigned keys[4];  /* those of Tab, Return, Enter on the keypad and Space */
+    unsigned keys[10]; /* those of Tab, Return, Enter on the keypad, Space, the arrows, Home and End */
     hal_window *windows;
 } x;
 
@@ -248,8 +249,9 @@ static bool open_display(void)
     x.content[HAL_CURSOR_NOT_ALLOWED] = x.XCreateFontCursor(display, 24); /* circle, which themes show as not allowed */
     x.accept = x.XCreateFontCursor(display, 68);                           /* left_ptr */
     x.escape = x.XKeysymToKeycode(display, XK_Escape);
-    static const unsigned long keysyms[4] = {XK_Tab, XK_Return, XK_KP_Enter, XK_space};
-    for (int i = 0; i < 4; i++)
+    static const unsigned long keysyms[10] = {XK_Tab,  XK_Return, XK_KP_Enter, XK_space, XK_Left,
+                                              XK_Right, XK_Up,    XK_Down,     XK_Home,  XK_End};
+    for (int i = 0; i < 10; i++)
         x.keys[i] = x.XKeysymToKeycode(display, keysyms[i]);
     x.display = display;
     x.screen = screen;
@@ -1128,8 +1130,9 @@ static void handle(const XEvent *e)
     case KeyPress: {
         if (e->xkey.keycode == x.escape)
             deliver((hal_event){.type = HAL_ESCAPE, .window = w->node});
-        static const hal_key keys[4] = {HAL_KEY_TAB, HAL_KEY_ENTER, HAL_KEY_ENTER, HAL_KEY_SPACE};
-        for (int i = 0; i < 4; i++)
+        static const hal_key keys[10] = {HAL_KEY_TAB,  HAL_KEY_ENTER, HAL_KEY_ENTER, HAL_KEY_SPACE, HAL_KEY_LEFT,
+                                         HAL_KEY_RIGHT, HAL_KEY_UP,   HAL_KEY_DOWN,  HAL_KEY_HOME,  HAL_KEY_END};
+        for (int i = 0; i < 10; i++)
             if (e->xkey.keycode == x.keys[i] && x.keys[i])
                 deliver((hal_event){.type = HAL_KEY,
                                     .window = w->node,
@@ -1148,6 +1151,8 @@ static void handle(const XEvent *e)
     case ButtonPress:
         if (e->xbutton.button == Button1)
             press(w, &e->xbutton);
+        else if (e->xbutton.button == Button2)
+            w->middle = true;
         else if (e->xbutton.button == Button3 && part(w, e->xbutton.x, e->xbutton.y) == MOVE)
             hand_over(w, GTK_SHOW_WINDOW_MENU, (long[5]){0, e->xbutton.x_root, e->xbutton.y_root});
         else
@@ -1162,6 +1167,12 @@ static void handle(const XEvent *e)
             w->pressed = false;
             pointer(w, HAL_POINTER_UP, e->xbutton.x, e->xbutton.y, e->xbutton.state);
         }
+        /* X sends the release here wherever the pointer is. */
+        if (e->xbutton.button == Button2 && w->middle && e->xbutton.x >= 0 && e->xbutton.y >= 0 &&
+            e->xbutton.x < w->width && e->xbutton.y < w->height)
+            pointer(w, HAL_POINTER_MIDDLE, e->xbutton.x, e->xbutton.y, e->xbutton.state);
+        if (e->xbutton.button == Button2)
+            w->middle = false;
         break;
     case LeaveNotify:
         /* During a press the pointer still belongs here, so it leaves only

@@ -6,6 +6,7 @@
 #include "style.h"
 #include "test.h"
 #include "text.h"
+#include "widgets.h"
 
 #include <string.h>
 
@@ -151,7 +152,7 @@ static void test_types(void)
 #define NONE HUD_NO_HANDLE
 
 enum { ROW = HUD_LAYOUT_TYPES, COLUMN, PANEL, DOCK, CANVAS, SCROLL };
-enum { BUTTON = HUD_WIDGET_TYPES, BOX = HUD_PRIMITIVE_TYPES, TEXT, HEADING, DIVIDER, IMAGE };
+enum { BUTTON = HUD_WIDGET_TYPES, TABS = HUD_WIDGET_TYPES + 2, TAB, BOX = HUD_PRIMITIVE_TYPES, TEXT, HEADING, DIVIDER, IMAGE };
 
 static hud_store *s;
 static hud_layout *l;
@@ -2516,6 +2517,200 @@ static void test_draw_focus(void)
     end();
 }
 
+static hud_handle selected_of(hud_handle tabs)
+{
+    const hud_value *v = store_get(s, tabs, HUD_KEY_SELECTED);
+    return v && v->type == HUD_VALUE_HANDLE ? v->as.handle : NONE;
+}
+
+static bool marked(hud_handle tab)
+{
+    const hud_value *v = store_get(s, tab, HUD_KEY_SELECTED_MARK);
+    return v && v->type == HUD_VALUE_BOOL && v->as.boolean;
+}
+
+/* A closable tab without a title: its title is its close mark, with padding. */
+static hud_handle add_tab(hud_handle tabs)
+{
+    hud_handle tab = add(tabs, TAB);
+    store_set(s, tab, HUD_KEY_CLOSABLE, hud_bool(true));
+    return tab;
+}
+
+/* The tabs' titles in a row along the strip, as high as the highest, and
+   the selected tab's page below it, a column with the tabs node's padding
+   and gap. Other tabs' pages are not placed. */
+static void test_tabs_place(void)
+{
+    float width, height;
+    begin();
+    hud_handle w = window_bare("w", 300, 200);
+    hud_handle tabs = add(w, TABS);
+    hud_handle a = add_tab(tabs), b = add_tab(tabs), c = add_tab(tabs);
+    hud_handle in_a = add_sized(a, BOX, -1, 30), in_b = add_sized(b, BOX, 40, 20), in_b2 = add_sized(b, BOX, -1, 10);
+    widgets_measure(s, st, engine, a, &width, &height);
+    CHECK(width == 36 && height > 16);
+    float h = height;
+
+    /* With none selected, the first is. */
+    arrange(w);
+    CHECK(hud_handle_equal(selected_of(tabs), a) && marked(a) && !marked(b) && !marked(c));
+    CHECK(count == 5 && is_at(0, tabs, 0, 0, 300, 200));
+    CHECK(is_at(1, a, 0, 0, 36, h) && is_at(2, in_a, 10, h + 10, 280, 30));
+    CHECK(is_at(3, b, 36, 0, 36, h) && is_at(4, c, 72, 0, 36, h));
+    CHECK(placed[0].range[0] == 0 && placed[0].focusable && !placed[1].focusable);
+
+    /* Another selection: its page, with the tabs node's padding and gap,
+       and the one before gone. */
+    store_set(s, tabs, HUD_KEY_SELECTED, hud_handle_value(b));
+    set(tabs, HUD_KEY_PADDING, 5);
+    set(tabs, HUD_KEY_GAP, 2);
+    arrange(w);
+    CHECK(marked(b) && !marked(a) && count == 6 && index_of(in_a) == count);
+    CHECK(is_at(2, b, 36, 0, 36, h));
+    CHECK(is_at(3, in_b, 5, h + 5, 40, 20) && is_at(4, in_b2, 5, h + 27, 290, 10));
+    /* Of its own, as wide as its titles or its page, the wider, and as high
+       as both. */
+    hud_handle w2 = window_bare("w2", 300, 200);
+    hud_handle canvas = add(w2, CANVAS);
+    hud_handle narrow = add(canvas, TABS);
+    hud_handle first = add_tab(narrow);
+    add_tab(narrow);
+    arrange(w2);
+    CHECK(is_at(1, narrow, 0, 0, 72, h + 20));
+    add_sized(first, BOX, 100, 30);
+    arrange(w2);
+    CHECK(is_at(1, narrow, 0, 0, 120, h + 50));
+    end();
+}
+
+/* The selection stays on one of the tabs: the host's, or after one that
+   goes the one now where it was, else the last, and none without tabs. */
+static void test_tabs_selection(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 200);
+    hud_handle tabs = add(w, TABS);
+    hud_handle a = add_tab(tabs), b = add_tab(tabs), c = add_tab(tabs), d = add_tab(tabs);
+    store_set(s, tabs, HUD_KEY_SELECTED, hud_handle_value(b));
+    arrange(w);
+    CHECK(hud_handle_equal(selected_of(tabs), b) && marked(b));
+
+    /* Removed: the one after it. */
+    store_delete(s, b);
+    arrange(w);
+    CHECK(hud_handle_equal(selected_of(tabs), c) && marked(c) && !marked(a) && !marked(d));
+    /* Moved away: the same. */
+    hud_handle other = add(w, TABS);
+    store_move(s, c, other, NONE);
+    arrange(w);
+    CHECK(hud_handle_equal(selected_of(tabs), d) && marked(d) && hud_handle_equal(selected_of(other), c));
+    /* The last removed: the one before it. */
+    store_delete(s, d);
+    arrange(w);
+    CHECK(hud_handle_equal(selected_of(tabs), a) && marked(a));
+    /* A selection that is not one of its tabs is treated the same. */
+    hud_handle e = add_tab(tabs);
+    store_set(s, tabs, HUD_KEY_SELECTED, hud_handle_value(w));
+    arrange(w);
+    CHECK(hud_handle_equal(selected_of(tabs), a));
+    store_set(s, tabs, HUD_KEY_SELECTED, hud_handle_value(e));
+    arrange(w);
+    CHECK(hud_handle_equal(selected_of(tabs), e) && marked(e) && !marked(a));
+    /* None at all: none. */
+    store_delete(s, a);
+    store_delete(s, e);
+    arrange(w);
+    CHECK(!store_get(s, tabs, HUD_KEY_SELECTED) && !store_get(s, tabs, HUD_KEY_SELECTED_AT));
+    /* Then a new one is. */
+    hud_handle f = add_tab(tabs);
+    arrange(w);
+    CHECK(hud_handle_equal(selected_of(tabs), f) && marked(f));
+    end();
+}
+
+/* A strip longer than the tabs node moves along x, kept within its range,
+   and shows the selected tab when the selection changes. */
+static void test_tabs_strip(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 100, 200);
+    hud_handle tabs = add(w, TABS);
+    hud_handle t[5];
+    for (int i = 0; i < 5; i++)
+        t[i] = add_tab(tabs);
+    store_set(s, tabs, HUD_KEY_SELECTED, hud_handle_value(t[4]));
+    arrange(w);
+    float h = placed[1].rect.height;
+    CHECK(placed[0].range[0] == 80 && placed[0].range[1] == 0 && scroll_at(tabs, 0) == 80);
+    CHECK(is_at(1, t[0], -80, 0, 36, h) && is_at(5, t[4], 64, 0, 36, h));
+    /* The wheel moves the strip, over it, not over the page. */
+    CHECK(bar_is(layout_wheel_at(l, 50, 1), tabs, 0, 0, 0, 0, 0, true));
+    CHECK(!store_exists(s, layout_wheel_at(l, 50, h + 1).node) && !store_exists(s, layout_wheel_at(l, 50, 199).node));
+
+    /* Selecting one before the view moves it just enough. */
+    store_set(s, tabs, HUD_KEY_SELECTED, hud_handle_value(t[1]));
+    arrange(w);
+    CHECK(scroll_at(tabs, 0) == 36 && is_at(2, t[1], 0, 0, 36, h));
+    /* One in view: it stays. */
+    store_set(s, tabs, HUD_KEY_SELECTED, hud_handle_value(t[2]));
+    arrange(w);
+    CHECK(scroll_at(tabs, 0) == 36);
+    /* Moved by the user, it stays, within its range, while the selection
+       does not change. */
+    set(tabs, HUD_KEY_SCROLL_X, 10);
+    arrange(w);
+    CHECK(scroll_at(tabs, 0) == 10 && is_at(1, t[0], -10, 0, 36, h));
+    set(tabs, HUD_KEY_SCROLL_X, 1000);
+    arrange(w);
+    CHECK(scroll_at(tabs, 0) == 80);
+    /* Room for all: no range, at the start, and no wheel. */
+    set(w, HUD_KEY_WIDTH, 300);
+    arrange(w);
+    CHECK(placed[0].range[0] == 0 && scroll_at(tabs, 0) == 0 && is_at(1, t[0], 0, 0, 36, h));
+    CHECK(!store_exists(s, layout_wheel_at(l, 50, 1).node));
+    end();
+}
+
+/* A tabs node's background is its strip's, and it cuts what is in it. With
+   the focus, its ring is around the selected tab's title, cut as the tabs
+   node is, by what it is in, not by itself. */
+static void test_draw_tabs(void)
+{
+    size_t n, clip_count;
+    const hud_draw *d;
+    begin();
+    hud_handle w = window_bare("w", 100, 100);
+    hud_handle tabs = add(w, TABS);
+    add_tab(tabs);
+    hud_handle b = add_tab(tabs);
+    add_sized(b, BOX, -1, 10);
+    set(tabs, HUD_KEY_BACKGROUND, 0x445566FF);
+    store_set(s, tabs, HUD_KEY_SELECTED, hud_handle_value(b));
+    d = draw_window(w, &n);
+    float h = placed[1].rect.height;
+    /* Drawn to whole pixels. */
+    CHECK(n == 1 && d->rect.x == 0 && d->rect.y == 0 && d->rect.width == 200 && d->rect.height == 74 &&
+          2 * h > 73 && d->color == 0x445566FF && d->clip == 1);
+    const hud_clip *c = paint_clips(p, &clip_count);
+    CHECK(clip_count == 1 && is_clip(c, 0, 0, 200, 200, 0, 0));
+
+    store_set(s, w, HUD_KEY_FOCUS, hud_handle_value(tabs));
+    store_set(s, w, HUD_KEY_FOCUS_KEYBOARD, hud_bool(true));
+    store_set(s, w, HUD_KEY_ACTIVE, hud_bool(true));
+    arrange_at(w, 2);
+    paint_begin(p, 2);
+    for (size_t i = 0; i < count; i++) {
+        paint_node(p, placed, i);
+        layout_draw_after(l, p, i);
+    }
+    d = paint_list(p, &n);
+    CHECK(n == 1 && d[0].kind == HUD_DRAW_OUTLINE && d[0].clip == 0);
+    CHECK(d[0].rect.x == 2 * 36 - 6 && d[0].rect.y == -6 && d[0].rect.width == 2 * 36 + 12 &&
+          d[0].rect.height >= 2 * h + 11 && d[0].rect.height <= 2 * h + 13);
+    end();
+}
+
 int main(void)
 {
     test_types();
@@ -2567,6 +2762,9 @@ int main(void)
     test_scroll_nested();
     test_scroll_bar();
     test_focus();
+    test_tabs_place();
+    test_tabs_selection();
+    test_tabs_strip();
 
     p = paint_new();
     test_draw();
@@ -2579,6 +2777,7 @@ int main(void)
     test_draw_open();
     test_draw_bar();
     test_draw_focus();
+    test_draw_tabs();
     paint_free(p);
     image_library_free(images);
     text_free(engine);

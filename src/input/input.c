@@ -80,6 +80,18 @@ static size_t topmost(const hud_placed *placed, size_t count, float x, float y)
     return count;
 }
 
+/* The index of the parent of node k in the list, by the rule for what is at
+   x, y: only where x, y is within the parent's own rectangle, so a tab's
+   page is not in its title, for example. count if there is none. Parents
+   come before what is in them in the list. */
+static size_t parent_at(const hud_store *store, const hud_placed *placed, size_t count, size_t k, float x, float y)
+{
+    hud_handle parent = store_parent(store, placed[k].node);
+    while (k > 0 && !hud_handle_equal(placed[k].node, parent))
+        k--;
+    return hud_handle_equal(placed[k].node, parent) && inside(placed[k].rect, x, y) ? k : count;
+}
+
 static bool drags(const hud_store *store, hud_handle node)
 {
     const hud_value *value = store_get(store, node, HUD_KEY_DRAG_WINDOW);
@@ -97,12 +109,11 @@ static bool is_source(const hud_store *store, hud_handle node)
 static hud_handle find(const hud_store *store, const hud_placed *placed, size_t count, float x, float y,
                        bool drag_window)
 {
-    size_t i = topmost(placed, count, x, y);
-    if (i == count)
-        return HUD_NO_HANDLE;
-    for (hud_handle node = placed[i].node; store_exists(store, node); node = store_parent(store, node))
+    for (size_t i = topmost(placed, count, x, y); i < count; i = parent_at(store, placed, count, i, x, y)) {
+        hud_handle node = placed[i].node;
         if (is_widget(store, node) || (drag_window && (is_source(store, node) || drags(store, node))))
             return node;
+    }
     return HUD_NO_HANDLE;
 }
 
@@ -115,11 +126,9 @@ hud_handle input_hit(const hud_store *store, const hud_placed *placed, size_t co
 
 hud_handle input_drag_source(const hud_store *store, const hud_placed *placed, size_t count, float x, float y)
 {
-    size_t i = topmost(placed, count, x, y);
-    for (hud_handle node = i < count ? placed[i].node : HUD_NO_HANDLE; store_exists(store, node);
-         node = store_parent(store, node))
-        if (is_source(store, node))
-            return node;
+    for (size_t i = topmost(placed, count, x, y); i < count; i = parent_at(store, placed, count, i, x, y))
+        if (is_source(store, placed[i].node))
+            return placed[i].node;
     return HUD_NO_HANDLE;
 }
 
@@ -144,14 +153,17 @@ hud_handle input_drop_target(const hud_store *store, const hud_placed *placed, s
     size_t i = topmost(placed, count, x, y);
     if (!kind.len || i == count)
         return HUD_NO_HANDLE;
-    /* Up to the source, if the pointer is within it, and on from there. */
-    hud_handle node = placed[i].node;
-    for (hud_handle up = node; store_exists(store, up); up = store_parent(store, up))
-        if (hud_handle_equal(up, source))
-            node = store_parent(store, source);
-    for (; store_exists(store, node); node = store_parent(store, node))
-        if (accepts(store_get(store, node, HUD_KEY_DROP), kind))
-            return node;
+    /* Past the source, if the pointer is within it. */
+    bool past = true;
+    for (hud_handle node = placed[i].node; store_exists(store, node); node = store_parent(store, node))
+        if (hud_handle_equal(node, source))
+            past = false;
+    for (; i < count; i = parent_at(store, placed, count, i, x, y)) {
+        if (hud_handle_equal(placed[i].node, source))
+            past = true;
+        else if (past && accepts(store_get(store, placed[i].node, HUD_KEY_DROP), kind))
+            return placed[i].node;
+    }
     return HUD_NO_HANDLE;
 }
 
@@ -224,12 +236,9 @@ static void set_focus(hud_store *store, hud_handle window, hud_handle node, bool
    above the topmost node there, if there is one. */
 static void press_focus(hud_store *store, const hud_placed *placed, size_t count, float x, float y)
 {
-    size_t i = topmost(placed, count, x, y);
-    for (hud_handle node = i < count ? placed[i].node : HUD_NO_HANDLE; store_exists(store, node);
-         node = store_parent(store, node)) {
-        size_t k = index_of(placed, count, node);
-        if (k < count && placed[k].focusable) {
-            set_focus(store, store_root(store, node), node, false);
+    for (size_t i = topmost(placed, count, x, y); i < count; i = parent_at(store, placed, count, i, x, y)) {
+        if (placed[i].focusable) {
+            set_focus(store, store_root(store, placed[i].node), placed[i].node, false);
             return;
         }
     }
@@ -431,6 +440,10 @@ bool input_scroll(hud_store *store, const hud_placed *placed, size_t count, floa
                 k--;
             if (!hud_handle_equal(placed[k].node, node))
                 break;
+            /* A widget's range moves only over its bar, as a tabs node's
+               strip. */
+            if (!bar.over && is_widget(store, node))
+                continue;
             if (move_to(store, placed[k], a, position(store, placed[k], a) + delta[a])) {
                 moved = true;
                 break;

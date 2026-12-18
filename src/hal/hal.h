@@ -40,15 +40,22 @@ typedef enum {
     HAL_THEME_CHANGED,   /* the system's theme may have changed: dark tells */
     HAL_KEY,             /* key, shift: one of the keys of hal_key went down in the window, or
                             repeats while held */
-    HAL_ACTIVE           /* active: the window became, or stopped being, the one the system gives keys
+    HAL_ACTIVE,          /* active: the window became, or stopped being, the one the system gives keys
                             to */
+    HAL_POINTER_MIDDLE   /* x, y: the middle button went up over the window after going down over it */
 } hal_event_type;
 
 /* The keys HAL_KEY reports. Escape has HAL_ESCAPE of its own. */
 typedef enum {
     HAL_KEY_TAB,
     HAL_KEY_ENTER, /* Return, or Enter on the keypad */
-    HAL_KEY_SPACE
+    HAL_KEY_SPACE,
+    HAL_KEY_LEFT, /* the arrow keys, then Home and End */
+    HAL_KEY_RIGHT,
+    HAL_KEY_UP,
+    HAL_KEY_DOWN,
+    HAL_KEY_HOME,
+    HAL_KEY_END
 } hal_key;
 
 typedef struct {

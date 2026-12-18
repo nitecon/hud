@@ -688,7 +688,82 @@ static void test_focused(void)
     /* Like the other states, it needs a style started. */
     begin("a");
     CHECK(style_state(st, STYLE_FOCUSED));
-    CHECK(style_state(st, STYLE_FOCUSED + 1));
+    CHECK(style_state(st, STYLE_SELECTED + 1));
+    store_delete(s, window);
+}
+
+/* Selected: the node is marked as its control's selected item. It comes
+   after disabled and before pressed, hovered and focused, and takes no
+   other state's value, nor gives one. */
+static void test_selected(void)
+{
+    hud_handle window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("w"));
+    hud_handle b = store_create(s, window, HUD_NO_HANDLE, button.id, HUD_STR(""));
+    hud_handle other = store_create(s, window, HUD_NO_HANDLE, button.id, HUD_STR(""));
+    begin("hud");
+    token(-1, "surface", 0xEEEEEEFF);
+    token(-1, "chosen", 0xCCCCCCFF);
+    token(STYLE_DARK, "chosen", 0x444444FF);
+    define("button", "");
+    value(HUD_KEY_BACKGROUND, hud_string(HUD_STR("surface")));
+    state(WIDGET_HOVERED);
+    value(HUD_KEY_RADIUS, hud_number(3));
+    state(WIDGET_DISABLED);
+    value(HUD_KEY_RADIUS, hud_number(7));
+    state(STYLE_FOCUSED);
+    value(HUD_KEY_RADIUS, hud_number(5));
+    state(STYLE_SELECTED);
+    value(HUD_KEY_BACKGROUND, hud_string(HUD_STR("chosen")));
+    value(HUD_KEY_OPACITY, hud_number(0.75));
+    end();
+
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0xEEEEEEFF);
+    store_set(s, b, HUD_KEY_SELECTED_MARK, hud_bool(true));
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0xCCCCCCFF && get(&button, b, HUD_KEY_OPACITY) == 0.75);
+    CHECK(get(&button, b, HUD_KEY_RADIUS) == -1); /* no other state's */
+    CHECK(get(&button, other, HUD_KEY_BACKGROUND) == 0xEEEEEEFF);
+    style_set_theme(st, STYLE_DARK);
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0x444444FF);
+    style_set_theme(st, STYLE_LIGHT);
+    /* Before pressed, hovered and focused. */
+    set_state(b, WIDGET_HOVERED);
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0xCCCCCCFF && get(&button, b, HUD_KEY_RADIUS) == -1);
+    set_state(b, WIDGET_PRESSED);
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0xCCCCCCFF && get(&button, b, HUD_KEY_RADIUS) == -1);
+    store_set(s, window, HUD_KEY_FOCUS, hud_handle_value(b));
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0xCCCCCCFF && get(&button, b, HUD_KEY_RADIUS) == -1);
+    /* After disabled, whose value it does not take. */
+    store_set(s, b, HUD_KEY_DISABLED, hud_bool(true));
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0xEEEEEEFF && get(&button, b, HUD_KEY_RADIUS) == 7 &&
+          get(&button, b, HUD_KEY_OPACITY) == -1);
+    store_set(s, b, HUD_KEY_DISABLED, hud_none());
+    /* Without the mark, or with it false, the others apply again. */
+    store_set(s, b, HUD_KEY_SELECTED_MARK, hud_bool(false));
+    CHECK(get(&button, b, HUD_KEY_RADIUS) == 3); /* pressed takes hovered's */
+    store_set(s, b, HUD_KEY_SELECTED_MARK, hud_none());
+    set_state(b, WIDGET_NORMAL);
+    CHECK(get(&button, b, HUD_KEY_RADIUS) == 5 && get(&button, b, HUD_KEY_OPACITY) == -1);
+
+    /* An extending style's selected value comes first, and a plain value
+       of its own before the parent's selected one. */
+    begin("app");
+    CHECK(!style_import(st, HUD_STR("base"), HUD_STR("hud")));
+    define("mine", "base.button");
+    state(STYLE_SELECTED);
+    value(HUD_KEY_RADIUS, hud_number(9));
+    define("plain", "base.button");
+    value(HUD_KEY_BACKGROUND, hud_number(0x123456FF));
+    end();
+    CHECK(style_use(st, HUD_STR("app")));
+    store_set(s, b, HUD_KEY_SELECTED_MARK, hud_bool(true));
+    store_set(s, b, HUD_KEY_STYLE, hud_string(HUD_STR("mine")));
+    CHECK(get(&button, b, HUD_KEY_RADIUS) == 9 && get(&button, b, HUD_KEY_BACKGROUND) == 0xCCCCCCFF);
+    store_set(s, b, HUD_KEY_STYLE, hud_string(HUD_STR("plain")));
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0x123456FF);
+
+    /* Like the other states, it needs a style started. */
+    begin("a");
+    CHECK(style_state(st, STYLE_SELECTED));
     store_delete(s, window);
 }
 
@@ -715,6 +790,10 @@ int main(void)
 
     st = style_new();
     test_focused();
+    style_free(st);
+
+    st = style_new();
+    test_selected();
     style_free(st);
 
     st = style_new();

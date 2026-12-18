@@ -2407,6 +2407,97 @@ static void test_platform_failures(void)
     CHECK(!stopped && !fake_windows[0].open);
 }
 
+/* A tabs node "t" at the top left of the window, within its padding of 10,
+   asking for selected and close: tab a, 36 wide, an icon and its padding,
+   from x 10, b, closable, 62 wide, its close mark from x 82, c, disabled,
+   and d. The strip is from y 10. */
+#define TABS_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'column'," \
+                  "'padding':0,'children':[{'type':'tabs','id':'t','on':['selected','close'],'children':[" \
+                  "{'type':'tab','id':'a','icon':'hud.close'},{'type':'tab','id':'b','icon':'hud.close','closable':true}," \
+                  "{'type':'tab','id':'c','icon':'hud.close','disabled':true},{'type':'tab','id':'d','icon':'hud.close'}]}]}}}\n"
+#define MIDDLE(px, py) AT(HAL_POINTER_MIDDLE, 0, px, py)
+#define SELECTED(rev, id) "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':" #rev \
+                          ",'node':'t','type':'selected','selected':'" id "'}}\n"
+#define CLOSE_TAB(rev, id) "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':" #rev \
+                           ",'node':'t','type':'close','tab':'" id "'}}\n"
+
+/* A click on a title selects its tab, and draws the window once more; one
+   on a close mark, or a middle press, asks to close it, changing nothing. */
+static void test_platform_tabs_pointer(void)
+{
+    step steps[] = {
+        INPUT(INIT OPEN TABS_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        ON(HAL_PAINT, 0),
+        AT(HAL_POINTER_MOVE, 0, 60, 25),
+        ON(HAL_PAINT, 0),
+        CLICK(60, 25),
+        ON(HAL_PAINT, 0),
+        /* Again: already selected. */
+        CLICK(60, 25),
+        CLICK(95, 25),
+        MIDDLE(95, 25),
+        MIDDLE(60, 25),
+        /* Not closable, and disabled. */
+        MIDDLE(20, 25),
+        CLICK(120, 25),
+        MIDDLE(120, 25),
+        /* On the page, not on any tab. */
+        MIDDLE(60, 100),
+        INPUT(STATE(4)),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(steps, INIT_REPLY OPEN_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':19}}\n"
+                     SELECTED(31, "b") CLOSE_TAB(42, "b") CLOSE_TAB(42, "b") CLOSE_TAB(42, "b")
+                     "{'jsonrpc':'2.0','id':4,'result':{'revision':44,'window':{'width':480,'height':320},"
+                     "'nodes':{'t':{'selected':'b'}},'context':{'active':false,'focus':{'node':'t','path':['t']},"
+                     "'pointer':{'node':'c','path':['c','t'],'x':120,'y':25}}}}\n") == 0);
+    /* The press and the release each drew the window once more: the
+       release, as the selection changed, only once. */
+    run_fake(steps, 8);
+    int clicked = fake_windows[0].repaints;
+    steps[5] = (step)AT(HAL_POINTER_MOVE, 0, 60, 25);
+    steps[6] = (step)AT(HAL_POINTER_MOVE, 0, 60, 25);
+    run_fake(steps, 8);
+    CHECK(fake_windows[0].repaints == clicked - 2);
+}
+
+/* With the focus on the tabs node, Left and Right move the selection past
+   disabled tabs without wrapping, and Home and End to the ends. The host's
+   selection sends no event. */
+static void test_platform_tabs_keys(void)
+{
+    static const step steps[] = {
+        INPUT(INIT OPEN TABS_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        ON(HAL_PAINT, 0),
+        ACTIVE(true),
+        KEY(HAL_KEY_RIGHT, false), /* nothing has the focus */
+        KEY(HAL_KEY_TAB, false),
+        KEY(HAL_KEY_LEFT, false),
+        KEY(HAL_KEY_RIGHT, false),
+        KEY(HAL_KEY_RIGHT, false),
+        KEY(HAL_KEY_RIGHT, false),
+        KEY(HAL_KEY_HOME, false),
+        KEY(HAL_KEY_HOME, false),
+        KEY(HAL_KEY_END, false),
+        KEY(HAL_KEY_LEFT, false),
+        KEY(HAL_KEY_UP, false),
+        KEY(HAL_KEY_DOWN, false),
+        INPUT("{'jsonrpc':'2.0','id':4,'method':'view.patch','params':{'window':'main','ops':["
+              "{'op':'set','node':'t','props':{'selected':'a'}}]}}\n"),
+        ON(HAL_PAINT, 0),
+        INPUT(STATE(5)),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(steps, INIT_REPLY OPEN_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':19}}\n"
+                     SELECTED(26, "b") SELECTED(30, "d") SELECTED(34, "a") SELECTED(38, "d") SELECTED(42, "b")
+                     "{'jsonrpc':'2.0','id':4,'result':{'revision':47}}\n"
+                     "{'jsonrpc':'2.0','id':5,'result':{'revision':50,'window':{'width':480,'height':320},"
+                     "'nodes':{'t':{'selected':'a'}},'context':{'active':true,'focus':{'node':'t','path':['t']},"
+                     "'pointer':null}}}\n") == 0);
+}
+
 int main(void)
 {
     test_conversation();
@@ -2458,6 +2549,8 @@ int main(void)
     test_platform_assets();
     test_platform_style();
     test_platform_theme();
+    test_platform_tabs_pointer();
+    test_platform_tabs_keys();
     for (int i = 0; i < fake_window_count; i++)
         free(fake_windows[i].image);
     return 0;

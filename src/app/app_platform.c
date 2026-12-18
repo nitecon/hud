@@ -499,7 +499,7 @@ static const char *follow_drag(app *a, app_window *w, const hal_event *event, co
             step_drag(a, w, DRAG_START);
             hud_handle active;
             input_pointer_event(a->store, placed, count, INPUT_CANCEL, -1, -1, HUD_NO_HANDLE, no_bar, &active);
-            widgets_pointer(a->store, placed, count, -1, -1, HUD_NO_HANDLE);
+            widgets_pointer(a->store, a->style, placed, count, -1, -1, HUD_NO_HANDLE);
             if (store_get(a->store, w->source, HUD_KEY_DRAG_FILES) && !a->handed)
                 hand_over(a, w);
         }
@@ -594,11 +594,15 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
         cursor = axis ? HAL_CURSOR_RESIZE_Y : HAL_CURSOR_RESIZE_X;
     show_cursor(a, w, cursor);
 
-    widgets_part part = widgets_pointer(a->store, placed, count, x, y, clicked);
+    widgets_part part = widgets_pointer(a->store, a->style, placed, count, x, y, clicked);
     if (part == WIDGETS_MINIMIZE || part == WIDGETS_MAXIMIZE)
         a->platform->window_control(w->hal, part == WIDGETS_MINIMIZE ? HAL_MINIMIZE : HAL_TOGGLE_MAXIMIZE);
     if (part == WIDGETS_CLOSE)
         return app_send(a, session_close_requested(a->session, w->node));
+    if (part == WIDGETS_SELECT)
+        return app_send(a, session_selected(a->session, store_parent(a->store, clicked)));
+    if (part == WIDGETS_CLOSE_TAB)
+        return app_send(a, session_close(a->session, clicked));
     return app_send(a, session_click(a->session, clicked));
 }
 
@@ -611,7 +615,7 @@ static const char *scroll_event(app *a, app_window *w, const hal_event *event)
     const hud_placed *placed =
         layout_arrange(a->layout, a->store, a->style, a->text, a->images, w->scale, w->node, false, &count);
     if (!input_scroll(a->store, placed, count, event->x, event->y, event->dx, event->dy,
-                      layout_bar_at(a->layout, event->x, event->y)))
+                      layout_wheel_at(a->layout, event->x, event->y)))
         return NULL;
     hal_event move = *event;
     move.type = HAL_POINTER_MOVE;
@@ -639,7 +643,7 @@ static const char *drag_event(app *a, app_window *w, const hal_event *event)
         hud_handle active;
         input_pointer_event(a->store, placed, count, INPUT_CANCEL, -1, -1, HUD_NO_HANDLE, no_bar, &active);
         input_pointer_event(a->store, placed, count, INPUT_LEAVE, -1, -1, HUD_NO_HANDLE, no_bar, &active);
-        widgets_pointer(a->store, placed, count, -1, -1, HUD_NO_HANDLE);
+        widgets_pointer(a->store, a->style, placed, count, -1, -1, HUD_NO_HANDLE);
     }
     follow_hover(a, w, event, placed, HUD_NO_HANDLE);
     a->platform->window_repaint(w->hal);
@@ -713,8 +717,9 @@ static const char *escape(app *a, app_window *w)
     return NULL;
 }
 
-/* Tab moves the window's keyboard focus, and Enter or Space clicks the
-   button that has it (architecture 8.3). */
+/* Tab moves the window's keyboard focus, Enter or Space clicks the button
+   that has it (architecture 8.3), and Left, Right, Home and End move the
+   selection of the tabs node that has it (architecture 7.11). */
 static const char *key_event(app *a, app_window *w, const hal_event *event)
 {
     size_t count;
@@ -724,7 +729,34 @@ static const char *key_event(app *a, app_window *w, const hal_event *event)
         input_tab(a->store, placed, count, w->node, event->shift);
         return NULL;
     }
-    return app_send(a, session_click(a->session, input_activate(a->store, placed, count, w->node)));
+    hud_handle focus = input_activate(a->store, placed, count, w->node);
+    if (event->key == HAL_KEY_ENTER || event->key == HAL_KEY_SPACE)
+        return app_send(a, session_click(a->session, focus));
+    static const struct {
+        hal_key key;
+        widgets_move move;
+    } moves[] = {{HAL_KEY_LEFT, WIDGETS_PREVIOUS},
+                 {HAL_KEY_RIGHT, WIDGETS_NEXT},
+                 {HAL_KEY_HOME, WIDGETS_FIRST},
+                 {HAL_KEY_END, WIDGETS_LAST}};
+    for (size_t i = 0; i < sizeof moves / sizeof *moves; i++)
+        if (event->key == moves[i].key && widgets_select(a->store, focus, moves[i].move))
+            return app_send(a, session_selected(a->session, focus));
+    return NULL;
+}
+
+/* A middle press closes the tab there, if it may be closed (architecture
+   7.11). */
+static const char *middle_event(app *a, app_window *w, const hal_event *event)
+{
+    size_t count;
+    const hud_placed *placed =
+        layout_arrange(a->layout, a->store, a->style, a->text, a->images, w->scale, w->node, false, &count);
+    bool drag;
+    hud_handle node = input_hit(a->store, placed, count, event->x, event->y, &drag);
+    if (widgets_middle(a->store, node) == WIDGETS_CLOSE_TAB)
+        return app_send(a, session_close(a->session, node));
+    return NULL;
 }
 
 static const char *window_event(app *a, const hal_event *event)
@@ -753,6 +785,8 @@ static const char *window_event(app *a, const hal_event *event)
         return escape(a, w);
     case HAL_KEY:
         return key_event(a, w, event);
+    case HAL_POINTER_MIDDLE:
+        return middle_event(a, w, event);
     case HAL_ACTIVE:
         store_set(a->store, w->node, HUD_KEY_ACTIVE, hud_bool(event->active));
         return NULL;

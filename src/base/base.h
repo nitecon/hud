@@ -91,6 +91,10 @@ typedef enum {
     HUD_KEY_FONT,         /* a text's or heading's font */
     HUD_KEY_FOCUSABLE,    /* any node's: whether it can have the keyboard focus, if not as its type says */
     HUD_KEY_ON_CONTEXT_CHANGED, /* a window's: true when the host asked for context_changed */
+    HUD_KEY_SELECTED,     /* a control's selected item, as a handle, set by the host and kept by layout and
+                             widgets (architecture 7.11) */
+    HUD_KEY_CLOSABLE,     /* a tab's */
+    HUD_KEY_ON_SELECTED, HUD_KEY_ON_CLOSE,
     /* Internal: never set or read by the host. */
     HUD_KEY_WIDGET_STATE, /* kept by input */
     HUD_KEY_WIDGET_PART,  /* kept by widgets: the part of a widget hovered or pressed */
@@ -109,15 +113,18 @@ typedef enum {
     HUD_KEY_FOCUS,        /* kept by input and layout: on a window, the node with the keyboard focus, as a
                              handle, HUD_NO_HANDLE for none, once it has first moved */
     HUD_KEY_FOCUS_KEYBOARD, /* kept by input: on a window, true when the focus was last moved by a key */
-    HUD_KEY_ACTIVE        /* kept by app: on a window, true while it is the one the system gives keys to */
+    HUD_KEY_ACTIVE,       /* kept by app: on a window, true while it is the one the system gives keys to */
+    HUD_KEY_SELECTED_AT,  /* kept by layout: on a control, the index among its children of its selected item,
+                             as it was last arranged */
+    HUD_KEY_SELECTED_MARK /* kept by layout: true on a control's selected item, otherwise not set */
 } hud_key;
 
 /* The values kept under HUD_KEY_WIDGET_STATE, HUD_KEY_HANDLE_STATE and the bar states. */
 enum { WIDGET_NORMAL, WIDGET_HOVERED, WIDGET_PRESSED, WIDGET_DISABLED };
 
-/* A state of styles that is not a widget's (architecture 7.3): the node has
-   its window's keyboard focus. */
-enum { STYLE_FOCUSED = WIDGET_DISABLED + 1 };
+/* States of styles that are not a widget's (architecture 7.3): the node has
+   its window's keyboard focus, or it is its control's selected item. */
+enum { STYLE_FOCUSED = WIDGET_DISABLED + 1, STYLE_SELECTED };
 
 /* Keeps sizes well within what a float can add up. */
 enum { HUD_MAX_SIZE = 1000000 };
@@ -147,8 +154,10 @@ typedef enum {
     HUD_PROPERTY_AXIS,      /* a hud_axis, given by name */
     HUD_PROPERTY_SCROLL,    /* {"x", "y"}, each optional and a size, kept under HUD_KEY_SCROLL_X and
                                HUD_KEY_SCROLL_Y; a member left out leaves its key alone */
-    HUD_PROPERTY_FONT       /* a built-in font, given by name, "hud.sans" or "hud.mono", kept as
+    HUD_PROPERTY_FONT,      /* a built-in font, given by name, "hud.sans" or "hud.mono", kept as
                                0 or 1, its text_font (architecture 8.2) */
+    HUD_PROPERTY_ITEM       /* the ID of one of the node's items, such as a tab of a tabs, or null, kept as
+                               the item's handle */
 } hud_property_kind;
 
 /* The kind of files dropped from another program (architecture 7.9). */

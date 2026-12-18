@@ -19,10 +19,10 @@ static const hud_property style_properties[] = {
 };
 
 /* The states a style may give values for. */
-static const char *const states[] = {"hover", "pressed", "disabled", "focused", NULL};
+static const char *const states[] = {"hover", "pressed", "disabled", "focused", "selected", NULL};
 
 /* Parts of a style that are designed but not built yet. */
-static const char *const not_yet[] = {"selected", "transition", NULL};
+static const char *const not_yet[] = {"transition", NULL};
 
 static bool listed(hud_str key, const char *const *names)
 {
@@ -142,7 +142,7 @@ static bool read_style(hud_session *s, const protocol_json *json, bool in_state)
 /* Reads the style's states, after its plain properties. */
 static bool read_states(hud_session *s, const protocol_json *json)
 {
-    static const int state_of[] = {WIDGET_HOVERED, WIDGET_PRESSED, WIDGET_DISABLED, STYLE_FOCUSED};
+    static const int state_of[] = {WIDGET_HOVERED, WIDGET_PRESSED, WIDGET_DISABLED, STYLE_FOCUSED, STYLE_SELECTED};
     for (size_t i = 0; states[i]; i++) {
         const protocol_json *state;
         size_t mark;

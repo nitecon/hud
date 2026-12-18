@@ -254,7 +254,7 @@ hud_module(widgets primitives store state style)
 hud_module(layout widgets primitives store style)
 # These tests read the draw list that their module fills through primitives,
 # and the layout test measures text with an engine of its own.
-target_link_libraries(test_widgets PRIVATE paint text)
+target_link_libraries(test_widgets PRIVATE paint text image)
 target_link_libraries(test_layout PRIVATE paint text image)
 hud_module(session layout widgets primitives protocol store state style)
 # The distances of context.near use the maths library.

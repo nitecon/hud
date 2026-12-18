@@ -27,7 +27,7 @@ static struct {
     int inputs, resizes, paints;
     ULONGLONG written_at;
     double pressed_at;
-    int keys;
+    int keys, middles;
     bool moved, pressed, released, inactive, reactivated, escaped, close_requested, lost, ended;
 } t;
 
@@ -168,12 +168,14 @@ static void hold_shift(bool down)
     CHECK(SetKeyboardState(keys));
 }
 
-/* Tab, then Tab with Shift, Return and Space, then the window stops and
-   starts being the one keys go to, and Escape and a close. */
+/* Tab, then Tab with Shift, Return, Space, the arrows, Home and End, and a
+   middle press, then the window stops and starts being the one keys go to,
+   and Escape and a close. */
 static void on_key(const hal_event *e)
 {
-    static const hal_key expected[] = {HAL_KEY_TAB, HAL_KEY_TAB, HAL_KEY_ENTER, HAL_KEY_SPACE};
-    CHECK(t.released && t.keys < 4 && e->key == expected[t.keys] && e->shift == (t.keys == 1));
+    static const hal_key expected[] = {HAL_KEY_TAB,  HAL_KEY_TAB,   HAL_KEY_ENTER, HAL_KEY_SPACE, HAL_KEY_LEFT,
+                                       HAL_KEY_RIGHT, HAL_KEY_UP, HAL_KEY_DOWN,  HAL_KEY_HOME,  HAL_KEY_END};
+    CHECK(t.released && t.keys < 10 && e->key == expected[t.keys] && e->shift == (t.keys == 1));
     t.keys++;
     if (t.keys == 1) {
         hold_shift(true);
@@ -182,6 +184,14 @@ static void on_key(const hal_event *e)
         hold_shift(false);
         PostMessageW(t.hwnd, WM_KEYDOWN, VK_RETURN, 0);
         PostMessageW(t.hwnd, WM_KEYDOWN, VK_SPACE, 0);
+        static const WPARAM more[] = {VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_HOME, VK_END};
+        for (size_t i = 0; i < sizeof more / sizeof *more; i++)
+            PostMessageW(t.hwnd, WM_KEYDOWN, more[i], 0);
+        /* A release without a press is nothing, and one after a press over
+           the window is a middle press. */
+        PostMessageW(t.hwnd, WM_MBUTTONUP, 0, MAKELPARAM(40, 50));
+        PostMessageW(t.hwnd, WM_MBUTTONDOWN, MK_MBUTTON, MAKELPARAM(40, 50));
+        PostMessageW(t.hwnd, WM_MBUTTONUP, 0, MAKELPARAM(42, 52));
         PostMessageW(t.hwnd, WM_KILLFOCUS, 0, 0);
         PostMessageW(t.hwnd, WM_SETFOCUS, 0, 0);
         PostMessageW(t.hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
@@ -235,15 +245,19 @@ static void handler(void *context, const hal_event *e)
     case HAL_KEY:
         on_key(e);
         break;
+    case HAL_POINTER_MIDDLE:
+        CHECK(t.keys == 10 && same(e->x, 42.5f / t.scale) && same(e->y, 52.5f / t.scale));
+        t.middles++;
+        break;
     case HAL_ACTIVE:
         /* The system's own come too, as the window opens. */
-        if (t.keys == 4 && !e->active)
+        if (t.keys == 10 && t.middles == 1 && !e->active)
             t.inactive = true;
         else if (t.inactive && e->active)
             t.reactivated = true;
         break;
     case HAL_ESCAPE:
-        CHECK(t.keys == 4 && t.reactivated && !t.escaped);
+        CHECK(t.keys == 10 && t.middles == 1 && t.reactivated && !t.escaped);
         t.escaped = true;
         break;
     case HAL_CLOSE_REQUESTED:

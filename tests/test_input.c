@@ -822,6 +822,64 @@ static void test_tab_shows(void)
     store_free(s);
 }
 
+/* tabs, as layout places them: the tabs node t, 200 by 100, whose strip can
+   move 40, tab a's title at its left, 50 by 20, with a's page below it
+   holding a button and a box, and tab b's title beside a's. */
+static void test_tabs(void)
+{
+    enum { TABS = HUD_WIDGET_TYPES + 2, TAB };
+    bool drag;
+    s = store_new();
+    count = 0;
+    window = store_create(s, NONE, NONE, HUD_WINDOW_TYPE, HUD_STR("main"));
+    hud_handle t = add(window, TABS, 0, 0, 200, 100);
+    placed[0].range[0] = 40;
+    placed[0].focusable = true;
+    a = add(t, TAB, 0, 0, 50, 20);
+    hud_handle button = add(a, BUTTON, 10, 30, 50, 20);
+    add(a, BOX, 10, 60, 50, 20);
+    b = add(t, TAB, 50, 0, 50, 20);
+
+    /* The page is not in the tab's title: a press there is on what is
+       there, and only that. */
+    SAME(hit(15, 35, &drag), button);
+    SAME(hit(15, 65, &drag), NONE);
+    event(INPUT_PRESS, 15, 65);
+    CHECK(state_of(a) == WIDGET_NORMAL && state_of(t) == WIDGET_NORMAL);
+    SAME(event(INPUT_RELEASE, 15, 65), NONE);
+    CHECK(hud_handle_equal(focus_of(), NONE));
+    event(INPUT_PRESS, 15, 35);
+    CHECK(state_of(button) == WIDGET_PRESSED && state_of(a) == WIDGET_NORMAL);
+    SAME(event(INPUT_RELEASE, 15, 35), button);
+
+    /* A title is the tab; the rest of the strip, and of the page, is the
+       tabs node, which then has the focus. */
+    SAME(hit(10, 10, &drag), a);
+    SAME(hit(60, 10, &drag), b);
+    event(INPUT_PRESS, 60, 10);
+    CHECK(state_of(b) == WIDGET_PRESSED);
+    SAME(event(INPUT_RELEASE, 60, 10), b);
+    CHECK(hud_handle_equal(focus_of(), t));
+    SAME(hit(150, 10, &drag), t);
+    SAME(hit(150, 60, &drag), t);
+    /* A disabled tab does nothing. */
+    store_set(s, b, HUD_KEY_DISABLED, hud_bool(true));
+    event(INPUT_PRESS, 60, 10);
+    CHECK(state_of(b) == WIDGET_DISABLED);
+    SAME(event(INPUT_RELEASE, 60, 10), NONE);
+
+    /* The wheel moves the strip only over it, as layout_wheel_at says, and
+       a vertical movement moves it along. */
+    CHECK(!wheel(150, 10, 0, 10, no_bar) && !wheel(15, 65, 0, 10, no_bar) && at(t, 0) == 0);
+    hud_bar strip = {.node = t, .axis = 0, .over = true};
+    CHECK(wheel(150, 10, 0, 10, strip) && at(t, 0) == 10);
+    CHECK(wheel(150, 10, 100, 0, strip) && at(t, 0) == 40 && !wheel(150, 10, 0, 10, strip));
+
+    /* Keys go to the tabs node with the focus. */
+    SAME(input_activate(s, placed, count, window), t);
+    store_free(s);
+}
+
 int main(void)
 {
     test_handle();
@@ -844,5 +902,6 @@ int main(void)
     test_press_focus();
     test_activate();
     test_tab_shows();
+    test_tabs();
     return 0;
 }

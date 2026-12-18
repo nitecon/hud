@@ -24,7 +24,7 @@ static struct {
     float scale;
     int inputs, resizes, paints, close_requests, downs;
     double written_at;
-    int keys;
+    int keys, middles;
     bool moved, pressed, released, inactive, reactivated, escaped, lost, ended;
 } t;
 
@@ -123,6 +123,45 @@ static void mouse_with(NSEventType type, double x, double y, NSEventModifierFlag
 static void mouse(NSEventType type, double x, double y)
 {
     mouse_with(type, x, y, 0);
+}
+
+/* Hands a press or release of a button other than the primary one, its
+   number given, at x, y as mouse_with does, to the content view soon. */
+static void other_mouse(NSEventType type, int button, double x, double y)
+{
+    NSView *view = t.ns.contentView;
+    NSPoint in_window = [view convertPoint:NSMakePoint(x, y) toView:nil];
+    NSEvent *base = [NSEvent mouseEventWithType:type
+                                       location:in_window
+                                  modifierFlags:0
+                                      timestamp:now()
+                                   windowNumber:t.ns.windowNumber
+                                        context:nil
+                                    eventNumber:0
+                                     clickCount:1
+                                       pressure:1];
+    CGEventRef copy = CGEventCreateCopy(base.CGEvent);
+    CGEventSetIntegerValueField(copy, kCGMouseEventButtonNumber, button);
+    /* The event then has no window, and AppKit works out its location in
+       the window from its place on the screen in a way it does not say, so
+       two places find where to put it. */
+    NSPoint probe[2];
+    for (int i = 0; i < 2; i++) {
+        CGEventSetLocation(copy, CGPointMake(100 * i, 100 * i));
+        probe[i] = [NSEvent eventWithCGEvent:copy].locationInWindow;
+    }
+    CGEventSetLocation(copy, CGPointMake(100 * (in_window.x - probe[0].x) / (probe[1].x - probe[0].x),
+                                         100 * (in_window.y - probe[0].y) / (probe[1].y - probe[0].y)));
+    NSEvent *event = [NSEvent eventWithCGEvent:copy];
+    CFRelease(copy);
+    CHECK(event.buttonNumber == button && same((float)event.locationInWindow.x, (float)in_window.x) &&
+          same((float)event.locationInWindow.y, (float)in_window.y));
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+        if (type == NSEventTypeOtherMouseDown)
+            [view otherMouseDown:event];
+        else
+            [view otherMouseUp:event];
+    });
 }
 
 /* Hands a key to the content view soon, as AppKit would. */
@@ -239,6 +278,22 @@ static void on_paint(void)
     key(36, @"\r", 0);
     key(76, @"\x03", 0);
     key(49, @" ", 0);
+    key(123, @"\uF702", 0);
+    key(124, @"\uF703", 0);
+    key(126, @"\uF700", 0);
+    key(125, @"\uF701", 0);
+    key(115, @"\uF729", 0);
+    key(119, @"\uF72B", 0);
+    /* A middle release without a press is nothing, nor is one outside the
+       view after a press, nor another button's, and one over it after a
+       press is a middle press. */
+    other_mouse(NSEventTypeOtherMouseUp, 2, 40, 50);
+    other_mouse(NSEventTypeOtherMouseDown, 2, 40, 50);
+    other_mouse(NSEventTypeOtherMouseUp, 2, -5, 50);
+    other_mouse(NSEventTypeOtherMouseDown, 3, 40, 50);
+    other_mouse(NSEventTypeOtherMouseUp, 3, 40, 50);
+    other_mouse(NSEventTypeOtherMouseDown, 2, 40, 50);
+    other_mouse(NSEventTypeOtherMouseUp, 2, 42, 52);
     key_window(false);
     key_window(true);
     key(53, @"\x1b", 0);
@@ -287,20 +342,26 @@ static void handler(void *context, const hal_event *e)
         t.released = true;
         break;
     case HAL_KEY: {
-        static const hal_key expected[] = {HAL_KEY_TAB, HAL_KEY_TAB, HAL_KEY_ENTER, HAL_KEY_ENTER, HAL_KEY_SPACE};
-        CHECK(t.released && t.keys < 5 && e->key == expected[t.keys] && e->shift == (t.keys == 1));
+        static const hal_key expected[] = {HAL_KEY_TAB,  HAL_KEY_TAB,   HAL_KEY_ENTER, HAL_KEY_ENTER,
+                                           HAL_KEY_SPACE, HAL_KEY_LEFT, HAL_KEY_RIGHT, HAL_KEY_UP,
+                                           HAL_KEY_DOWN,  HAL_KEY_HOME, HAL_KEY_END};
+        CHECK(t.released && t.keys < 11 && e->key == expected[t.keys] && e->shift == (t.keys == 1));
         t.keys++;
         break;
     }
+    case HAL_POINTER_MIDDLE:
+        CHECK(t.keys == 11 && same(e->x, 42) && same(e->y, 52));
+        t.middles++;
+        break;
     case HAL_ACTIVE:
         /* The system's own come too, as the window opens. */
-        if (t.keys == 5 && !e->active)
+        if (t.keys == 11 && t.middles == 1 && !e->active)
             t.inactive = true;
         else if (t.inactive && e->active)
             t.reactivated = true;
         break;
     case HAL_ESCAPE:
-        CHECK(t.keys == 5 && t.reactivated && !t.escaped);
+        CHECK(t.keys == 11 && t.middles == 1 && t.reactivated && !t.escaped);
         t.escaped = true;
         break;
     case HAL_CLOSE_REQUESTED:

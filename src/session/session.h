@@ -89,6 +89,15 @@ hud_str session_resized(hud_session *session, hud_handle node, float width, floa
    events. */
 hud_str session_open_changed(hud_session *session, hud_handle node, bool open);
 
+/* The user changed the selection of the control, a tabs node, if it asked
+   for selected events: names its selected item, under HUD_KEY_SELECTED, by
+   ID, or null if it has none or the item has no ID. */
+hud_str session_selected(hud_session *session, hud_handle control);
+
+/* The user asked to close the tab, if its tabs node asked for close events:
+   names the tab by ID, or null if it has none. hud changes nothing. */
+hud_str session_close(hud_session *session, hud_handle tab);
+
 /* The source, a node with drag, was dropped on the target, which accepts
    its kind: copied, or else moved. The source may be in another window,
    which the event then names as well. With between, the target is a row or

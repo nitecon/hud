@@ -87,7 +87,7 @@ static bool paint_nodes(app *a, const hud_placed *placed, size_t from, size_t to
         if (i == faded)
             paint_fade(a->paint, opacity, layout_end(a->layout, i));
         layout_draw(a->layout, a->store, a->style, a->paint, i);
-        if (!widgets_draw(a->store, a->style, a->paint, a->text, placed[i], layout_line(a->layout)))
+        if (!widgets_draw(a->store, a->style, a->paint, a->text, a->images, placed[i], layout_line(a->layout)))
             complete = false;
         if (!primitives_draw(a->store, a->style, a->paint, a->text, a->images, placed[i]))
             complete = false;

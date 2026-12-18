@@ -120,6 +120,12 @@ static void measure_image(const hud_store *store, image_library *images, hud_han
     }
 }
 
+/* Whether the image is a built-in icon. */
+static bool is_icon(hud_str name)
+{
+    return name.len >= 4 && memcmp(name.data, "hud.", 4) == 0;
+}
+
 void primitives_measure(const hud_store *store, const hud_style *style, text_engine *engine, image_library *images,
                         hud_handle node, float line, float *width, float *height)
 {
@@ -150,9 +156,10 @@ bool primitives_draw(const hud_store *store, const hud_style *style, hud_paint *
         /* A built-in icon takes the color passed to it, like text. */
         hud_str name = image_of(store, placed.node);
         hud_value own = style_get(style, store, type, placed.node, HUD_KEY_COLOR);
-        bool icon = name.len >= 4 && memcmp(name.data, "hud.", 4) == 0;
-        bool tinted = icon || own.type == HUD_VALUE_NUMBER;
-        paint_image(paint, images, rect, name, tinted, icon ? placed.color : tinted ? (uint32_t)own.as.number : 0);
+        if (own.type == HUD_VALUE_NUMBER && !is_icon(name))
+            paint_image(paint, images, rect, name, true, (uint32_t)own.as.number);
+        else
+            primitives_draw_icon(paint, images, rect, name, placed.color);
         return true;
     }
     if (type == &primitives_box_type || type == &primitives_heading_type)
@@ -310,13 +317,13 @@ void primitives_draw_drop_target(hud_paint *paint, const hud_placed *placed, siz
     paint_outline(paint, placed[index].rect, placed[index].radius, DROP_MARK, HIGHLIGHT_COLOR);
 }
 
-void primitives_draw_focus_ring(hud_paint *paint, const hud_placed *placed, size_t index)
+void primitives_draw_focus_ring(hud_paint *paint, const hud_placed *placed, size_t index, size_t around)
 {
-    hud_rect r = placed[index].rect;
+    hud_rect r = placed[around].rect;
     float out = FOCUS_GAP + FOCUS_RING;
     paint_node(paint, placed, index);
     paint_outline(paint, (hud_rect){r.x - out, r.y - out, r.width + 2 * out, r.height + 2 * out},
-                  placed[index].radius + out, FOCUS_RING, HIGHLIGHT_COLOR);
+                  placed[around].radius + out, FOCUS_RING, HIGHLIGHT_COLOR);
 }
 
 void primitives_draw_thumb(hud_paint *paint, const hud_placed *placed, size_t index, hud_rect rect, bool strong)
@@ -343,6 +350,23 @@ bool primitives_draw_drag_label(hud_paint *paint, text_engine *engine, float x, 
 void primitives_draw_rect(hud_paint *paint, hud_rect rect, uint32_t color)
 {
     paint_box(paint, rect, 0, color);
+}
+
+void primitives_measure_text(text_engine *engine, hud_str text, float *width, float *height)
+{
+    text_metrics m = text_measure(engine, text, TEXT_SANS, TEXT_SIZE);
+    *width = m.width;
+    *height = m.line_height;
+}
+
+bool primitives_draw_text(hud_paint *paint, text_engine *engine, hud_rect rect, hud_str text, uint32_t color)
+{
+    return paint_text(paint, engine, rect, text, TEXT_SANS, TEXT_SIZE, color);
+}
+
+void primitives_draw_icon(hud_paint *paint, image_library *images, hud_rect rect, hud_str name, uint32_t color)
+{
+    paint_image(paint, images, rect, name, is_icon(name), is_icon(name) ? color : 0);
 }
 
 bool primitives_draw_centred_text(hud_paint *paint, text_engine *engine, hud_rect rect, hud_str text, float size,

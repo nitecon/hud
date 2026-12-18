@@ -93,11 +93,11 @@ void primitives_draw_drop_line(struct hud_paint *paint, const hud_placed *placed
    accent color, cut as the node is. */
 void primitives_draw_drop_target(struct hud_paint *paint, const hud_placed *placed, size_t index);
 
-/* Draws the ring around node `index` of the placed list that has the
-   keyboard focus (architecture 8.3): 2 units wide, 1 unit outside its
-   rectangle, following its radius, in the color of
-   primitives_draw_highlight, cut as the node is. */
-void primitives_draw_focus_ring(struct hud_paint *paint, const hud_placed *placed, size_t index);
+/* Draws the ring of the keyboard focus (architecture 8.3) around node
+   `around` of the placed list: 2 units wide, 1 unit outside its rectangle,
+   following its radius, in the color of primitives_draw_highlight, cut as
+   node `index`, which has the focus, is. */
+void primitives_draw_focus_ring(struct hud_paint *paint, const hud_placed *placed, size_t index, size_t around);
 
 /* Draws the thumb of a scroll's bar (architecture 7.10) filling the
    rectangle, with fully rounded ends, in the placed color of node `index`
@@ -114,6 +114,22 @@ bool primitives_draw_drag_label(struct hud_paint *paint, struct text_engine *eng
 /* Draws the rectangle filled with the color, each edge on the nearest whole
    pixel: a highlight, or a stroke of a symbol. */
 void primitives_draw_rect(struct hud_paint *paint, hud_rect rect, uint32_t color);
+
+/* The width and line height of one line of text at the size and in the
+   font of a text node that sets neither. */
+void primitives_measure_text(struct text_engine *engine, hud_str text, float *width, float *height);
+
+/* Draws one line of text as primitives_measure_text measures it, from the
+   left of the rectangle, as a text node does. Returns false if the text
+   atlas is full, as paint_text does. */
+bool primitives_draw_text(struct hud_paint *paint, struct text_engine *engine, hud_rect rect, hud_str text,
+                          uint32_t color);
+
+/* Draws the image of this name as an image node without a color of its
+   own does: a built-in icon in the color, and another in its own colors,
+   as large as fits the rectangle. */
+void primitives_draw_icon(struct hud_paint *paint, struct image_library *images, hud_rect rect, hud_str name,
+                          uint32_t color);
 
 /* Draws one line of text centred in the rectangle, as a symbol. Returns false
    if the text atlas is full, as paint_text does. */

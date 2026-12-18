@@ -550,14 +550,16 @@ static void test_initialize_style(void)
          "style.sheets[0].sheet.fonts: unknown member");
     FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'radius':-1}}}}]}}",
          "style.sheets[0].sheet.styles.button.radius: must be a number from 0 to 1000000");
-    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'selected':{}}}}}]}}",
-         "style.sheets[0].sheet.styles.button.selected: not supported yet");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'tab':{'selected':{'gap':1}}}}}]}}",
+         "style.sheets[0].sheet.styles.tab.selected.gap: cannot be set in a state");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'tab':{'selected':[]}}}}]}}",
+         "style.sheets[0].sheet.styles.tab.selected: must be an object");
     /* What a state cannot set. */
     FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'hover':1}}}}]}}",
          "style.sheets[0].sheet.styles.button.hover: must be an object");
     static const char *const refused[][2] = {
         {"padding", "1"}, {"gap", "1"}, {"margin", "1"}, {"size", "1"}, {"font", "'hud.mono'"}, {"extends", "'button'"},
-        {"hover", "{}"}, {"pressed", "{}"}, {"disabled", "{}"}, {"focused", "{}"},
+        {"hover", "{}"}, {"pressed", "{}"}, {"disabled", "{}"}, {"focused", "{}"}, {"selected", "{}"},
     };
     for (size_t i = 0; i < sizeof refused / sizeof *refused; i++) {
         char params[256], message[128];
@@ -568,8 +570,6 @@ static void test_initialize_style(void)
                  refused[i][0]);
         FAIL("hud.initialize", params, message);
     }
-    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'hover':{'selected':{}}}}}}]}}",
-         "style.sheets[0].sheet.styles.button.hover.selected: not supported yet");
     FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'disabled':{'text':'x'}}}}}]}}",
          "style.sheets[0].sheet.styles.button.disabled.text: not a property a style can set");
     FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'hover':{'color':null}}}}}]}}",
@@ -2321,6 +2321,121 @@ static void test_context_near(void)
     end();
 }
 
+/* tabs and tab (architecture 7.11): their properties, where they may be,
+   the selection the host sets and reads, and the user's events. */
+static void test_tabs(void)
+{
+    char before[SNAPSHOT_SIZE], after[SNAPSHOT_SIZE];
+    begin_main();
+    OK("view.set",
+       "{'window':'main','root':{'type':'column','id':'c','children':[{'type':'tabs','id':'t','selected':'b','padding':4,'gap':6,'background':'#FFFFFF',"
+       "'color':'#000000','on':['selected','close'],'children':["
+       "{'type':'tab','id':'a','title':'One','icon':'hud.close','closable':true,'padding':2,'gap':3,"
+       "'background':'#FF0000','color':'#00FF00','radius':4,'border':{'width':1,'color':'#0000FF'},'children':[{'type':'box'}]},"
+       "{'type':'tab','id':'b','disabled':true},{'type':'tab'}]},"
+       "{'type':'tabs','id':'q','children':[{'type':'tab','id':'qa','closable':true}]}]}}",
+       "{'revision':31}");
+    hud_handle b = node("main", "b");
+    CHECK(value("t", HUD_KEY_SELECTED)->type == HUD_VALUE_HANDLE &&
+          hud_handle_equal(value("t", HUD_KEY_SELECTED)->as.handle, b));
+    CHECK(number_is("t", HUD_KEY_PADDING, 4) && number_is("t", HUD_KEY_GAP, 6) &&
+          number_is("t", HUD_KEY_BACKGROUND, 0xFFFFFFFF) && number_is("t", HUD_KEY_COLOR, 0x000000FF));
+    CHECK(hud_value_equal(*value("t", HUD_KEY_ON_SELECTED), hud_bool(true)) &&
+          hud_value_equal(*value("t", HUD_KEY_ON_CLOSE), hud_bool(true)));
+    CHECK(hud_str_equal(value("a", HUD_KEY_TITLE)->as.string, HUD_STR("One")) &&
+          hud_str_equal(value("a", HUD_KEY_IMAGE)->as.string, HUD_STR("hud.close")) &&
+          hud_value_equal(*value("a", HUD_KEY_CLOSABLE), hud_bool(true)) &&
+          hud_value_equal(*value("b", HUD_KEY_DISABLED), hud_bool(true)));
+    CHECK(number_is("a", HUD_KEY_PADDING, 2) && number_is("a", HUD_KEY_GAP, 3) &&
+          number_is("a", HUD_KEY_BACKGROUND, 0xFF0000FF) && number_is("a", HUD_KEY_COLOR, 0x00FF00FF) &&
+          number_is("a", HUD_KEY_RADIUS, 4) && value("a", HUD_KEY_BORDER));
+    OK("state.get", "{'window':'main'}",
+       "{'revision':31,'window':{'width':480,'height':320},'nodes':{'t':{'selected':'b'}},"
+       "'context':{'active':false,'focus':null,'pointer':null}}");
+
+    /* What is refused changes nothing. */
+    snapshot("main", before);
+    static const char *const bad[][2] = {
+        {"{'selected':'zz'}", "ops[0].props.selected: no tab of it has the id 'zz'"},
+        {"{'selected':'t'}", "ops[0].props.selected: no tab of it has the id 't'"},
+        {"{'selected':1}", "ops[0].props.selected: must be an id, or null"},
+        {"{'selected':''}", "ops[0].props.selected: must be an id, or null"},
+        {"{'radius':4}", "ops[0].props.radius: not a property of tabs"},
+        {"{'title':'x'}", "ops[0].props.title: not a property of tabs"},
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        char params[256];
+        snprintf(params, sizeof params, "{'window':'main','ops':[{'op':'set','node':'t','props':%s}]}", bad[i][0]);
+        FAIL("view.patch", params, bad[i][1]);
+    }
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'selected':'a'}}]}",
+         "ops[0].props.selected: not a property of tab");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'closable':1}}]}",
+         "ops[0].props.closable: must be true or false");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'title':5}}]}",
+         "ops[0].props.title: must be a string");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'elevation':2}}]}",
+         "ops[0].props.elevation: not a property of tab");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'c','node':{'type':'tabs','id':'n','on':['click']}}]}",
+         "ops[0].node.on[0]: tabs has no event 'click'");
+    /* A tab only in a tabs, and only tabs in one. */
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'t','node':{'type':'box'}}]}",
+         "ops[0].node.type: a child of a tabs must be a tab");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'a','node':{'type':'tab'}}]}",
+         "ops[0].node.type: a tab must be a child of a tabs");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'a','node':{'type':'row','children':["
+         "{'type':'tab'}]}}]}",
+         "ops[0].node.children[0].type: a tab must be a child of a tabs");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'b','parent':'a'}]}",
+         "ops[0].parent: a tab must be a child of a tabs");
+    snapshot("main", after);
+    CHECK(strcmp(before, after) == 0);
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'tab'}]}}",
+         "root.children[0].type: a tab must be a child of a tabs");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'tabs','children':[{'type':'tab',"
+         "'children':[{'type':'tab'}]}]}]}}",
+         "root.children[0].children[0].children[0].type: a tab must be a child of a tabs");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'tabs','children':["
+         "{'type':'text','text':'x'}]}]}}",
+         "root.children[0].children[0].type: a child of a tabs must be a tab");
+    /* An item that is not a child: one deeper down, or in another window. */
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'tabs','selected':'x','children':["
+         "{'type':'tab','children':[{'type':'box','id':'x'}]}]}]}}",
+         "root.children[0].selected: no tab of it has the id 'x'");
+
+    /* The host's selection, which state.get reports since it changed. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'t','props':{'selected':'a'}}]}", "{'revision':32}");
+    OK("state.get", "{'window':'main','since':31}", "{'revision':32,'window':{},'nodes':{'t':{'selected':'a'}}}");
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'t','props':{'selected':null}}]}", "{'revision':33}");
+    CHECK(!value("t", HUD_KEY_SELECTED));
+    /* A tab moved or removed is selected no longer. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'t','props':{'selected':'b'}},"
+       "{'op':'remove','node':'b'}]}", "{'revision':35}");
+    OK("state.get", "{'window':'main','since':33}", "{'revision':35,'window':{},'nodes':{'t':{'selected':null}}}");
+
+    /* Events, only for what asked for them, and only the user's. */
+    hud_handle a = node("main", "a");
+    store_set(store, node("main", "t"), HUD_KEY_SELECTED, hud_handle_value(a));
+    EVENT(session_selected(session, node("main", "t")),
+          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':36,'node':'t','type':'selected',"
+          "'selected':'a'}}");
+    EVENT(session_close(session, a),
+          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':36,'node':'t','type':'close',"
+          "'tab':'a'}}");
+    CHECK(store_exists(store, a));
+    store_set(store, node("main", "t"), HUD_KEY_SELECTED, hud_none());
+    EVENT(session_selected(session, node("main", "t")),
+          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':37,'node':'t','type':'selected',"
+          "'selected':null}}");
+    EVENT(session_selected(session, node("main", "q")), "");
+    EVENT(session_close(session, node("main", "qa")), "");
+    EVENT(session_selected(session, a), "");
+    EVENT(session_close(session, node("main", "t")), "");
+    EVENT(session_selected(session, HUD_NO_HANDLE), "");
+    EVENT(session_close(session, HUD_NO_HANDLE), "");
+    end();
+}
+
 int main(void)
 {
     test_example();
@@ -2357,5 +2472,6 @@ int main(void)
     test_pointer();
     test_context_changed();
     test_context_near();
+    test_tabs();
     return 0;
 }

@@ -27,9 +27,11 @@ typedef enum {
    handle is the section whose handle is at x, y, from layout_handle_at, or
    HUD_NO_HANDLE; it wins over the widgets beneath it. Otherwise the event
    goes to the topmost node under the pointer, the last in the list, then up
-   to the nearest widget containing it. What a cutting ancestor cuts off, at
-   its rectangle and the radius it was placed with, is not under the
-   pointer. Disabled widgets do nothing. While a handle is pressed widgets do
+   to the nearest widget containing it, going up only while the pointer is
+   within the parent's own rectangle: so a press on a tab's page, which is
+   outside its title, is not on the tab, nor on anything above it. What a
+   cutting ancestor cuts off, at its rectangle and the radius it was placed
+   with, is not under the pointer. Disabled widgets do nothing. While a handle is pressed widgets do
    nothing, and while a widget is pressed handles do nothing.
 
    bar is the scroll bar from layout_bar_at (architecture 7.10). Where the
@@ -67,9 +69,9 @@ hud_handle input_topmost(const hud_placed *placed, size_t count, float x, float 
    changing nothing, if no node can have the focus. */
 bool input_tab(struct hud_store *store, const hud_placed *placed, size_t count, hud_handle window, bool back);
 
-/* What Enter or Space does: the widget with the window's focus, which is
-   then clicked, unless something is pressed. Otherwise HUD_NO_HANDLE.
-   Changes nothing. */
+/* What Enter or Space does, or a key that moves a selection: the widget with
+   the window's focus, which is then clicked, or has its selection moved,
+   unless something is pressed. Otherwise HUD_NO_HANDLE. Changes nothing. */
 hud_handle input_activate(const struct hud_store *store, const hud_placed *placed, size_t count,
                           hud_handle window);
 
@@ -77,9 +79,10 @@ hud_handle input_activate(const struct hud_store *store, const hud_placed *place
    positive towards later content (architecture 7.10). Along each axis on
    its own, it moves the innermost scroll at x, y, from the topmost node
    there upwards, whose position can still move that way, and only that
-   one, within its placed range. Over a bar, from layout_bar_at with over
-   set, it moves that bar's scroll only, and a vertical movement moves it
-   along a bar along x. Returns true if anything moved. */
+   one, within its placed range, passing over widgets. Over a bar, from
+   layout_wheel_at with over set, which may be a tabs node's strip, it moves
+   that bar's node only, and a vertical movement moves it along a bar along
+   x. Returns true if anything moved. */
 bool input_scroll(struct hud_store *store, const hud_placed *placed, size_t count, float x, float y, float dx,
                   float dy, hud_bar bar);
 

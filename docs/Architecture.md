@@ -378,6 +378,8 @@ Results are cached. A change only re-measures the affected nodes and stops where
 | Window | 10, or 0 when its root is a `dock` | |
 | `panel`, `popup` | 10 | |
 | `button`, `menu_item`, `text_input` and other widgets with content | 10 | 10 |
+| `tabs`: around and between what the selected tab holds, below the strip | 10 | 10 |
+| `tab`: around and between its title's icon, text and close mark | 10 | 10 |
 | `heading` | 10 | |
 | `row`, `column`, `list` | 0 | 10 |
 | `dock`, `overlay`, `canvas`, `scroll` | 0 | 0 |
@@ -434,7 +436,7 @@ A style is a named set of visual properties. Styles live in style sheets, which 
 - **Tokens:** `$name` refers to a shared value. A sheet can override an imported token, such as `base.accent`, to re-theme everything it imports. The imported sheet itself does not change.
 - **Themes:** `themes.light` and `themes.dark` replace token values. Nothing else differs between themes.
 - **Properties:** `background`, `color`, `border`, `radius`, `padding`, `gap`, `margin`, `elevation`, `shadow`, `opacity`, `size` and `font` ([§8.2](#82-fonts-and-text)). Content and behaviour are never part of a style.
-- **States:** `hover`, `pressed`, `disabled` and `focused` are applied by hud without contacting the host. `selected` is designed but not built yet. A state is an object inside a style, such as `"hover": {"background": "$surface-hover"}`, and may set `background`, `color`, `border`, `radius`, `elevation`, `shadow` and `opacity`. It cannot set `padding`, `gap`, `margin`, `size` or `font`, so moving the pointer never moves the layout, nor `extends` or another state. States show on widgets, which are what the pointer hovers and presses, and `focused` on any node with the keyboard focus ([§8.3](#83-input)). One state applies at a time: `disabled`, which follows the node's `disabled` property, then `pressed`, `hover` and `focused`. `focused` takes nothing from the others, nor they from it.
+- **States:** `hover`, `pressed`, `disabled`, `focused` and `selected` are applied by hud without contacting the host. A state is an object inside a style, such as `"hover": {"background": "$surface-hover"}`, and may set `background`, `color`, `border`, `radius`, `elevation`, `shadow` and `opacity`. It cannot set `padding`, `gap`, `margin`, `size` or `font`, so moving the pointer never moves the layout, nor `extends` or another state. States show on widgets, which are what the pointer hovers and presses, `focused` on any node with the keyboard focus ([§8.3](#83-input)), and `selected` on the selected tab ([§7.11](#711-tabs-trees-and-accordions)). One state applies at a time: `disabled`, which follows the node's `disabled` property, then `selected`, `pressed`, `hover` and `focused`. `focused` takes nothing from the others, nor they from it.
 
 **hud's own sheet.** `hud` is built in, light and dark, so a view with no styling looks finished. It cannot be replaced, only imported, and sheet names starting with `hud` are reserved. Its tokens are `background`, `surface`, `surface-hover`, `surface-pressed`, `text`, `muted`, `border`, `accent`, `accent-hover`, `accent-pressed`, `accent-text` and `danger`, and their names do not change. A style named after a node type, such as `button` or `window`, is the default for that type. The one in the sheet in use comes before hud's.
 
@@ -466,7 +468,7 @@ Inheritance and tokens are worked out when a sheet is loaded or the theme change
 
 **In the code.** `session` reads sheets, checking values exactly as it does for nodes, and gives them to `style`. `layout`, `widgets` and `primitives` ask `style` for every styled value and never read one from `store` themselves. `layout` puts the corner radius in what it places, so `input` needs nothing from `style`. The platform reports the system's theme, and `app` passes it on.
 
-**Order of building:** sheets, themes, hud's own sheet, `hover`, `pressed`, `disabled`, following the system and `focused` are built. `selected` comes with lists, and transitions with animation.
+**Order of building:** sheets, themes, hud's own sheet, `hover`, `pressed`, `disabled`, following the system, `focused` and `selected` are built. Transitions come with animation.
 
 ### 7.4 Animation
 
@@ -663,23 +665,25 @@ Three controls that most applications need and that must respond without the hos
 **What they share**
 
 - **Selection and open are interaction state,** like a scroll's position ([§7.10](#710-scrolling)): `state.get` returns them, the host may set them, and other patches leave them alone.
-- **The `selected` state of styles** ([§7.3](#73-styles)) applies to the selected tab or item, and comes before `hover`.
+- **The `selected` state of styles** ([§7.3](#73-styles)) applies to the selected tab or item, and comes before `pressed` and `hover`.
 - **One stop for Tab.** Each control takes the keyboard focus as a whole, and the arrow keys move within it, so Tab still crosses a long tree in one press.
 - **Their look is in hud's sheet,** under the type names, so a sheet restyles them as it does a button.
 
 **Tabs.** `tabs` shows one of its `tab` children at a time, under a strip of their titles.
 
 ```json
-{"type":"tabs","id":"editors","selected":"main.c","events":["selected","close"],"children":[
+{"type":"tabs","id":"editors","selected":"main.c","on":["selected","close"],"children":[
   {"type":"tab","id":"main.c","title":"main.c","icon":"hud.file-code","closable":true,"children":[]},
   {"type":"tab","id":"notes","title":"Notes","children":[]}]}
 ```
 
-- **Selecting:** a press on a title shows that tab at once. `selected` names it by ID, and is the first tab if not given. The host hears of it with the `selected` event.
-- **Closing:** a `closable` tab shows a close mark. A press on it, or a middle press on the title, sends `close` with the tab's ID. The host removes the tab if it agrees, as it may first want to ask about unsaved work. When the selected tab is removed, the one after it is selected, or else the one before.
+- **Where they may be:** a `tab` is only ever a child of a `tabs`, and a `tabs` has only `tab` children. Anything else is an error at the node's `type`, or at `parent` for a move.
+- **Their properties:** `tabs` takes `selected`, and `padding`, `gap`, `background` and `color`. Its padding and gap are those of the page, the selected tab's children, which are arranged as a column below the strip, and its background is the strip's. `tab` takes `title`, `icon`, `closable`, `disabled`, and `padding`, `gap`, `background`, `color`, `radius` and `border`, which are its title's.
+- **Selecting:** a click on a title, pressed and released over it, shows that tab at once. A disabled tab cannot be selected this way. `selected` names it by ID, and is the first tab if not given. The host hears of it with the `selected` event, `{"type":"selected","node":"editors","selected":"notes"}`, only when the user changed it: never for the host's own `selected`, nor when hud moves the selection itself. `selected` set by the host must name one of the node's own tabs, or be null, which selects the first again.
+- **Closing:** a `closable` tab keeps room for a close mark, which shows while the tab is selected, hovered or pressed. A click on it, or a middle press on the title, sends `close`, `{"type":"close","node":"editors","tab":"main.c"}`, and changes nothing. The host removes the tab if it agrees, as it may first want to ask about unsaved work. When the selected tab is removed or moved away, the one after it is selected, or else the one before, and none when there are no tabs. No event is sent for this. The tab chosen may be disabled.
 - **Tabs that are not selected** are kept but not arranged or drawn, so they cost nothing and keep their own state, such as how far they are scrolled.
-- **Too many to fit:** the strip scrolls sideways with the wheel, and moves to show a tab that is selected.
-- **Keys:** Left and Right select the tab before or after.
+- **Too many to fit:** the strip scrolls sideways with the wheel, a vertical movement too, and has no bar. It moves just enough to show a tab when the selection changes, and keeps where the user moved it otherwise. Its position is not returned by `state.get`.
+- **Keys:** Left and Right select the tab before or after, passing over disabled tabs and stopping at the ends, and Home and End the first and last tab that is not disabled. Each sends `selected`. The focus ring is around the selected tab's title.
 - **Moving tabs:** a `tab` can take `drag` and `drop` like any node ([§7.9](#79-drag-and-drop)), so the host can let the user reorder them or move one to another `tabs`.
 
 **Trees.** `tree` shows `tree_item` children, which may hold further items to any depth.
@@ -715,9 +719,9 @@ Three controls that most applications need and that must respond without the hos
 
 **Needed first, in this order**
 
-1. The `selected` state of styles.
-2. More keys from the platform: the arrows, Home and End. A double press and a middle press of the pointer.
-3. `tabs`, then `accordion`, then `tree`, each with its look in hud's sheet.
+1. The `selected` state of styles. Built.
+2. More keys from the platform: the arrows, Home and End, built, and a middle press of the pointer, built. A double press.
+3. `tabs`, built, then `accordion`, then `tree`, each with its look in hud's sheet.
 
 **Not yet:** several items selected at once, renaming an item in place, typing to find an item, tabs along another edge, dragging a tab out into a window of its own, and resizing accordion items against each other.
 
@@ -735,6 +739,9 @@ No new module is needed:
 | How far a `scroll`'s content can move, keeping its position in range, and where its bar is | `layout` |
 | The bar's thumb | `primitives` |
 | Cursors, wheel and trackpad movement, and drags to and from other programs | HAL platform table |
+| Keeping a control's selection on one of its items, marking that item, and where a tab's title and page are and how far its strip moves | `layout` |
+| What a click, a middle press or a key does to a selection, and a tab's title, icon and close mark | `widgets` |
+| The arrow keys, Home and End, and the middle press | HAL platform table |
 
 ## 8. Scaling, text and input
 
@@ -760,7 +767,7 @@ Text uses the same engine on every OS, so line breaks and sizes match everywhere
 
 ### 8.3 Input
 
-- **Pointer events** go to the topmost node under the pointer, then up through its parents until one handles them. A pressed widget captures the pointer until release.
+- **Pointer events** go to the topmost node under the pointer, then up through its parents until one handles them, only while the pointer is within the parent's own rectangle: a press on a tab's page is not on the tab, whose rectangle is its title. A pressed widget captures the pointer until release.
 - **Keyboard events** go to the focused node, then up through its parents. Tab order follows the tree unless overridden.
 - **Built-in behaviour** covers hover, press, focus, scrolling and text editing. It responds on the next frame regardless of how busy the host is.
 
@@ -781,10 +788,10 @@ Text uses the same engine on every OS, so line breaks and sizes match everywhere
 
 **Keyboard focus.** One node per window has the focus, or none.
 
-- **What can have it:** a widget that is not disabled, and any node with `"focusable": true`. `"focusable": false` takes it from a widget. Only a button is such a widget so far.
+- **What can have it:** a widget that is not disabled, and any node with `"focusable": true`. `"focusable": false` takes it from a widget. Only a button and `tabs` are such widgets so far.
 - **Moving it:** Tab goes to the next such node in the order of the tree, and Shift+Tab to the one before, around the window. A press on such a node gives it the focus, and a press elsewhere changes nothing. `focus.set` takes a `window` and a `node`, or null for none. Focus on a node that is removed, disabled or no longer arranged goes to none when hud next arranges the window. A node inside a closed section or scrolled out of sight is still arranged, so it keeps the focus, and Tab moves the scrolls it is in just enough to show it.
-- **Showing it:** the `focused` state of styles ([§7.3](#73-styles)) applies to the node. When the focus was last moved with the keyboard and the window is active, hud also draws a ring around it in the colour of hud's other marks, 2 units wide and 1 unit outside its edge, so a keyboard user always sees it and a mouse user is not distracted by it.
-- **Using it:** Enter or Space on a focused button is a click, except while a press is held. A held key repeats as the system repeats it, so a held Enter or Space clicks again.
+- **Showing it:** the `focused` state of styles ([§7.3](#73-styles)) applies to the node. When the focus was last moved with the keyboard and the window is active, hud also draws a ring around it, or around the selected tab's title for `tabs`, in the colour of hud's other marks, 2 units wide and 1 unit outside its edge, so a keyboard user always sees it and a mouse user is not distracted by it.
+- **Using it:** Enter or Space on a focused button is a click, except while a press is held. Left, Right, Home and End move the selection of a focused `tabs` ([§7.11](#711-tabs-trees-and-accordions)). A held key repeats as the system repeats it, so a held Enter or Space clicks again.
 
 **Text fields** need care because the user and the host can change the same text at once. hud owns the text while it is being edited, including cursor, selection, undo and IME composition. When the host sets the text, it includes the last window revision it saw ([§5.4](#54-state)), and hud rejects the update if the user has changed that field since. Keystrokes are never lost to a late reply.
 

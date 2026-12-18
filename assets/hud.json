@@ -39,6 +39,9 @@
                        "hover": {"background": "$accent-hover", "border": {"width": 1, "color": "$accent-hover"}},
                        "pressed": {"background": "$accent-pressed",
                                    "border": {"width": 1, "color": "$accent-pressed"}}},
-    "divider": {"color": "$border"}
+    "divider": {"color": "$border"},
+    "tabs": {"background": "$surface"},
+    "tab": {"color": "$muted", "hover": {"background": "$surface-hover"},
+            "selected": {"background": "$background", "color": "$text"}, "disabled": {"opacity": 0.5}}
   }
 }

@@ -8,7 +8,10 @@
    HUD_KEY_OPENING, to keep a scroll's position within its range
    (architecture 7.10), under HUD_KEY_SCROLL_X and HUD_KEY_SCROLL_Y, and to
    take a window's keyboard focus, under HUD_KEY_FOCUS, from a node that is
-   no longer placed or focusable (architecture 8.3). */
+   no longer placed or focusable (architecture 8.3), and to keep each tabs
+   node's selection and its strip's position (architecture 7.11), under
+   HUD_KEY_SELECTED, HUD_KEY_SELECTED_AT, HUD_KEY_SELECTED_MARK and
+   HUD_KEY_SCROLL_X. */
 #ifndef HUD_LAYOUT_H
 #define HUD_LAYOUT_H
 
@@ -57,12 +60,29 @@ void layout_free(hud_layout *layout); /* NULL is allowed */
    across one it also scrolls, its children are at least as wide as the
    widest. It cuts what is in it at its rectangle.
 
+   A tabs node keeps its selection on one of its tabs, under
+   HUD_KEY_SELECTED: where it is on none, as when the selected tab was
+   removed, on the one at the index the selected one last had, under
+   HUD_KEY_SELECTED_AT, which was the one after it, or else the last, and
+   on the first if none was kept. Only the selected tab has
+   HUD_KEY_SELECTED_MARK. Its tabs are placed as their titles, each as wide
+   as widgets_measure gives it, in a row along its top, its strip, as high
+   as the highest, moved left by its position, which is kept from 0 to its
+   range: how far the strip is longer than the tabs node. That range is
+   placed with it, and the position moves just enough to show the selected
+   tab whenever the mark moves. The selected tab's children are arranged
+   as a column with the tabs node's padding and gap below the strip, and
+   the other tabs' are not listed at all. It cuts what is in it at its
+   rectangle, and wants the width of its strip or page, whichever is
+   wider, and the height of both.
+
    Every value a style can give is asked of style, the window's by
    style_window_type. Each node is placed with its radius, and the color
    its own node or style gives it, or else its parent's, the window's, or
    PRIMITIVES_TEXT_COLOR, and whether it is focusable: as its focusable
    says, or else its type, and not disabled. The window's focus, under
-   HUD_KEY_FOCUS, on a node not so placed becomes HUD_NO_HANDLE.
+   HUD_KEY_FOCUS, on a node not so placed becomes HUD_NO_HANDLE. Widgets
+   are measured with widgets_measure.
 
    The result does not include the window itself, and is valid until the
    next call. An invalid or empty window gives a count of 0. Text is
@@ -112,6 +132,13 @@ bool layout_drag(const hud_layout *layout, struct hud_store *store, hud_handle s
    is HUD_NO_HANDLE if there is none. */
 hud_bar layout_bar_at(const hud_layout *layout, float x, float y);
 
+/* What a wheel at x, y, in logical units, moves along, in the last
+   layout_arrange: the bar there, if layout_bar_at gives one with over set,
+   or else the strip of a tabs node there that can move, where nothing
+   outside the tabs node covers it, as a bar along x with over set. node
+   is HUD_NO_HANDLE if there is neither. */
+hud_bar layout_wheel_at(const hud_layout *layout, float x, float y);
+
 /* Removes the user's size from the section, its open size for one that
    opens, and for a centre section the shares of all the centre sections of
    its dock. */
@@ -145,7 +172,8 @@ hud_handle layout_drop_before(const hud_layout *layout, size_t index, float x, f
    for a node with an opacity below 1, the beginning of the group that fades
    it and everything in it, for a section of a dock, the divider lines where
    it meets others, and for a panel or dock, its background, cutting itself
-   and what is in it at its outline. A section that opens is cut so whatever
+   and what is in it at its outline, as a tabs node also cuts, with the
+   background of its strip. A section that opens is cut so whatever
    its type, and an overlay of another type that is raised to 8 casts that
    shadow. Its children are separate nodes and are
    not drawn here. Draws nothing for an index beyond the list. */
@@ -158,7 +186,9 @@ void layout_draw(const hud_layout *layout, const struct hud_store *store, const 
    handle's state is any value under HUD_KEY_HANDLE_STATE. Before that, the
    ring of the node with the keyboard focus, after the last node within it,
    while the focus was last moved by a key, under HUD_KEY_FOCUS_KEYBOARD, and
-   the window is active, under HUD_KEY_ACTIVE. Before that, the thumbs of the
+   the window is active, under HUD_KEY_ACTIVE: around the node, or around
+   its selected item, under HUD_KEY_SELECTED, if it has one, cut as the node
+   is. Before that, the thumbs of the
    bars of the scrolls whose last node is `index`, the innermost first,
    strongly while the bar's state has any value. */
 void layout_draw_after(const hud_layout *layout, struct hud_paint *paint, size_t index);

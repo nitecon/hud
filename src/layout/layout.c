@@ -107,6 +107,16 @@ typedef struct {
     unsigned scrolls, bars;
     float offset[2];
     bool bar, lit[2], held[2];
+    /* A tabs node (architecture 7.11): the height of its strip, which moves
+       along x by offset[0], its selected tab, or NO_PARENT, how wide the tabs
+       after that one are and it is, along the strip, whether the strip moves
+       to show it, and its page's size, with its padding. A tab: the size of
+       its title. Its children are its page, arranged as a column with the
+       tabs node's padding and gap. */
+    bool tabs, tab, show;
+    float strip, after, chosen_width;
+    size_t chosen;
+    float page[2], title[2];
 } item;
 
 /* A child, by what it is drawn in order of. */
@@ -130,9 +140,9 @@ struct hud_layout {
        NO_PARENT for none. */
     size_t highlight, highlight_after;
     hud_rect highlight_line;
-    /* The node with the focus ring, drawn after the node at ring_after, or
-       NO_PARENT for none. */
-    size_t ring, ring_after;
+    /* The node with the focus ring, drawn after the node at ring_after and
+       cut as the node at ring_cut is, or NO_PARENT for none. */
+    size_t ring, ring_after, ring_cut;
     /* For putting the list in drawing order, when anything is raised. */
     item *spare_items;
     hud_placed *spare_placed;
@@ -345,12 +355,29 @@ static void add(hud_layout *layout, const hud_store *store, const hud_style *sty
     };
     if (id == layout_scroll_type.id)
         read_scroll(store, node, it);
+    item *p = parent == NO_PARENT ? NULL : &layout->items[parent];
+    it->tabs = type && hud_str_equal(type->name, HUD_STR("tabs"));
+    it->tab = p && p->tabs;
+    if (it->tabs) {
+        it->cuts = true;
+        it->chosen = NO_PARENT;
+        it->offset[0] = number(store, node, HUD_KEY_SCROLL_X, 0);
+    }
+    if (it->tab) {
+        it->direction = 1;
+        it->padding = p->padding;
+        it->gap = p->gap;
+        if (is_true(store, node, HUD_KEY_SELECTED_MARK))
+            p->chosen = index;
+    }
     /* Its own content, such as text, is measured here, once, as if it were
-       the largest of its children. */
-    if (id >= HUD_PRIMITIVE_TYPES && (it->set[0] < 0 || it->set[1] < 0))
+       the largest of its children. A tab's is its title, apart from its page. */
+    if (it->tab)
+        widgets_measure(store, style, engine, node, &it->title[0], &it->title[1]);
+    else if (id >= HUD_PRIMITIVE_TYPES && (it->set[0] < 0 || it->set[1] < 0))
         primitives_measure(store, style, engine, images, node, layout->line, &it->max[0], &it->max[1]);
     else if (id >= HUD_WIDGET_TYPES && (it->set[0] < 0 || it->set[1] < 0))
-        widgets_measure(store, node, &it->max[0], &it->max[1]);
+        widgets_measure(store, style, engine, node, &it->max[0], &it->max[1]);
     if (it->elevation > 0)
         layout->raised = true;
 
@@ -368,7 +395,6 @@ static void add(hud_layout *layout, const hud_store *store, const hud_style *sty
     placed->color = color.type == HUD_VALUE_NUMBER ? (uint32_t)color.as.number
                     : parent == NO_PARENT                ? layout->color
                                                          : layout->placed[parent].color;
-    item *p = parent == NO_PARENT ? NULL : &layout->items[parent];
     if (!(p && p->dock) || it->area < HUD_AREA_CENTER || it->area > HUD_AREA_RIGHT)
         it->area = HUD_AREA_CENTER;
     if (p && p->canvas) {
@@ -389,8 +415,45 @@ static void add(hud_layout *layout, const hud_store *store, const hud_style *sty
     }
 }
 
-/* Lists the window's nodes in pre-order, without recursion. Returns the count. */
-static size_t list(hud_layout *layout, const hud_store *store, const hud_style *style, struct text_engine *engine,
+/* Keeps a tabs node's selection, under HUD_KEY_SELECTED, on one of its tabs
+   (architecture 7.11). Where it is on none, as when the selected tab was
+   removed, it goes to the one now at the index the selected one last had,
+   under HUD_KEY_SELECTED_AT, which was after it, or else the last, and to
+   the first if none was kept, or to none without tabs. Marks the selected
+   tab, and only it, under HUD_KEY_SELECTED_MARK. Returns true if the mark
+   moved, so the strip moves to show it. */
+static bool keep_selection(hud_store *store, hud_handle tabs)
+{
+    const hud_value *value = store_get(store, tabs, HUD_KEY_SELECTED);
+    hud_handle selected = value && value->type == HUD_VALUE_HANDLE ? value->as.handle : HUD_NO_HANDLE;
+    size_t count = 0, at = NO_PARENT;
+    for (hud_handle c = store_first_child(store, tabs); store_exists(store, c); c = store_next_sibling(store, c)) {
+        if (hud_handle_equal(c, selected))
+            at = count;
+        count++;
+    }
+    if (at == NO_PARENT && count) {
+        at = (size_t)number(store, tabs, HUD_KEY_SELECTED_AT, 0);
+        at = at < count ? at : count - 1;
+        selected = store_first_child(store, tabs);
+        for (size_t k = 0; k < at; k++)
+            selected = store_next_sibling(store, selected);
+    }
+    store_set(store, tabs, HUD_KEY_SELECTED, count ? hud_handle_value(selected) : hud_none());
+    store_set(store, tabs, HUD_KEY_SELECTED_AT, count ? hud_number((double)at) : hud_none());
+    bool moved = false;
+    for (hud_handle c = store_first_child(store, tabs); store_exists(store, c); c = store_next_sibling(store, c)) {
+        bool mine = hud_handle_equal(c, selected);
+        moved = moved || (mine && !is_true(store, c, HUD_KEY_SELECTED_MARK));
+        store_set(store, c, HUD_KEY_SELECTED_MARK, mine ? hud_bool(true) : hud_none());
+    }
+    return moved;
+}
+
+/* Lists the window's nodes in pre-order, without recursion, keeping the
+   selection of each tabs node, whose tabs other than the selected one are
+   listed without what is in them. Returns the count. */
+static size_t list(hud_layout *layout, hud_store *store, const hud_style *style, struct text_engine *engine,
                    struct image_library *images, hud_handle window)
 {
     size_t count = 0, parent = NO_PARENT;
@@ -399,7 +462,11 @@ static size_t list(hud_layout *layout, const hud_store *store, const hud_style *
 
     while (store_exists(store, node)) {
         add(layout, store, style, engine, images, button, node, parent, count);
+        if (layout->items[count].tabs)
+            layout->items[count].show = keep_selection(store, node);
         hud_handle child = store_first_child(store, node);
+        if (layout->items[count].tab && !is_true(store, node, HUD_KEY_SELECTED_MARK))
+            child = HUD_NO_HANDLE;
         if (store_exists(store, child)) {
             parent = count++;
             node = child;
@@ -451,16 +518,30 @@ static void measure(hud_layout *layout, size_t count)
                 it->content[a] = it->sum[a] + it->gap * (float)(it->children - 1);
             if (it->dock)
                 it->content[a] = max_of(centre[a] + it->add[a], it->least[a]);
+            /* A tabs node holds its strip above its page, which has its padding. */
+            if (it->tabs)
+                it->content[a] = a ? it->max[1] + it->page[1] : max_of(it->sum[0], it->page[0]);
             /* Along an axis it scrolls, a scroll wants no length of its own. */
             float own = it->set[a] >= 0              ? it->set[a]
                         : (it->scrolls >> a) & 1 ? 0
+                        : it->tab                ? it->title[a]
+                        : it->tabs               ? it->content[a]
                                                   : 2 * it->padding + it->content[a];
             if (a == limited)
                 own = max_of(it->low, min_of(own, it->high));
             it->natural[a] = own + 2 * it->margin + lines_along(it->lines, a, layout->line);
         }
+        if (it->tabs)
+            it->strip = it->max[1];
         if (!p)
             continue;
+        /* The tabs after the selected one are measured before it. */
+        if (p->tabs && i == p->chosen) {
+            p->after = p->sum[0];
+            p->chosen_width = it->natural[0];
+            for (int a = 0; a < 2; a++)
+                p->page[a] = it->content[a] + 2 * it->padding;
+        }
         p->children++;
         p->nodes += it->nodes;
         if (it->grow > 0)
@@ -538,8 +619,27 @@ static void fit_scroll(item *it, hud_placed *placed)
     }
 }
 
+/* Works out how far a tabs node's strip can move, keeps its position within
+   that, moving it first just enough to show the selected tab if it is to,
+   and starts the strip at its left. */
+static void fit_strip(item *it, hud_placed *placed)
+{
+    float range = max_of(0, it->sum[0] - it->size[0]);
+    if (it->show && it->chosen != NO_PARENT) {
+        float end = it->sum[0] - it->after, start = end - it->chosen_width;
+        if (end > it->offset[0] + it->size[0])
+            it->offset[0] = end - it->size[0];
+        if (start < it->offset[0])
+            it->offset[0] = start;
+    }
+    it->offset[0] = max_of(0, min_of(it->offset[0], range));
+    placed->range[0] = range;
+    it->cursor = it->pos[0];
+}
+
 /* Places every node within the area given to the window's children, parents
-   before their children. */
+   before their children. A tab is placed as its title, along its tabs
+   node's strip, and its page below that. */
 static void place(hud_layout *layout, size_t count, const float area_pos[2], const float area_size[2])
 {
     float line = layout->line;
@@ -549,7 +649,14 @@ static void place(hud_layout *layout, size_t count, const float area_pos[2], con
         float pos[2], size[2]; /* with its margin and lines */
         if (p && p->dock)
             slot_in_dock(p, it, pos, size);
-        for (int a = 0; a < 2 && !(p && p->dock); a++) {
+        if (p && p->tabs) {
+            pos[0] = p->cursor - p->offset[0];
+            size[0] = it->natural[0];
+            p->cursor += size[0];
+            pos[1] = p->pos[1];
+            size[1] = p->strip;
+        }
+        for (int a = 0; a < 2 && !(p && (p->dock || p->tabs)); a++) {
             if (!p) {
                 pos[a] = area_pos[a];
                 size[a] = area_size[a];
@@ -588,6 +695,14 @@ static void place(hud_layout *layout, size_t count, const float area_pos[2], con
             place_opening(it, &shown);
         if (it->scrolls)
             fit_scroll(it, &layout->placed[i]);
+        if (it->tabs)
+            fit_strip(it, &layout->placed[i]);
+        if (it->tab) {
+            it->pos[0] = p->pos[0];
+            it->pos[1] = p->pos[1] + p->strip;
+            it->size[0] = p->size[0];
+            it->size[1] = max_of(0, p->size[1] - p->strip);
+        }
         if (it->direction >= 0) {
             int d = it->direction;
             it->cursor = it->pos[d] + it->padding;
@@ -897,6 +1012,23 @@ hud_bar layout_bar_at(const hud_layout *layout, float x, float y)
     return found;
 }
 
+hud_bar layout_wheel_at(const hud_layout *layout, float x, float y)
+{
+    hud_bar bar = layout_bar_at(layout, x, y);
+    if (bar.over)
+        return bar;
+    for (size_t i = layout->count; i-- > 0;) {
+        const item *it = &layout->items[i];
+        hud_rect r = layout->placed[i].rect;
+        if (!it->tabs || !(layout->placed[i].range[0] > 0) || !inside((hud_rect){r.x, r.y, r.width, it->strip}, x, y))
+            continue;
+        size_t top = top_at(layout, x, y);
+        if (top == i || (top < layout->count && layout->items[top].parent == i))
+            return (hud_bar){.node = layout->placed[i].node, .over = true};
+    }
+    return (hud_bar){.node = HUD_NO_HANDLE};
+}
+
 /* Finds the handle to highlight, hovered or pressed, and the last node
    within its dock, after which it is drawn. */
 static void find_highlight(hud_layout *layout, size_t count)
@@ -916,11 +1048,12 @@ static void find_highlight(hud_layout *layout, size_t count)
 
 /* Drops the window's keyboard focus from a node that is no longer placed or
    can no longer have it, and finds the node with the focus ring: the focus,
-   while it was last moved by a key and the window is active. The ring is
-   drawn after the last node within it. */
+   or its selected item where it has one, while it was last moved by a key
+   and the window is active. The ring is drawn after the last node within
+   the focus, and cut as the focus is. */
 static void keep_focus(hud_layout *layout, hud_store *store, hud_handle window, size_t count)
 {
-    layout->ring = layout->ring_after = NO_PARENT;
+    layout->ring = layout->ring_after = layout->ring_cut = NO_PARENT;
     const hud_value *focus = store_get(store, window, HUD_KEY_FOCUS);
     if (!focus || focus->type != HUD_VALUE_HANDLE || hud_handle_equal(focus->as.handle, HUD_NO_HANDLE))
         return;
@@ -932,8 +1065,12 @@ static void keep_focus(hud_layout *layout, hud_store *store, hud_handle window, 
         return;
     }
     if (is_true(store, window, HUD_KEY_FOCUS_KEYBOARD) && is_true(store, window, HUD_KEY_ACTIVE)) {
-        layout->ring = i;
+        layout->ring = layout->ring_cut = i;
         layout->ring_after = i + layout->items[i].nodes - 1;
+        const hud_value *selected = store_get(store, layout->placed[i].node, HUD_KEY_SELECTED);
+        for (size_t k = i + 1; selected && selected->type == HUD_VALUE_HANDLE && k <= layout->ring_after; k++)
+            if (hud_handle_equal(layout->placed[k].node, selected->as.handle))
+                layout->ring = k;
     }
 }
 
@@ -954,11 +1091,13 @@ static void find_openings(hud_layout *layout, size_t count)
 }
 
 /* Keeps each scroll's position as placed, where the store has one beyond
-   its range. */
+   its range, and each tabs node's strip's, where it differs. */
 static void keep_positions(const hud_layout *layout, hud_store *store, size_t count)
 {
     for (size_t i = 0; i < count; i++) {
         const item *it = &layout->items[i];
+        if (it->tabs && number(store, layout->placed[i].node, HUD_KEY_SCROLL_X, 0) != it->offset[0])
+            store_set(store, layout->placed[i].node, HUD_KEY_SCROLL_X, hud_number(it->offset[0]));
         for (int a = 0; it->scrolls && a < 2; a++) {
             uint16_t key = (uint16_t)(HUD_KEY_SCROLL_X + a);
             const hud_value *value = store_get(store, layout->placed[i].node, key);
@@ -1103,7 +1242,13 @@ void layout_draw(const hud_layout *layout, const hud_store *store, const hud_sty
         primitives_draw_fade(paint, it->opacity, index + it->nodes);
     if (it->lines && !it->over)
         draw_lines(style, paint, it->lines, placed->rect, layout->line);
-    if (it->cuts)
+    if (it->tabs) {
+        /* The background is its strip's. */
+        hud_placed strip = *placed;
+        strip.rect.height = min_of(it->strip, strip.rect.height);
+        primitives_draw_cut(store, style, type, paint, *placed, 0);
+        primitives_draw_box(store, style, type, paint, strip);
+    } else if (it->cuts)
         primitives_draw_cutting_box(store, style, type, paint, *placed, it->elevation);
     else if (it->opens)
         primitives_draw_cut(store, style, type, paint, *placed, it->lifted ? it->elevation : 0);
@@ -1124,7 +1269,7 @@ void layout_draw_after(const hud_layout *layout, struct hud_paint *paint, size_t
         }
     }
     if (index == layout->ring_after && index < layout->count)
-        primitives_draw_focus_ring(paint, layout->placed, layout->ring);
+        primitives_draw_focus_ring(paint, layout->placed, layout->ring_cut, layout->ring);
     if (index == layout->highlight_after && index < layout->count)
         primitives_draw_highlight(paint, layout->placed, layout->highlight, layout->highlight_line);
 }

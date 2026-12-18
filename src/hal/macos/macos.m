@@ -19,6 +19,7 @@
     bool transparent;
     bool open;         /* until window_close */
     bool pressed;      /* the primary button went down here and not yet up */
+    bool middle;       /* the middle button went down here and not yet up */
     int width, height; /* the size last reported, in pixels */
     float scale;
     bool maximized;    /* as last reported */
@@ -357,6 +358,24 @@ static void double_click(NSWindow *window)
     case 49: /* kVK_Space */
         notify_other(self, (hal_event){.type = HAL_KEY, .key = HAL_KEY_SPACE, .shift = shift});
         break;
+    case 123: /* kVK_LeftArrow */
+        notify_other(self, (hal_event){.type = HAL_KEY, .key = HAL_KEY_LEFT, .shift = shift});
+        break;
+    case 124: /* kVK_RightArrow */
+        notify_other(self, (hal_event){.type = HAL_KEY, .key = HAL_KEY_RIGHT, .shift = shift});
+        break;
+    case 126: /* kVK_UpArrow */
+        notify_other(self, (hal_event){.type = HAL_KEY, .key = HAL_KEY_UP, .shift = shift});
+        break;
+    case 125: /* kVK_DownArrow */
+        notify_other(self, (hal_event){.type = HAL_KEY, .key = HAL_KEY_DOWN, .shift = shift});
+        break;
+    case 115: /* kVK_Home */
+        notify_other(self, (hal_event){.type = HAL_KEY, .key = HAL_KEY_HOME, .shift = shift});
+        break;
+    case 119: /* kVK_End */
+        notify_other(self, (hal_event){.type = HAL_KEY, .key = HAL_KEY_END, .shift = shift});
+        break;
     default:
         [super keyDown:event];
     }
@@ -434,6 +453,23 @@ static void double_click(NSWindow *window)
         return;
     pressed = false;
     pointer(self, HAL_POINTER_UP, event);
+}
+
+/* The middle button, which is button 2. AppKit sends its release here
+   wherever the pointer is. */
+- (void)otherMouseDown:(NSEvent *)event
+{
+    if (event.buttonNumber == 2)
+        middle = true;
+}
+
+- (void)otherMouseUp:(NSEvent *)event
+{
+    if (event.buttonNumber != 2)
+        return;
+    if (middle && NSPointInRect(location(self, event), self.bounds))
+        pointer(self, HAL_POINTER_MIDDLE, event);
+    middle = false;
 }
 
 - (void)windowDidBecomeKey:(NSNotification *)notification

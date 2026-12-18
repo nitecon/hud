@@ -843,7 +843,7 @@ static void test_draw_focus_ring(void)
     paint_box(p, placed[1].rect, 0, 0x000000FF);
     paint_node(p, placed, 2);
     paint_box(p, placed[2].rect, 0, 0x000000FF);
-    primitives_draw_focus_ring(p, placed, 1); /* drawn later, cut as node 1 */
+    primitives_draw_focus_ring(p, placed, 1, 1); /* drawn later, cut as node 1 */
     d = paint_list(p, &count);
     paint_clips(p, &clip_count);
     CHECK(count == 3 && clip_count == 1 && d[0].clip == 1 && d[1].clip == 0);

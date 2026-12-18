@@ -75,7 +75,7 @@ static struct {
     float scale;
     int inputs, resizes, paints;
     double written_at;
-    int wheels, keys;
+    int wheels, keys, middles;
     bool moved, pressed, released, inactive, reactivated, escaped, close_requested, lost, ended;
 } t;
 
@@ -297,6 +297,17 @@ static void on_resized(const hal_event *e)
     send_key(x.XKeysymToKeycode(x.display, XK_Return), 0);
     send_key(x.XKeysymToKeycode(x.display, XK_KP_Enter), 0);
     send_key(x.XKeysymToKeycode(x.display, XK_space), 0);
+    static const unsigned long more[] = {XK_Left, XK_Right, XK_Up, XK_Down, XK_Home, XK_End};
+    for (size_t i = 0; i < sizeof more / sizeof *more; i++)
+        send_key(x.XKeysymToKeycode(x.display, more[i]), 0);
+    /* A middle release without a press is nothing, nor is one outside the
+       window after a press, and one over it after a press is a middle
+       press. */
+    send((XEvent){.xbutton = {.type = ButtonRelease, .x = 40, .y = 50, .button = Button2, .same_screen = 1}});
+    send((XEvent){.xbutton = {.type = ButtonPress, .x = 40, .y = 50, .button = Button2, .same_screen = 1}});
+    send((XEvent){.xbutton = {.type = ButtonRelease, .x = -5, .y = 50, .button = Button2, .same_screen = 1}});
+    send((XEvent){.xbutton = {.type = ButtonPress, .x = 40, .y = 50, .button = Button2, .same_screen = 1}});
+    send((XEvent){.xbutton = {.type = ButtonRelease, .x = 42, .y = 52, .button = Button2, .same_screen = 1}});
     send_focus(FocusOut, NotifyGrab);
     send_focus(FocusOut, NotifyNormal);
     send_focus(FocusIn, NotifyNormal);
@@ -362,20 +373,26 @@ static void handler(void *context, const hal_event *e)
             CHECK(t.wheels == 3 && e->dx == HUD_WHEEL_STEP && e->dy == 0);
         break;
     case HAL_KEY: {
-        static const hal_key expected[] = {HAL_KEY_TAB, HAL_KEY_TAB, HAL_KEY_ENTER, HAL_KEY_ENTER, HAL_KEY_SPACE};
-        CHECK(t.released && t.keys < 5 && e->key == expected[t.keys] && e->shift == (t.keys == 1));
+        static const hal_key expected[] = {HAL_KEY_TAB,  HAL_KEY_TAB,   HAL_KEY_ENTER, HAL_KEY_ENTER,
+                                           HAL_KEY_SPACE, HAL_KEY_LEFT, HAL_KEY_RIGHT, HAL_KEY_UP,
+                                           HAL_KEY_DOWN,  HAL_KEY_HOME, HAL_KEY_END};
+        CHECK(t.released && t.keys < 11 && e->key == expected[t.keys] && e->shift == (t.keys == 1));
         t.keys++;
         break;
     }
+    case HAL_POINTER_MIDDLE:
+        CHECK(t.keys == 11 && same(e->x, 42.5f / t.scale) && same(e->y, 52.5f / t.scale));
+        t.middles++;
+        break;
     case HAL_ACTIVE:
         /* The system's own may come too, as the window opens. */
-        if (t.keys == 5 && !e->active)
+        if (t.keys == 11 && t.middles == 1 && !e->active)
             t.inactive = true;
         else if (t.inactive && e->active)
             t.reactivated = true;
         break;
     case HAL_ESCAPE:
-        CHECK(t.keys == 5 && t.reactivated && !t.escaped);
+        CHECK(t.keys == 11 && t.middles == 1 && t.reactivated && !t.escaped);
         t.escaped = true;
         break;
     case HAL_POINTER_DOWN:

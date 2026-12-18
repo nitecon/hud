@@ -106,6 +106,19 @@ static bool parse_name(hud_value value, const hud_str *names, size_t count, hud_
     return false;
 }
 
+/* What is wrong with a node of the type as a child of the parent: a tab is
+   only ever in a tabs node, which has nothing else. NULL if nothing is. */
+static const char *misplaced(const hud_store *store, hud_handle parent, const hud_type *type)
+{
+    bool tab = hud_str_equal(type->name, HUD_STR("tab"));
+    bool in_tabs = store_type(store, parent) == widgets_type(HUD_STR("tabs"))->id;
+    if (tab && !in_tabs)
+        return "a tab must be a child of a tabs";
+    if (!tab && in_tabs)
+        return "a child of a tabs must be a tab";
+    return NULL;
+}
+
 static bool cannot_have_children(hud_session *s, const hud_type *type)
 {
     session_fail(s, "");
@@ -359,6 +372,10 @@ bool session_parse_property(hud_session *s, const hud_property *property, const 
         if (!parse_name(value, font_names, sizeof font_names / sizeof *font_names, &value))
             return session_fail(s, "must be \"hud.sans\" or \"hud.mono\"");
         break;
+    case HUD_PROPERTY_ITEM:
+        if (!session_is_name(value))
+            return session_fail(s, "must be an id, or null");
+        break;
     case HUD_PROPERTY_STYLE:
         if (!session_is_name(value))
             return session_fail(s, SESSION_NAME);
@@ -399,6 +416,17 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
         return session_fail(s, "needs the node to have an id");
     if (!session_parse_property(s, property, json, values, &count))
         return false;
+    /* An item is one of the node's children, and the one it had before is
+       forgotten (architecture 7.11). */
+    if (property->kind == HUD_PROPERTY_ITEM && values[0].value.type == HUD_VALUE_STRING) {
+        hud_str id = values[0].value.as.string;
+        hud_handle item = store_find(s->store, store_root(s->store, node), id);
+        if (!hud_handle_equal(store_parent(s->store, item), node))
+            return session_fail_quoted(s, "no tab of it has the id ", id);
+        values[0].value = hud_handle_value(item);
+    }
+    if (property->kind == HUD_PROPERTY_ITEM)
+        store_set(s->store, node, HUD_KEY_SELECTED_AT, hud_none());
     for (size_t i = 0; i < count; i++)
         store_set(s->store, node, values[i].key, values[i].value);
 
@@ -480,6 +508,11 @@ bool session_create_node(hud_session *s, const protocol_json *json, hud_handle w
         session_path_key(s, HUD_STR("type"));
         return session_fail_quoted(s, type ? "must be a layout, not " : "unknown type ", type_name.as.string);
     }
+    const char *problem = misplaced(s->store, parent, type);
+    if (problem) {
+        session_path_key(s, HUD_STR("type"));
+        return session_fail(s, problem);
+    }
 
     if (!session_scalar_member(s, json, "id", false, session_is_name, SESSION_NAME, &id))
         return false;
@@ -491,22 +524,27 @@ bool session_create_node(hud_session *s, const protocol_json *json, hud_handle w
     }
 
     hud_handle node = store_create(s->store, parent, before, type->id, id.as.string);
-    protocol_iterator members = protocol_iterate(json);
     hud_str key;
     const protocol_json *value;
     bool ok = true;
 
-    while (ok && protocol_next(&members, &key, &value)) {
-        if (hud_str_equal(key, HUD_STR("type")) || hud_str_equal(key, HUD_STR("id")))
-            continue;
-        mark = session_path_key(s, key);
-        if (hud_str_equal(key, HUD_STR("on")))
-            ok = set_events(s, type, node, value);
-        else if (hud_str_equal(key, HUD_STR("children")))
-            ok = add_children(s, type, node, window, value);
-        else
-            ok = set_property(s, type, node, key, value);
-        session_path_pop(s, mark);
+    /* An item names a child, so it is set after them. */
+    for (int pass = 0; pass < 2; pass++) {
+        protocol_iterator members = protocol_iterate(json);
+        while (ok && protocol_next(&members, &key, &value)) {
+            const hud_property *property = hud_find_property(type, key);
+            if (hud_str_equal(key, HUD_STR("type")) || hud_str_equal(key, HUD_STR("id")) ||
+                (property && property->kind == HUD_PROPERTY_ITEM) != (pass == 1))
+                continue;
+            mark = session_path_key(s, key);
+            if (hud_str_equal(key, HUD_STR("on")))
+                ok = set_events(s, type, node, value);
+            else if (hud_str_equal(key, HUD_STR("children")))
+                ok = add_children(s, type, node, window, value);
+            else
+                ok = set_property(s, type, node, key, value);
+            session_path_pop(s, mark);
+        }
     }
     return ok;
 }
@@ -612,6 +650,11 @@ bool session_apply_op(hud_session *s, const protocol_json *op, hud_handle window
             !is_canvas(s->store, parent)) {
             session_path_key(s, HUD_STR("parent"));
             return session_fail(s, "must be a canvas, as the node has x or y");
+        }
+        const char *problem = misplaced(s->store, parent, session_type_of(s->store, node));
+        if (problem) {
+            session_path_key(s, HUD_STR("parent"));
+            return session_fail(s, problem);
         }
         store_move(s->store, node, parent, before);
         return true;

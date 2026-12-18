@@ -38,6 +38,7 @@ struct hal_window {
     bool transparent;  /* layered, with its pixels' alpha */
     bool paint;        /* WM_HUD_PAINT is on its way */
     bool pressed;      /* the window has the capture for a press */
+    bool middle;       /* the middle button went down over the window and has not come up or left */
     bool nonclient;    /* the pointer is over the window, outside what Windows takes as its client area */
     int width, height; /* the size last reported, in pixels */
     float scale;
@@ -626,6 +627,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
         return 0;
     }
     case WM_MOUSELEAVE:
+        w->middle = false;
         send(w, HAL_POINTER_LEAVE, 0, false);
         return 0;
     case WM_MOUSEWHEEL:
@@ -644,6 +646,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
             ReleaseCapture();
         }
         return 0;
+    case WM_MBUTTONDOWN:
+        w->middle = true;
+        return 0;
+    case WM_MBUTTONUP:
+        if (w->middle)
+            send(w, HAL_POINTER_MIDDLE, lparam, false);
+        w->middle = false;
+        return 0;
     case WM_CAPTURECHANGED:
         if (w->pressed) {
             w->pressed = false;
@@ -659,6 +669,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
         int key = wparam == VK_TAB      ? HAL_KEY_TAB
                   : wparam == VK_RETURN ? HAL_KEY_ENTER
                   : wparam == VK_SPACE  ? HAL_KEY_SPACE
+                  : wparam == VK_LEFT   ? HAL_KEY_LEFT
+                  : wparam == VK_RIGHT  ? HAL_KEY_RIGHT
+                  : wparam == VK_UP     ? HAL_KEY_UP
+                  : wparam == VK_DOWN   ? HAL_KEY_DOWN
+                  : wparam == VK_HOME   ? HAL_KEY_HOME
+                  : wparam == VK_END    ? HAL_KEY_END
                                         : -1;
         if (key < 0)
             break;
