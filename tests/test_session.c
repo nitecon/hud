@@ -2240,7 +2240,7 @@ static void test_context_changed(void)
 /* A placed node for context.near, with the clip of the node at clip. */
 static hud_placed near_placed(const char *id, float x, float y, float width, float height, size_t clip)
 {
-    return (hud_placed){id ? node("main", id) : window("main"), {x, y, width, height}, clip, 0, 0, {0, 0}, false};
+    return (hud_placed){id ? node("main", id) : window("main"), {x, y, width, height}, clip, 0, 0, {0, 0}, false, {0, 0}};
 }
 
 static void near_ok(int at, const char *params, hud_placed *placed, size_t count, const char *result)
@@ -2290,6 +2290,20 @@ static void test_context_near(void)
             "{'nodes':[{'node':'col','distance':0},{'node':'c','distance':80.61},{'node':'a','distance':97},"
             "{'node':'b','distance':97}]}");
     NEAR_OK("{'window':'main','radius':0}", placed, 7, "{'nodes':[{'node':'col','distance':0}]}");
+    /* What a scroll's bars' strips cover is cut off too: cut shows only
+       below 230, under a strip that takes the scroll's view to 220. */
+    placed[6].rect.y = 230;
+    for (int strip = 0; strip <= 30; strip += 30) {
+        placed[5].strip[1] = (float)strip;
+        next_id++;
+        request("context.near", "{'window':'main','radius':1000}");
+        check(__LINE__, sent, "");
+        hud_str near = session_near_reply(session, placed, 7);
+        bool listed = false;
+        for (size_t i = 0; i + 5 <= near.len; i++)
+            listed = listed || memcmp(near.data + i, "\"cut\"", 5) == 0;
+        CHECK(listed == (strip == 0));
+    }
     /* No more than 32. */
     hud_placed many[40];
     for (size_t i = 0; i < 40; i++)

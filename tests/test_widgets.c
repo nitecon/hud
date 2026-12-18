@@ -145,7 +145,7 @@ static hud_placed place(hud_handle node, hud_rect rect)
 {
     const hud_value *radius = store_get(s, node, HUD_KEY_RADIUS), *color = store_get(s, node, HUD_KEY_COLOR);
     return (hud_placed){node, rect, HUD_NO_CLIP, radius ? (float)radius->as.number : 0,
-                        color ? (uint32_t)color->as.number : 0x111827FF, {0, 0}, false};
+                        color ? (uint32_t)color->as.number : 0x111827FF, {0, 0}, false, {0, 0}};
 }
 
 /* Draws one node at scale 2 and returns the list. */
@@ -245,7 +245,7 @@ static void add_buttons(void)
 {
     buttons_window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("b"));
     buttons = store_create(s, buttons_window, HUD_NO_HANDLE, HUD_WIDGET_TYPES + 1, HUD_STR(""));
-    buttons_placed = (hud_placed){buttons, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0x111827FF, {0, 0}, false};
+    buttons_placed = (hud_placed){buttons, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0x111827FF, {0, 0}, false, {0, 0}};
 }
 
 static void test_window_buttons_parts(void)
@@ -269,7 +269,7 @@ static void test_window_buttons_parts(void)
     CHECK(widgets_part_at(s, buttons_placed, 191.9f, 10) == WIDGETS_MAXIMIZE);
     CHECK(widgets_part_at(s, buttons_placed, 192, 10) == WIDGETS_CLOSE);
     CHECK(widgets_part_at(s, buttons_placed, 237.9f, 10) == WIDGETS_CLOSE);
-    hud_placed wide = {buttons, {0, 0, 300, 50}, HUD_NO_CLIP, 0, 0, {0, 0}, false};
+    hud_placed wide = {buttons, {0, 0, 300, 50}, HUD_NO_CLIP, 0, 0, {0, 0}, false, {0, 0}};
     CHECK(widgets_part_at(s, wide, 99, 49) == WIDGETS_MINIMIZE && widgets_part_at(s, wide, 100, 0) == WIDGETS_MAXIMIZE &&
           widgets_part_at(s, wide, 299, 0) == WIDGETS_CLOSE);
 
@@ -278,8 +278,8 @@ static void test_window_buttons_parts(void)
     CHECK(widgets_part_at(s, buttons_placed, 238, 10) == WIDGETS_NO_PART);
     CHECK(widgets_part_at(s, buttons_placed, 150, 32) == WIDGETS_NO_PART);
     CHECK(widgets_part_at(s, buttons_placed, 150, -1) == WIDGETS_NO_PART);
-    CHECK(widgets_part_at(s, (hud_placed){button, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0, {0, 0}, false}, 150, 10) == WIDGETS_NO_PART);
-    CHECK(widgets_part_at(s, (hud_placed){HUD_NO_HANDLE, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0, {0, 0}, false}, 150, 10) == WIDGETS_NO_PART);
+    CHECK(widgets_part_at(s, (hud_placed){button, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0, {0, 0}, false, {0, 0}}, 150, 10) == WIDGETS_NO_PART);
+    CHECK(widgets_part_at(s, (hud_placed){HUD_NO_HANDLE, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0, {0, 0}, false, {0, 0}}, 150, 10) == WIDGETS_NO_PART);
     store_delete(s, buttons_window);
 }
 
@@ -332,7 +332,7 @@ static void test_window_buttons_pointer(void)
 
     /* Other nodes in the list are left alone. */
     hud_handle button = store_create(s, buttons_window, HUD_NO_HANDLE, HUD_WIDGET_TYPES + 0, HUD_STR(""));
-    hud_placed list[] = {{button, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0, {0, 0}, false}};
+    hud_placed list[] = {{button, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0, {0, 0}, false, {0, 0}}};
     store_set(s, button, HUD_KEY_WIDGET_STATE, hud_number(WIDGET_PRESSED));
     CHECK(widgets_pointer(s, st, list, 1, 120, 10, button) == WIDGETS_NO_PART);
     CHECK(!store_get(s, button, HUD_KEY_WIDGET_PART));
@@ -519,8 +519,8 @@ static void test_tab_measure(void)
    b, side by side, 100 x 40 each. */
 static widgets_part tab_pointer(hud_handle tab, int state, float x, bool clicked)
 {
-    hud_placed list[] = {{tab_a, {0, 0, 100, 40}, HUD_NO_CLIP, 0, 0, {0, 0}, false},
-                         {tab_b, {100, 0, 100, 40}, HUD_NO_CLIP, 0, 0, {0, 0}, false}};
+    hud_placed list[] = {{tab_a, {0, 0, 100, 40}, HUD_NO_CLIP, 0, 0, {0, 0}, false, {0, 0}},
+                         {tab_b, {100, 0, 100, 40}, HUD_NO_CLIP, 0, 0, {0, 0}, false, {0, 0}}};
     store_set(s, tab, HUD_KEY_WIDGET_STATE, state == WIDGET_NORMAL ? hud_none() : hud_number(state));
     return widgets_pointer(s, st, list, 2, x, 10, clicked ? tab : HUD_NO_HANDLE);
 }
@@ -648,7 +648,7 @@ static void test_tab_draw(void)
     store_set(s, tab_a, HUD_KEY_TITLE, hud_string(HUD_STR("Notes")));
     store_set(s, tab_a, HUD_KEY_IMAGE, hud_string(HUD_STR("hud.close")));
     store_set(s, tab_a, HUD_KEY_CLOSABLE, hud_bool(true));
-    hud_placed placed = {tab_a, {0, 0, 200, 40}, HUD_NO_CLIP, 0, 0x111827FF, {0, 0}, false};
+    hud_placed placed = {tab_a, {0, 0, 200, 40}, HUD_NO_CLIP, 0, 0x111827FF, {0, 0}, false, {0, 0}};
 
     /* Its box, its icon in its color, and its title after it. */
     paint_begin(p, 1);
@@ -690,7 +690,7 @@ static void test_tab_draw(void)
     /* tabs draws nothing itself. */
     store_set(s, tabs, HUD_KEY_BACKGROUND, hud_number(0x336699FF));
     paint_begin(p, 1);
-    CHECK(widgets_draw(s, st, p, engine, images, (hud_placed){tabs, {0, 0, 200, 40}, HUD_NO_CLIP, 0, 0, {0, 0}, false}, 1));
+    CHECK(widgets_draw(s, st, p, engine, images, (hud_placed){tabs, {0, 0, 200, 40}, HUD_NO_CLIP, 0, 0, {0, 0}, false, {0, 0}}, 1));
     paint_list(p, &count);
     CHECK(count == 0);
     store_delete(s, tabs_window);
@@ -742,8 +742,8 @@ static void test_accordion_measure(void)
 static void test_accordion_pointer(void)
 {
     add_accordion();
-    hud_placed list[] = {{item_a, {0, 0, 100, 40}, HUD_NO_CLIP, 0, 0, {0, 0}, false},
-                         {item_b, {0, 40, 100, 40}, HUD_NO_CLIP, 0, 0, {0, 0}, false}};
+    hud_placed list[] = {{item_a, {0, 0, 100, 40}, HUD_NO_CLIP, 0, 0, {0, 0}, false, {0, 0}},
+                         {item_b, {0, 40, 100, 40}, HUD_NO_CLIP, 0, 0, {0, 0}, false, {0, 0}}};
     store_set(s, item_b, HUD_KEY_WIDGET_STATE, hud_number(WIDGET_HOVERED));
     CHECK(widgets_pointer(s, st, list, 2, 50, 50, HUD_NO_HANDLE) == WIDGETS_NO_PART && !store_exists(s, current()));
     CHECK(!store_get(s, item_b, HUD_KEY_WIDGET_PART));
@@ -821,7 +821,7 @@ static void test_accordion_draw(void)
     add_accordion();
     store_set(s, item_a, HUD_KEY_BACKGROUND, hud_number(0x336699FF));
     store_set(s, item_a, HUD_KEY_TITLE, hud_string(HUD_STR("Notes")));
-    hud_placed placed = {item_a, {0, 0, 200, 40}, HUD_NO_CLIP, 0, 0x111827FF, {0, 0}, false};
+    hud_placed placed = {item_a, {0, 0, 200, 40}, HUD_NO_CLIP, 0, 0x111827FF, {0, 0}, false, {0, 0}};
     paint_begin(p, 1);
     CHECK(widgets_draw(s, st, p, engine, images, placed, 1));
     d = paint_list(p, &count);
@@ -844,7 +844,7 @@ static void test_accordion_draw(void)
     store_set(s, accordion, HUD_KEY_BACKGROUND, hud_number(0x445566FF));
     paint_begin(p, 1);
     CHECK(widgets_draw(s, st, p, engine, images,
-                       (hud_placed){accordion, {0, 0, 200, 90}, HUD_NO_CLIP, 0, 0, {0, 0}, false}, 1));
+                       (hud_placed){accordion, {0, 0, 200, 90}, HUD_NO_CLIP, 0, 0, {0, 0}, false, {0, 0}}, 1));
     d = paint_list(p, &count);
     CHECK(count == 1 && d[0].kind == HUD_DRAW_BOX && d[0].color == 0x445566FF && d[0].rect.height == 90);
     store_delete(s, accordion_window);
@@ -897,7 +897,7 @@ static void test_tree_measure(void)
 
 static widgets_part row_pointer(hud_handle row, int state, float x, bool clicked)
 {
-    hud_placed placed = {row, {0, 0, 200, 24}, HUD_NO_CLIP, 0, 0, {0, 0}, false};
+    hud_placed placed = {row, {0, 0, 200, 24}, HUD_NO_CLIP, 0, 0, {0, 0}, false, {0, 0}};
     store_set(s, row, HUD_KEY_WIDGET_STATE, hud_number(state));
     return widgets_pointer(s, st, &placed, 1, x, 12, clicked ? row : HUD_NO_HANDLE);
 }
@@ -991,14 +991,14 @@ static void test_tree_draw(void)
     store_set(s, row_a2, HUD_KEY_BACKGROUND, hud_number(0x336699FF));
     paint_begin(p, 1);
     CHECK(widgets_draw(s, st, p, engine, images,
-                       (hud_placed){row_a2, {0, 0, 200, 30}, HUD_NO_CLIP, 0, 0x111827FF, {0, 0}, false}, 1));
+                       (hud_placed){row_a2, {0, 0, 200, 30}, HUD_NO_CLIP, 0, 0x111827FF, {0, 0}, false, {0, 0}}, 1));
     d = paint_list(p, &count);
     CHECK(count == 2 && d[0].kind == HUD_DRAW_BOX && d[0].color == 0x336699FF);
     CHECK(d[1].kind == HUD_DRAW_TINTED_IMAGE && d[1].color == 0x111827FF && d[1].rect.x == 8 + 16 &&
           d[1].rect.y == 7 && d[1].rect.width == 16);
     paint_begin(p, 1);
     CHECK(widgets_draw(s, st, p, engine, images,
-                       (hud_placed){row_c, {0, 0, 200, 30}, HUD_NO_CLIP, 0, 0x111827FF, {0, 0}, false}, 1));
+                       (hud_placed){row_c, {0, 0, 200, 30}, HUD_NO_CLIP, 0, 0x111827FF, {0, 0}, false, {0, 0}}, 1));
     d = paint_list(p, &count);
     for (size_t i = 0; i < count; i++)
         CHECK(d[i].kind != HUD_DRAW_TINTED_IMAGE);

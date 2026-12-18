@@ -16,7 +16,7 @@ static size_t count;
 static hud_handle add(hud_handle parent, uint16_t type, float x, float y, float w, float h)
 {
     hud_handle node = store_create(s, parent, NONE, type, HUD_STR(""));
-    placed[count++] = (hud_placed){node, {x, y, w, h}, HUD_NO_CLIP, 0, 0, {0, 0}, false};
+    placed[count++] = (hud_placed){node, {x, y, w, h}, HUD_NO_CLIP, 0, 0, {0, 0}, false, {0, 0}};
     return node;
 }
 
@@ -695,6 +695,72 @@ static void test_bar(void)
     store_free(s);
 }
 
+/* A scroll, 100 by 100, showing both bars, each with its strip of 10, so a
+   view of 90 by 90, that can move 200 each way. It holds a button wider and
+   taller than the view, which reaches under the strips, and a box at the
+   view's bottom right. */
+static void setup_strips(hud_handle *scroll, hud_handle *button, hud_handle *corner)
+{
+    s = store_new();
+    count = 0;
+    window = store_create(s, NONE, NONE, HUD_WINDOW_TYPE, HUD_STR("main"));
+    *scroll = add(window, SCROLL, 0, 0, 100, 100);
+    placed[0].range[0] = placed[0].range[1] = 200;
+    placed[0].strip[0] = placed[0].strip[1] = 10;
+    *button = add(*scroll, BUTTON, 0, 0, 150, 150);
+    placed[1].clip = 0;
+    *corner = add(*scroll, BOX, 80, 80, 15, 15);
+    placed[2].clip = 0;
+}
+
+/* A bar's strip is not the content's: what is under it there is not under
+   the pointer. Paging, the thumb and showing a node go by the view. */
+static void test_bar_strip(void)
+{
+    hud_handle scroll, button, corner;
+    setup_strips(&scroll, &button, &corner);
+    SAME(input_topmost(placed, count, 95, 50), scroll);
+    SAME(input_topmost(placed, count, 50, 95), scroll);
+    SAME(input_topmost(placed, count, 89, 89), corner);
+    event(INPUT_PRESS, 95, 50);
+    CHECK(state_of(button) == WIDGET_NORMAL);
+    SAME(event(INPUT_RELEASE, 95, 50), NONE);
+    event(INPUT_PRESS, 50, 50);
+    SAME(event(INPUT_RELEASE, 50, 50), button);
+
+    /* The wheel moves it either way. */
+    CHECK(wheel(50, 50, 0, 10, no_bar) && at(scroll, 1) == 10 && at(scroll, 0) == 0);
+    CHECK(wheel(50, 50, 10, 0, no_bar) && at(scroll, 0) == 10 && at(scroll, 1) == 10);
+    store_set(s, scroll, HUD_KEY_SCROLL_X, hud_number(0));
+    store_set(s, scroll, HUD_KEY_SCROLL_Y, hud_number(0));
+
+    /* A press on the bar beside the thumb moves one length of the view. */
+    hud_bar down = {scroll, 1, 2, 86, 2, 86 * 90 / 290.0f, true}, across = down;
+    across.axis = 0;
+    bar_event(INPUT_PRESS, 95, 80, NONE, down);
+    CHECK(at(scroll, 1) == 90);
+    bar_event(INPUT_RELEASE, 95, 80, NONE, down);
+    store_set(s, scroll, HUD_KEY_SCROLL_Y, hud_number(0));
+    store_set(s, scroll, HUD_KEY_BAR_STATE_Y, hud_none());
+    bar_event(INPUT_PRESS, 80, 95, NONE, across);
+    CHECK(at(scroll, 0) == 90);
+    bar_event(INPUT_RELEASE, 80, 95, NONE, across);
+    store_set(s, scroll, HUD_KEY_SCROLL_X, hud_number(0));
+    store_set(s, scroll, HUD_KEY_BAR_STATE_X, hud_none());
+    /* Dragging the thumb half its room moves half the range. */
+    bar_event(INPUT_PRESS, 95, 10, NONE, down);
+    bar_event(INPUT_MOVE, 95, 10 + (86 - down.thumb_length) / 2, NONE, down);
+    CHECK(at(scroll, 1) > 99.99f && at(scroll, 1) < 100.01f);
+    bar_event(INPUT_RELEASE, 95, 10, NONE, down);
+    store_set(s, scroll, HUD_KEY_SCROLL_Y, hud_number(0));
+
+    /* The box is brought fully into the view, above the bottom bar and
+       left of the right one. */
+    input_show(s, placed, count, corner);
+    CHECK(at(scroll, 0) == 5 && at(scroll, 1) == 5);
+    store_free(s);
+}
+
 static hud_handle focus_of(void)
 {
     const hud_value *value = store_get(s, window, HUD_KEY_FOCUS);
@@ -987,6 +1053,7 @@ int main(void)
     test_wheel_cut_off();
     test_wheel_on_bar();
     test_bar();
+    test_bar_strip();
     test_tab();
     test_press_focus();
     test_activate();

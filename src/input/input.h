@@ -31,7 +31,8 @@ typedef enum {
    within the parent's own rectangle: so a press on a tab's page, which is
    outside its title, is not on the tab, nor on anything above it. What a
    cutting ancestor cuts off, at its rectangle and the radius it was placed
-   with, is not under the pointer. Disabled widgets do nothing. While a handle is pressed widgets do
+   with, and a scroll also at its view, short of its bars' strips, is not
+   under the pointer. Disabled widgets do nothing. While a handle is pressed widgets do
    nothing, and while a widget is pressed handles do nothing.
 
    bar is the scroll bar from layout_bar_at (architecture 7.10). Where the
@@ -41,8 +42,8 @@ typedef enum {
    A press on its thumb grabs it, keeping where under HUD_KEY_BAR_GRAB, and
    moving the pointer then moves the scroll's position, under
    HUD_KEY_SCROLL_X or HUD_KEY_SCROLL_Y, in proportion. A press elsewhere on
-   the bar moves the position once by the scroll's length towards the
-   pointer. Positions stay within the placed range.
+   the bar moves the position once by the length of the scroll's view
+   towards the pointer. Positions stay within the placed range.
 
    A handle's state, from the same machine, is kept on its section under
    HUD_KEY_HANDLE_STATE. Sets *active to the section whose handle is hovered
@@ -70,7 +71,7 @@ hud_handle input_topmost(const hud_placed *placed, size_t count, float x, float 
 bool input_tab(struct hud_store *store, const hud_placed *placed, size_t count, hud_handle window, bool back);
 
 /* Moves the scrolls the node is in, the innermost first, just enough that
-   it shows in each, as input_tab does. Nothing for a node not in the
+   it shows in the view of each, short of its bars, as input_tab does. Nothing for a node not in the
    placed list. */
 void input_show(struct hud_store *store, const hud_placed *placed, size_t count, hud_handle node);
 

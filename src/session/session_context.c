@@ -273,13 +273,15 @@ static int nearest_first(const void *a, const void *b)
 }
 
 /* The part of the node's rectangle that its cutting ancestors leave, which
-   may be empty. */
+   may be empty: a scroll leaves its view, short of its bars. */
 static hud_rect visible(const hud_placed *placed, size_t index)
 {
     hud_rect r = placed[index].rect;
     float right = r.x + r.width, bottom = r.y + r.height;
     for (size_t c = placed[index].clip; c != HUD_NO_CLIP; c = placed[c].clip) {
         hud_rect k = placed[c].rect;
+        k.width -= placed[c].strip[0];
+        k.height -= placed[c].strip[1];
         r.x = r.x > k.x ? r.x : k.x;
         r.y = r.y > k.y ? r.y : k.y;
         right = right < k.x + k.width ? right : k.x + k.width;

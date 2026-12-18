@@ -48,6 +48,13 @@ static bool inside(hud_rect r, float x, float y)
     return x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
 }
 
+/* Where a node's content shows: its rectangle, less a scroll's bars. */
+static hud_rect view_of(hud_placed p)
+{
+    float width = p.rect.width - p.strip[0], height = p.rect.height - p.strip[1];
+    return (hud_rect){p.rect.x, p.rect.y, width > 0 ? width : 0, height > 0 ? height : 0};
+}
+
 /* True if x, y is within the node's rounded outline. */
 static bool inside_outline(hud_placed p, float x, float y)
 {
@@ -65,14 +72,15 @@ static bool inside_outline(hud_placed p, float x, float y)
 }
 
 /* The index of the topmost node at x, y, or count if there is none. A node
-   counts only where its cutting ancestors leave it visible. */
+   counts only where its cutting ancestors leave it visible, within their
+   outlines and, for a scroll, its view. */
 static size_t topmost(const hud_placed *placed, size_t count, float x, float y)
 {
     for (size_t i = count; i-- > 0;) {
         if (!inside(placed[i].rect, x, y))
             continue;
         size_t clip = placed[i].clip;
-        while (clip != HUD_NO_CLIP && inside_outline(placed[clip], x, y))
+        while (clip != HUD_NO_CLIP && inside_outline(placed[clip], x, y) && inside(view_of(placed[clip]), x, y))
             clip = placed[clip].clip;
         if (clip == HUD_NO_CLIP)
             return i;
@@ -200,7 +208,8 @@ static bool move_to(hud_store *store, hud_placed p, int axis, float to)
 
 /* What a press or a move does on the bar of scroll p, whose state under key
    it has just followed: a press on the thumb grabs it, and one elsewhere on
-   the bar moves the content one length of the scroll towards the pointer.
+   the bar moves the content one length of the scroll's view towards the
+   pointer.
    A move while the thumb is held moves the content as far as the thumb
    goes. Releasing it lets go. */
 static void use_bar(hud_store *store, hud_placed p, hud_bar bar, uint16_t key, input_pointer event, float x,
@@ -217,7 +226,8 @@ static void use_bar(hud_store *store, hud_placed p, hud_bar bar, uint16_t key, i
             store_set(store, p.node, HUD_KEY_BAR_GRAB, hud_number(along - bar.thumb));
             return;
         }
-        float page = bar.axis ? p.rect.height : p.rect.width;
+        hud_rect view = view_of(p);
+        float page = bar.axis ? view.height : view.width;
         move_to(store, p, bar.axis, position(store, p, bar.axis) + (along < bar.thumb ? -page : page));
         return;
     }
@@ -334,11 +344,12 @@ static hud_handle next_in_tree(const hud_store *store, hud_handle window, hud_ha
 }
 
 /* Moves scroll p's position along the axis just enough that the stretch
-   from start to end shows in it, the start if both cannot. Returns how far
-   it moved. */
+   from start to end shows in its view, the start if both cannot. Returns
+   how far it moved. */
 static float bring_into_view(hud_store *store, hud_placed p, int axis, float start, float end)
 {
-    float from = axis ? p.rect.y : p.rect.x, length = axis ? p.rect.height : p.rect.width;
+    hud_rect view = view_of(p);
+    float from = axis ? view.y : view.x, length = axis ? view.height : view.width;
     float by = 0;
     if (end > from + length)
         by = end - (from + length);

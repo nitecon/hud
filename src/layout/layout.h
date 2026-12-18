@@ -53,12 +53,18 @@ void layout_free(hud_layout *layout); /* NULL is allowed */
    closed, it has no divider and, without an elevation of its own, has 8.
    While closed it has no handle.
 
-   A scroll arranges its children as a column, or as a row along x alone,
-   moved by its position, which is kept from 0 to its range: how far its
-   content, with its padding, is longer than itself. That range is placed
-   with it. Along an axis it scrolls it wants no length of its own, and
-   across one it also scrolls, its children are at least as wide as the
-   widest. It cuts what is in it at its rectangle.
+   A scroll scrolls along both axes unless its axis says otherwise. It
+   arranges its children as a column, or as a row along x alone, in its
+   view, moved by its position, which is kept from 0 to its range: how far
+   its content, with its padding, is longer than its view. That range is
+   placed with it. Along an axis it scrolls it wants no length of its own,
+   and across one it also scrolls, its children are at least as wide as the
+   widest. It shows a bar along each axis it scrolls that its content is
+   longer than its view on, unless it has bar false. Each bar takes a strip
+   10 wide along its right or bottom edge, placed as its strip, and its
+   view is the rest. A strip shortens the view across it, so may call for
+   the other bar too. It cuts what is in it at its rectangle, and short of
+   its strips.
 
    A tabs node keeps its selection on one of its tabs, under
    HUD_KEY_SELECTED: where it is on none, as when the selected tab was
@@ -152,8 +158,8 @@ bool layout_drag(const hud_layout *layout, struct hud_store *store, hud_handle s
    where nothing outside the scroll covers it. While a bar is pressed, as
    its state under HUD_KEY_BAR_STATE_X or HUD_KEY_BAR_STATE_Y says, that one
    wherever x, y is, with over set only if it is there. A scroll shows a bar
-   along each axis its content is longer on, unless it has bar false. node
-   is HUD_NO_HANDLE if there is none. */
+   along each axis as layout_arrange says, in its strip, as long as its
+   view. node is HUD_NO_HANDLE if there is none. */
 hud_bar layout_bar_at(const hud_layout *layout, float x, float y);
 
 /* What a wheel at x, y, in logical units, moves along, in the last
@@ -195,8 +201,9 @@ hud_handle layout_drop_before(const hud_layout *layout, size_t index, float x, f
 /* Draws what this module draws for node `index` of the last layout_arrange:
    for a node with an opacity below 1, the beginning of the group that fades
    it and everything in it, for a section of a dock, the divider lines where
-   it meets others, and for a panel or dock, its background, cutting itself
-   and what is in it at its outline, as a tabs node also cuts, with the
+   it meets others, and for a panel, dock or scroll, its background, cutting
+   itself and what is in it at its outline, and a scroll what is in it also
+   short of its bars' strips, as a tabs node also cuts, with the
    background of its strip, and for an accordion item that opens or closes,
    the cut of what is in it. A section that opens is cut so whatever
    its type, and an overlay of another type that is raised to 8 casts that

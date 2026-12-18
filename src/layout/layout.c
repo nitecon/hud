@@ -102,10 +102,10 @@ typedef struct {
     float weights, centre_min; /* the sum of its centre sections' shares, and of their mins */
     size_t last_centre;
     /* A scroll: the axes it scrolls along, and the bars it shows, 1 for x and 2
-       for y, its position, whether it may show bars,
+       for y, its position, its view's size, whether it may show bars,
        and whether each is hovered or pressed, and pressed. */
     unsigned scrolls, bars;
-    float offset[2];
+    float offset[2], view[2];
     bool bar, lit[2], held[2];
     /* A tabs node (architecture 7.11): the height of its strip, which moves
        along x by offset[0], its selected tab, or NO_PARENT, how wide the tabs
@@ -325,7 +325,7 @@ static void read_section(hud_layout *layout, const hud_store *store, const hud_s
    a row's for x alone, its position and its bars. */
 static void read_scroll(const hud_store *store, hud_handle node, item *it)
 {
-    int axis = (int)number(store, node, HUD_KEY_AXIS, HUD_AXIS_VERTICAL);
+    int axis = (int)number(store, node, HUD_KEY_AXIS, HUD_AXIS_BOTH);
     it->direction = axis == HUD_AXIS_HORIZONTAL ? 0 : 1;
     it->scrolls = axis == HUD_AXIS_HORIZONTAL ? 1 : axis == HUD_AXIS_BOTH ? 3 : 2;
     const hud_value *bar = store_get(store, node, HUD_KEY_BAR);
@@ -430,6 +430,7 @@ static void add(hud_layout *layout, const hud_store *store, const hud_style *sty
     placed->node = node;
     placed->clip = HUD_NO_CLIP;
     placed->range[0] = placed->range[1] = 0;
+    placed->strip[0] = placed->strip[1] = 0;
     placed->radius = styled(style, store, type, node, HUD_KEY_RADIUS, 0);
     const hud_value *focusable = store_get(store, node, HUD_KEY_FOCUSABLE);
     placed->focusable = focusable && focusable->type == HUD_VALUE_BOOL ? focusable->as.boolean
@@ -721,17 +722,37 @@ static void place_opening(item *it, hud_rect *shown)
     it->size[d] = it->open;
 }
 
-/* Works out how far a scroll's content can move along each axis it scrolls,
-   keeps its position within that, and which bars it shows: one along each
-   axis its content is longer on, unless it has bar false. */
+/* The width or height a scroll's bars take of it, along the axis: the bar
+   along the other axis takes a strip BAR_WIDTH across it. */
+static float strip_of(unsigned bars, int axis)
+{
+    return (bars >> (1 - axis)) & 1 ? BAR_WIDTH : 0;
+}
+
+/* Works out which bars a scroll shows: one along each axis it scrolls that
+   its content is longer than its view on, unless it has bar false. Each
+   bar's strip shortens the view across it, so may call for the other bar.
+   Bars are only added, so this settles within three passes: none, one and
+   both. Then works out its view, which is its size less its bars' strips,
+   how far its content can move along each axis, and keeps its position
+   within that. */
 static void fit_scroll(item *it, hud_placed *placed)
 {
+    for (int pass = 0; pass < 3 && it->bar; pass++) {
+        unsigned need = 0;
+        for (int a = 0; a < 2; a++)
+            if ((it->scrolls >> a) & 1 && it->content[a] + 2 * it->padding > it->size[a] - strip_of(it->bars, a))
+                need |= 1u << a;
+        if (need == it->bars)
+            break;
+        it->bars = need;
+    }
     for (int a = 0; a < 2; a++) {
-        float range = (it->scrolls >> a) & 1 ? max_of(0, it->content[a] + 2 * it->padding - it->size[a]) : 0;
+        placed->strip[a] = strip_of(it->bars, a);
+        it->view[a] = max_of(0, it->size[a] - placed->strip[a]);
+        float range = (it->scrolls >> a) & 1 ? max_of(0, it->content[a] + 2 * it->padding - it->view[a]) : 0;
         placed->range[a] = range;
         it->offset[a] = max_of(0, min_of(it->offset[a], range));
-        if (range > 0 && it->bar)
-            it->bars |= 1u << a;
     }
 }
 
@@ -787,7 +808,7 @@ static void place(hud_layout *layout, size_t count, const float area_pos[2], con
                 size[a] = area_size[a];
                 continue;
             }
-            float inner = max_of(0, p->size[a] - 2 * p->padding);
+            float inner = max_of(0, (p->scrolls ? p->view[a] : p->size[a]) - 2 * p->padding);
             if (p->canvas) {
                 size[a] = it->natural[a];
                 pos[a] = p->pos[a] + p->padding + it->at[a];
@@ -978,13 +999,22 @@ static bool inside(hud_rect r, float x, float y)
     return x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
 }
 
-/* The index of the topmost node at x, y, within what cuts it, or the count
-   if there is none. */
+/* Where a node's content shows: its rectangle, less a scroll's bars. */
+static hud_rect view_of(const hud_placed *p)
+{
+    return (hud_rect){p->rect.x, p->rect.y, max_of(0, p->rect.width - p->strip[0]),
+                      max_of(0, p->rect.height - p->strip[1])};
+}
+
+/* The index of the topmost node at x, y, within what cuts it, and within
+   the view of a scroll that does, or the count if there is none. */
 static size_t top_at(const hud_layout *layout, float x, float y)
 {
     for (size_t k = layout->count; k-- > 0;) {
-        size_t clip = k;
-        while (clip != HUD_NO_CLIP && inside(layout->placed[clip].rect, x, y))
+        if (!inside(layout->placed[k].rect, x, y))
+            continue;
+        size_t clip = layout->placed[k].clip;
+        while (clip != HUD_NO_CLIP && inside(view_of(&layout->placed[clip]), x, y))
             clip = layout->placed[clip].clip;
         if (clip == HUD_NO_CLIP)
             return k;
@@ -1096,20 +1126,19 @@ void layout_restore(const hud_layout *layout, hud_store *store, hud_handle secti
 
 /* Bars */
 
-/* Where the bar of scroll i along the axis is, if it shows one: along its
-   right or bottom edge, BAR_WIDTH wide and short of the corner when it
-   shows both. Sets *bar to it, and *out to its thumb, which keeps
-   BAR_INSET from the bar's sides. */
+/* Where the bar of scroll i along the axis is, if it shows one: its strip
+   along its right or bottom edge, BAR_WIDTH wide and as long as its view,
+   so short of the corner when it shows both. Sets *bar to it, and *out to
+   its thumb, which keeps BAR_INSET from the bar's sides. */
 static bool bar_of(const hud_layout *layout, size_t i, int axis, hud_rect *bar, hud_bar *out)
 {
     const item *it = &layout->items[i];
     if (!(it->bars >> axis & 1))
         return false;
-    hud_rect r = layout->placed[i].rect;
-    float corner = it->bars == 3 ? BAR_WIDTH : 0;
-    *bar = axis ? (hud_rect){r.x + r.width - BAR_WIDTH, r.y, BAR_WIDTH, max_of(0, r.height - corner)}
-                : (hud_rect){r.x, r.y + r.height - BAR_WIDTH, max_of(0, r.width - corner), BAR_WIDTH};
-    float view = axis ? r.height : r.width, range = layout->placed[i].range[axis];
+    hud_rect r = layout->placed[i].rect, v = view_of(&layout->placed[i]);
+    *bar = axis ? (hud_rect){v.x + v.width, r.y, BAR_WIDTH, v.height}
+                : (hud_rect){r.x, v.y + v.height, v.width, BAR_WIDTH};
+    float view = axis ? v.height : v.width, range = layout->placed[i].range[axis];
     float start = (axis ? bar->y : bar->x) + BAR_INSET;
     float length = max_of(0, (axis ? bar->height : bar->width) - 2 * BAR_INSET);
     float thumb = min_of(length, max_of(BAR_MIN_THUMB, length * view / (view + range)));
@@ -1390,9 +1419,16 @@ void layout_draw(const hud_layout *layout, const hud_store *store, const hud_sty
         strip.rect.height = min_of(it->strip, strip.rect.height);
         primitives_draw_cut(store, style, type, paint, *placed, 0);
         primitives_draw_box(store, style, type, paint, strip);
-    } else if (it->cuts)
+    } else if (it->cuts) {
         primitives_draw_cutting_box(store, style, type, paint, *placed, it->elevation);
-    else if (it->opens)
+        /* A scroll's content is cut short of its bars' strips. */
+        if (it->bars) {
+            hud_placed view = *placed;
+            view.rect = view_of(placed);
+            view.radius = 0;
+            primitives_draw_cut(store, style, type, paint, view, 0);
+        }
+    } else if (it->opens)
         primitives_draw_cut(store, style, type, paint, *placed, it->lifted ? it->elevation : 0);
 }
 

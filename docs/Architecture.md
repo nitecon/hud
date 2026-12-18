@@ -642,22 +642,22 @@ Names starting with `hud.` are reserved for kinds that hud defines. A source may
 
 ### 7.10 Scrolling
 
-A `scroll` shows content that is larger than itself. It cuts what is outside its own rectangle, and the user moves the content with the wheel, a trackpad or the bar.
+A `scroll` shows content that is larger than itself. It cuts what is outside its view, and the user moves the content with the wheel, a trackpad or the bar.
 
 ```json
-{"type":"scroll","id":"files","axis":"vertical","grow":1,"children":[]}
+{"type":"scroll","id":"files","grow":1,"children":[]}
 ```
 
 - **Content:** its children are arranged as in a `column`, or as in a `row` when `axis` is `"horizontal"`. `padding` and `gap` are 0 unless set.
-- **Axis:** `"vertical"`, the default, `"horizontal"` or `"both"`. Along an axis it scrolls, the content gets the length it wants. Along the other, it gets the scroll's own.
+- **Axis:** `"both"`, the default, `"vertical"` or `"horizontal"`. Along an axis it scrolls, the content gets the length it wants. Along the other, it gets the view's. With `"both"`, each child is at least as wide as the view and as the widest child, so a row's background reaches across all the content. A scroll whose content fits one way looks just like one that scrolls only the other way.
 - **Size:** along an axis it scrolls, a `scroll` wants no length of its own, so it needs a `width` or `height`, or a `grow`, like a spacer. Otherwise it fits its content.
-- **Position:** how far the content has moved, in logical units, from 0 to the content's length less the scroll's. hud keeps it within that range whenever the content or the scroll changes size.
+- **Position:** how far the content has moved, in logical units, from 0 to the content's length less the view's. hud keeps it within that range whenever the content or the scroll changes size.
 
 **Who owns the position.** It is interaction state, like a section's dragged size ([§7.7](#77-resizing-sections)). `state.get` returns it as `scroll`, `{"x","y"}`, under the node's ID. The host moves it by setting `scroll` on the node, `{"x","y"}` with either left out to leave it as it is, each from 0 to 1000000 like any size, in `view.set` or a patch, and other patches leave it alone. A value past the end means the end, so a large `y` shows the newest line of a log or conversation.
 
 **Wheel and trackpad.** The movement goes to the innermost `scroll` under the pointer that can still move that way, and otherwise to the next one out. With Shift, a wheel scrolls sideways. hud moves the content itself on the next frame, without the host. A wheel step is 3 lines of the default text size. A trackpad's movement is used as it is given. Over a bar, the wheel scrolls along that bar, so the wheel over the bottom bar scrolls sideways without Shift.
 
-**The bar.** A `scroll` whose content is longer than itself shows a bar along that edge. It lies over the content and takes no space, so content does not move when it appears. The thumb's length shows how much of the content is in view. Dragging the thumb moves the content, and a press on the rest of the bar moves it by one length of the scroll towards the pointer. The thumb is drawn in the colour text has there, faintly, and more strongly while the pointer is on the bar, so it shows on any background that text does. `"bar": false` hides it.
+**The bar.** A `scroll` shows a bar along each axis it scrolls where its content is longer than its view. The view is the scroll less its bars: each bar has its own strip, 10 wide, along the right or bottom edge, between the scroll's padding and its edge, and content is never arranged or drawn under it. So the content narrows by the strip when a bar appears, and a strip that shortens the view may call for the other bar too. Where both show, the corner between them is left empty. The thumb's length shows how much of the content is in view. Dragging the thumb moves the content, and a press on the rest of the bar moves it by one length of the view towards the pointer. The thumb is drawn in the colour text has there, faintly, and more strongly while the pointer is on the bar, so it shows on any background that text does. `"bar": false` hides it and takes no strip, and the content still moves with the wheel and the host.
 
 **Not yet:** scrolling with keys comes with the other keys, scrolling near the edges during a drag ([§7.9](#79-drag-and-drop)) and the `scroll` event come with lists.
 
@@ -706,7 +706,7 @@ Three controls that most applications need and that must respond without the hos
 - **Filling in later:** an item with `"expandable": true` shows the arrow while it holds nothing. When the user opens it, the host adds its items in answer to `open_changed`, so a deep folder tree is only sent as far as it has been opened.
 - **Selecting:** a click on a row selects it, with the `selected` event, `{"type":"selected","node":"files","selected":"main.c"}`, but not one on its arrow or on a widget in it. `activated`, `{"type":"activated","node":"files","item":"main.c"}`, is sent for a double press on a row that cannot open, and for Enter on one: opening a file, for example. The first press of a double press still selects. One item is selected at a time, at any depth, or none: unlike tabs, nothing is selected until the user or the host selects it, and `selected` may be null. A selected item that is removed or moved out of the tree leaves none, and one hidden in a closed item moves to the outermost closed item, which shows. No event is sent for either. A disabled item cannot be selected, opened or activated by the user.
 - **Keys:** Up and Down move the selection through the rows that show, passing over disabled rows and stopping at the ends, and from none Down goes to the first row and Up to the last. Right opens an item, or goes to its first item. Left closes it, or goes to the item that holds it. Home and End go to the first and last row. Enter opens or closes an item that can open, and activates one that cannot. Space does nothing. The focus ring is around the selected row, or around the tree when none is.
-- **Scrolling:** a tree is as tall as its open rows. Put it in a `scroll` ([§7.10](#710-scrolling)), which moves to show the selection when a key moves it.
+- **Scrolling:** a tree is as tall as its open rows, and as wide as its longest. Put it in a `scroll` ([§7.10](#710-scrolling)), which moves to show the selection when a key moves it, and whose bottom bar reaches a row too long to fit.
 - **Size:** only the rows of open items are arranged. A tree is not virtualised, so tens of thousands of rows open at once will be slow. That is what `list` is for.
 
 **Accordions.** `accordion` stacks `accordion_item` children, each a title that opens and closes what is under it.

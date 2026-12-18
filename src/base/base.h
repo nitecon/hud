@@ -231,7 +231,10 @@ typedef struct {
    range is how far a scroll's content can move along x and y, and 0 for
    any other node (architecture 7.10). focusable: it can have the keyboard
    focus now, as its type or its focusable says, and is not disabled
-   (architecture 8.3). */
+   (architecture 8.3). strip is how much a scroll's bars take of its
+   rectangle: the width of the one along its right edge and the height of
+   the one along its bottom, 0 where it shows none and for any other node.
+   Its content shows in the rest, its view, and is cut to that. */
 typedef struct {
     hud_handle node;
     hud_rect rect;
@@ -240,6 +243,7 @@ typedef struct {
     uint32_t color;
     float range[2];
     bool focusable;
+    float strip[2];
 } hud_placed;
 
 /* A scroll's bar along an axis, 0 for x and 1 for y, in logical units on
