@@ -91,10 +91,15 @@ typedef enum {
     HUD_KEY_FONT,         /* a text's or heading's font */
     HUD_KEY_FOCUSABLE,    /* any node's: whether it can have the keyboard focus, if not as its type says */
     HUD_KEY_ON_CONTEXT_CHANGED, /* a window's: true when the host asked for context_changed */
-    HUD_KEY_SELECTED,     /* a control's selected item, as a handle, set by the host and kept by layout and
-                             widgets (architecture 7.11) */
+    HUD_KEY_SELECTED,     /* a control's selected item, as a handle, HUD_NO_HANDLE for none, set by the
+                             host and kept by layout and widgets (architecture 7.11); an accordion's is
+                             the item the keys are on */
     HUD_KEY_CLOSABLE,     /* a tab's */
     HUD_KEY_ON_SELECTED, HUD_KEY_ON_CLOSE,
+    HUD_KEY_SINGLE,       /* an accordion's: true when opening one item closes the others */
+    HUD_KEY_INDENT,       /* a tree's: how far each level is set in */
+    HUD_KEY_EXPANDABLE,   /* a tree item's: true when it can open while it holds no items */
+    HUD_KEY_ON_ACTIVATED,
     /* Internal: never set or read by the host. */
     HUD_KEY_WIDGET_STATE, /* kept by input */
     HUD_KEY_WIDGET_PART,  /* kept by widgets: the part of a widget hovered or pressed */
@@ -105,8 +110,8 @@ typedef enum {
                              share of the centre, against 1 for those without one */
     HUD_KEY_RESIZED_ASKED, /* kept by session: on a window, true once a node in it asked for resized */
     HUD_KEY_OPEN_USER_SIZE, /* kept by layout: a section's open size from its handle */
-    HUD_KEY_OPENING,      /* kept by layout and app: while a section opens or closes, how open it shows,
-                             from 0 for closed to 1 for open */
+    HUD_KEY_OPENING,      /* kept by layout and app: while a section or an accordion item opens or
+                             closes, how open it shows, from 0 for closed to 1 for open */
     HUD_KEY_BAR_STATE_X,  /* kept by input: a scroll's bar along x, as HUD_KEY_WIDGET_STATE; no value means normal */
     HUD_KEY_BAR_STATE_Y,  /* and along y */
     HUD_KEY_BAR_GRAB,     /* kept by input: while a scroll's thumb is held, how far along it it was pressed */
@@ -156,8 +161,9 @@ typedef enum {
                                HUD_KEY_SCROLL_Y; a member left out leaves its key alone */
     HUD_PROPERTY_FONT,      /* a built-in font, given by name, "hud.sans" or "hud.mono", kept as
                                0 or 1, its text_font (architecture 8.2) */
-    HUD_PROPERTY_ITEM       /* the ID of one of the node's items, such as a tab of a tabs, or null, kept as
-                               the item's handle */
+    HUD_PROPERTY_ITEM       /* the ID of one of the node's items, such as a tab of a tabs or an item of a
+                               tree at any depth, or null, kept as the item's handle, HUD_NO_HANDLE for
+                               null */
 } hud_property_kind;
 
 /* The kind of files dropped from another program (architecture 7.9). */

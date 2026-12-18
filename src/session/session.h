@@ -85,14 +85,18 @@ hud_str session_click(hud_session *session, hud_handle node);
    dragging is true while the user holds a section's handle. */
 hud_str session_resized(hud_session *session, hud_handle node, float width, float height, bool dragging);
 
-/* The user opened or closed the section, if it asked for open_changed
-   events. */
+/* The user opened or closed the section or item, if it asked for
+   open_changed events. */
 hud_str session_open_changed(hud_session *session, hud_handle node, bool open);
 
-/* The user changed the selection of the control, a tabs node, if it asked
+/* The user changed the selection of the control, a tabs or tree node, if it asked
    for selected events: names its selected item, under HUD_KEY_SELECTED, by
    ID, or null if it has none or the item has no ID. */
 hud_str session_selected(hud_session *session, hud_handle control);
+
+/* The user activated the item of the tree, if it asked for activated
+   events: names the item by ID, or null if it has none. */
+hud_str session_activated(hud_session *session, hud_handle tree, hud_handle item);
 
 /* The user asked to close the tab, if its tabs node asked for close events:
    names the tab by ID, or null if it has none. hud changes nothing. */

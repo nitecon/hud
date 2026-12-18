@@ -10,6 +10,10 @@ static const hud_type *const types[] = {
     &widgets_window_buttons_type,
     &widgets_tabs_type,
     &widgets_tab_type,
+    &widgets_accordion_type,
+    &widgets_accordion_item_type,
+    &widgets_tree_type,
+    &widgets_tree_item_type,
 };
 
 /* window_buttons: three parts of PART_WIDTH by HEIGHT, as on Windows, each
@@ -30,11 +34,17 @@ static const hud_type *const types[] = {
 /* Kept under HUD_KEY_WIDGET_PART: the part, with this flag while pressed. */
 #define PRESSED_PART 4
 
-/* A tab's icon and close mark are ICON square, and its parts are kept as
-   window_buttons' are. */
+/* A tab's icon and close mark, and the arrow of an accordion item or a
+   tree item, are ICON square, and the parts of a tab and of a tree item's
+   row are kept as window_buttons' are. A tree is set in by INDENT for each
+   level unless it has an indent. */
 #define ICON 16
 #define CLOSE_MARK "hud.close"
+#define CLOSED_ARROW "hud.chevron-right"
+#define OPEN_ARROW "hud.chevron-down"
+#define INDENT 16
 enum { TAB_TITLE = 1, TAB_CLOSE_MARK };
+enum { ROW = 1, ROW_ARROW };
 
 const hud_type *widgets_type(hud_str name)
 {
@@ -70,11 +80,46 @@ static hud_str string_of(const hud_store *store, hud_handle node, uint16_t key)
     return value && value->type == HUD_VALUE_STRING ? value->as.string : (hud_str){"", 0};
 }
 
-/* A tab's padding or gap, from its style, or its type's default. */
-static float spacing(const hud_style *style, const hud_store *store, hud_handle node, uint16_t key)
+/* A node's padding or gap, from its style, or its type's default. */
+static float spacing(const hud_style *style, const hud_store *store, const hud_type *type, hud_handle node,
+                     uint16_t key)
 {
-    hud_value value = style_get(style, store, &widgets_tab_type, node, key);
-    return value.type == HUD_VALUE_NUMBER ? (float)value.as.number : (float)HUD_DEFAULT_SPACING;
+    hud_value value = style_get(style, store, type, node, key);
+    return value.type == HUD_VALUE_NUMBER ? (float)value.as.number : key == HUD_KEY_GAP ? type->gap : type->padding;
+}
+
+static bool is_row(const hud_store *store, hud_handle node)
+{
+    return store_type(store, node) == widgets_tree_item_type.id;
+}
+
+/* Whether a tree item can open, and so shows its arrow: it holds items or
+   has expandable true. */
+static bool can_open(const hud_store *store, hud_handle item)
+{
+    if (is_true(store, item, HUD_KEY_EXPANDABLE))
+        return true;
+    for (hud_handle c = store_first_child(store, item); store_exists(store, c); c = store_next_sibling(store, c))
+        if (is_row(store, c))
+            return true;
+    return false;
+}
+
+/* How far a tree item's arrow is set in from its row's padding: its depth,
+   the number of items it is in, by its tree's indent. */
+static float indent_of(const hud_store *store, hud_handle item)
+{
+    float depth = 0;
+    hud_handle up = store_parent(store, item);
+    for (; is_row(store, up); up = store_parent(store, up))
+        depth++;
+    const hud_value *indent = store_get(store, up, HUD_KEY_INDENT);
+    return depth * (indent && indent->type == HUD_VALUE_NUMBER ? (float)indent->as.number : INDENT);
+}
+
+static const hud_type *title_type(const hud_store *store, hud_handle node)
+{
+    return store_type(store, node) == widgets_tab_type.id ? &widgets_tab_type : &widgets_accordion_item_type;
 }
 
 /* For window_buttons in a window whose buttons the system draws, the width
@@ -87,26 +132,22 @@ static float system_buttons(const hud_store *store, hud_handle node)
     return value && value->type == HUD_VALUE_NUMBER ? (float)value->as.number : 0;
 }
 
-/* The size of a tab's title, with its padding. */
-static void measure_tab(const hud_store *store, const hud_style *style, struct text_engine *engine, hud_handle node,
-                        float *width, float *height)
+/* The size of a tab's or an accordion item's title, with its padding:
+   its text and its icons, ICON square, apart by its gap. */
+static void measure_title(const hud_store *store, const hud_style *style, struct text_engine *engine,
+                          hud_handle node, int icons, float *width, float *height)
 {
-    float padding = spacing(style, store, node, HUD_KEY_PADDING), gap = spacing(style, store, node, HUD_KEY_GAP);
+    const hud_type *type = title_type(store, node);
+    float padding = spacing(style, store, type, node, HUD_KEY_PADDING);
+    float gap = spacing(style, store, type, node, HUD_KEY_GAP);
     hud_str title = string_of(store, node, HUD_KEY_TITLE);
-    float w, h, parts = 0;
+    float w, h, parts = (float)icons;
     primitives_measure_text(engine, title, &w, &h);
     if (!title.len)
         w = 0;
     else
         parts++;
-    if (string_of(store, node, HUD_KEY_IMAGE).len) {
-        w += ICON;
-        parts++;
-    }
-    if (is_true(store, node, HUD_KEY_CLOSABLE)) {
-        w += ICON;
-        parts++;
-    }
+    w += ICON * (float)icons;
     *width = w + (parts > 1 ? gap * (parts - 1) : 0) + 2 * padding;
     *height = (h > ICON ? h : ICON) + 2 * padding;
 }
@@ -115,7 +156,17 @@ void widgets_measure(const hud_store *store, const hud_style *style, struct text
                      float *width, float *height)
 {
     if (store_type(store, node) == widgets_tab_type.id) {
-        measure_tab(store, style, engine, node, width, height);
+        int icons = (string_of(store, node, HUD_KEY_IMAGE).len ? 1 : 0) + (is_true(store, node, HUD_KEY_CLOSABLE) ? 1 : 0);
+        measure_title(store, style, engine, node, icons, width, height);
+        return;
+    }
+    if (store_type(store, node) == widgets_accordion_item_type.id) {
+        measure_title(store, style, engine, node, 1, width, height);
+        return;
+    }
+    if (is_row(store, node)) {
+        *width = indent_of(store, node) + ICON;
+        *height = ICON;
         return;
     }
     bool buttons = store_type(store, node) == widgets_window_buttons_type.id;
@@ -147,8 +198,21 @@ static int tab_part_at(const hud_store *store, const hud_style *style, hud_place
     hud_rect r = placed.rect;
     if (!(x >= r.x && y >= r.y) || !(x < r.x + r.width && y < r.y + r.height))
         return 0;
-    float mark = r.x + r.width - spacing(style, store, placed.node, HUD_KEY_PADDING) - ICON;
+    float mark = r.x + r.width - spacing(style, store, &widgets_tab_type, placed.node, HUD_KEY_PADDING) - ICON;
     return is_true(store, placed.node, HUD_KEY_CLOSABLE) && x >= mark ? TAB_CLOSE_MARK : TAB_TITLE;
+}
+
+/* The part of a tree item's row at x, y, within its place: its arrow, as
+   wide as it is, from the top to the bottom of the row, if it can open, or
+   else the row. 0 outside it. */
+static int row_part_at(const hud_store *store, const hud_style *style, hud_placed placed, float x, float y)
+{
+    hud_rect r = placed.rect;
+    if (!(x >= r.x && y >= r.y) || !(x < r.x + r.width && y < r.y + r.height))
+        return 0;
+    float arrow = r.x + spacing(style, store, &widgets_tree_item_type, placed.node, HUD_KEY_PADDING) +
+                  indent_of(store, placed.node);
+    return can_open(store, placed.node) && x >= arrow && x < arrow + ICON ? ROW_ARROW : ROW;
 }
 
 /* Selects the item in its control. Returns false if it was selected. */
@@ -167,21 +231,30 @@ widgets_part widgets_pointer(hud_store *store, const hud_style *style, const hud
     widgets_part result = WIDGETS_NO_PART;
     for (size_t i = 0; i < count; i++) {
         hud_handle node = placed[i].node;
+        /* An accordion item has no parts. */
+        if (store_type(store, node) == widgets_accordion_item_type.id && hud_handle_equal(node, clicked)) {
+            select_item(store, store_parent(store, node), node);
+            result = WIDGETS_OPEN;
+        }
         bool buttons = store_type(store, node) == widgets_window_buttons_type.id && system_buttons(store, node) == 0;
-        bool tab = store_type(store, node) == widgets_tab_type.id;
-        if (!buttons && !tab)
+        bool tab = store_type(store, node) == widgets_tab_type.id, row = is_row(store, node);
+        if (!buttons && !tab && !row)
             continue;
         int kept = number(store, node, HUD_KEY_WIDGET_PART), state = number(store, node, HUD_KEY_WIDGET_STATE);
-        int at = buttons ? (int)widgets_part_at(store, placed[i], x, y) : tab_part_at(store, style, placed[i], x, y);
+        int at = buttons ? (int)widgets_part_at(store, placed[i], x, y)
+                 : tab   ? tab_part_at(store, style, placed[i], x, y)
+                         : row_part_at(store, style, placed[i], x, y);
         int part = 0;
         /* A press keeps the part it began on, and is a click only if it
            ends there too. */
         if (hud_handle_equal(node, clicked) && kept == (at | PRESSED_PART)) {
             if (buttons)
                 result = (widgets_part)at;
-            else if (at == TAB_CLOSE_MARK)
+            else if (tab && at == TAB_CLOSE_MARK)
                 result = WIDGETS_CLOSE_TAB;
-            else if (select_item(store, store_parent(store, node), node))
+            else if (row && at == ROW_ARROW)
+                result = WIDGETS_OPEN;
+            else if (select_item(store, widgets_control(store, node), node))
                 result = WIDGETS_SELECT;
         }
         if (state == WIDGET_PRESSED)
@@ -201,29 +274,153 @@ widgets_part widgets_middle(const hud_store *store, hud_handle node)
                : WIDGETS_NO_PART;
 }
 
-bool widgets_select(hud_store *store, hud_handle node, widgets_move move)
+widgets_part widgets_double(const hud_store *store, hud_handle node)
 {
-    if (store_type(store, node) != widgets_tabs_type.id)
-        return false;
-    const hud_value *selected = store_get(store, node, HUD_KEY_SELECTED);
-    hud_handle current = selected && selected->type == HUD_VALUE_HANDLE ? selected->as.handle : HUD_NO_HANDLE;
-    /* Whether the selected tab has been passed, in order. */
+    if (!is_row(store, node) || is_true(store, node, HUD_KEY_DISABLED) ||
+        number(store, node, HUD_KEY_WIDGET_PART) != (ROW | PRESSED_PART))
+        return WIDGETS_NO_PART;
+    return can_open(store, node) ? WIDGETS_OPEN : WIDGETS_ACTIVATE;
+}
+
+/* The first tree item among node and the siblings after it. */
+static hud_handle row_from(const hud_store *store, hud_handle node)
+{
+    while (store_exists(store, node) && !is_row(store, node))
+        node = store_next_sibling(store, node);
+    return node;
+}
+
+/* The item of a control after `item`, in the order its keys move through
+   them, or its first for the control itself: for a tree, the rows that
+   show, in the order of the tree. HUD_NO_HANDLE after the last. */
+static hud_handle next_item(const hud_store *store, hud_handle control, hud_handle item)
+{
+    if (store_type(store, control) != widgets_tree_type.id)
+        return hud_handle_equal(item, control) ? store_first_child(store, control) : store_next_sibling(store, item);
+    bool inside = hud_handle_equal(item, control) || is_true(store, item, HUD_KEY_OPEN);
+    hud_handle next = inside ? row_from(store, store_first_child(store, item)) : HUD_NO_HANDLE;
+    while (!store_exists(store, next) && store_exists(store, item) && !hud_handle_equal(item, control)) {
+        next = row_from(store, store_next_sibling(store, item));
+        item = store_parent(store, item);
+    }
+    return next;
+}
+
+static hud_handle selected_of(const hud_store *store, hud_handle control)
+{
+    const hud_value *selected = store_get(store, control, HUD_KEY_SELECTED);
+    return selected && selected->type == HUD_VALUE_HANDLE ? selected->as.handle : HUD_NO_HANDLE;
+}
+
+/* The moves of a control's selection. */
+enum { PREVIOUS, NEXT, FIRST, LAST };
+
+/* Moves the control's selection: to the item before or after the selected
+   one, without wrapping, or the first or the last, leaving out disabled
+   items. Returns true if it changed. */
+static bool select_by(hud_store *store, hud_handle control, int move)
+{
+    hud_handle current = selected_of(store, control);
+    /* A tree may have none, from which Down goes to the first and Up to the
+       last. */
+    if (!store_exists(store, current) && store_type(store, control) == widgets_tree_type.id)
+        move = move == NEXT ? FIRST : move == PREVIOUS ? LAST : move;
+    /* Whether the selected item has been passed, in order. */
     bool passed = false;
     hud_handle found = HUD_NO_HANDLE;
-    for (hud_handle c = store_first_child(store, node); store_exists(store, c); c = store_next_sibling(store, c)) {
+    for (hud_handle c = next_item(store, control, control); store_exists(store, c); c = next_item(store, control, c)) {
         bool here = hud_handle_equal(c, current);
         passed = passed || here;
-        if (is_true(store, c, HUD_KEY_DISABLED) || (here && (move == WIDGETS_PREVIOUS || move == WIDGETS_NEXT)))
+        if (is_true(store, c, HUD_KEY_DISABLED) || (here && (move == PREVIOUS || move == NEXT)))
             continue;
-        if (move == WIDGETS_LAST || (move == WIDGETS_PREVIOUS && !passed))
+        if (move == LAST || (move == PREVIOUS && !passed))
             found = c;
-        else if (!store_exists(store, found) && (move == WIDGETS_FIRST || (move == WIDGETS_NEXT && passed)))
+        else if (!store_exists(store, found) && (move == FIRST || (move == NEXT && passed)))
             found = c;
     }
     /* Before or after a selection that is not among them is nowhere. */
-    if (!passed && (move == WIDGETS_PREVIOUS || move == WIDGETS_NEXT))
+    if (!passed && (move == PREVIOUS || move == NEXT))
         return false;
-    return store_exists(store, found) && select_item(store, node, found);
+    return store_exists(store, found) && select_item(store, control, found);
+}
+
+widgets_part widgets_key(hud_store *store, hud_handle node, widgets_key_code key, hud_handle *item)
+{
+    *item = HUD_NO_HANDLE;
+    uint16_t type = store_type(store, node);
+    bool tabs = type == widgets_tabs_type.id, accordion = type == widgets_accordion_type.id;
+    bool tree = type == widgets_tree_type.id;
+    if (!tabs && !accordion && !tree)
+        return WIDGETS_NO_PART;
+    int move = -1;
+    if (key == WIDGETS_KEY_HOME || key == WIDGETS_KEY_END)
+        move = key == WIDGETS_KEY_HOME ? FIRST : LAST;
+    else if (key == (tabs ? WIDGETS_KEY_LEFT : WIDGETS_KEY_UP))
+        move = PREVIOUS;
+    else if (key == (tabs ? WIDGETS_KEY_RIGHT : WIDGETS_KEY_DOWN))
+        move = NEXT;
+    if (move >= 0) {
+        if (!select_by(store, node, move))
+            return WIDGETS_NO_PART;
+        *item = selected_of(store, node);
+        return WIDGETS_SELECT;
+    }
+    hud_handle current = selected_of(store, node);
+    if (!hud_handle_equal(widgets_control(store, current), node))
+        return WIDGETS_NO_PART;
+    bool off = is_true(store, current, HUD_KEY_DISABLED), open = is_true(store, current, HUD_KEY_OPEN);
+    if (accordion && (key == WIDGETS_KEY_ENTER || key == WIDGETS_KEY_SPACE) && !off) {
+        *item = current;
+        return WIDGETS_OPEN;
+    }
+    if (!tree)
+        return WIDGETS_NO_PART;
+    /* Right opens, or goes in to the first item, and Left closes, or goes
+       out to the item that holds it. Enter opens or closes, or activates. */
+    bool opens = !off && can_open(store, current);
+    hud_handle to = HUD_NO_HANDLE;
+    if ((key == WIDGETS_KEY_RIGHT && opens && !open) || (key == WIDGETS_KEY_LEFT && opens && open) ||
+        (key == WIDGETS_KEY_ENTER && opens)) {
+        *item = current;
+        return WIDGETS_OPEN;
+    }
+    if (key == WIDGETS_KEY_ENTER && !off) {
+        *item = current;
+        return WIDGETS_ACTIVATE;
+    }
+    if (key == WIDGETS_KEY_RIGHT && open)
+        to = row_from(store, store_first_child(store, current));
+    if (key == WIDGETS_KEY_LEFT)
+        to = store_parent(store, current);
+    if (!is_row(store, to) || is_true(store, to, HUD_KEY_DISABLED))
+        return WIDGETS_NO_PART;
+    select_item(store, node, to);
+    *item = to;
+    return WIDGETS_SELECT;
+}
+
+hud_handle widgets_control(const hud_store *store, hud_handle item)
+{
+    uint16_t type = store_type(store, item);
+    if (type != widgets_tab_type.id && type != widgets_accordion_item_type.id && type != widgets_tree_item_type.id)
+        return HUD_NO_HANDLE;
+    /* Tree items are in each other, up to their tree. */
+    hud_handle up = store_parent(store, item);
+    while (store_type(store, up) == type)
+        up = store_parent(store, up);
+    return up;
+}
+
+hud_handle widgets_single(const hud_store *store, hud_handle item)
+{
+    hud_handle accordion = store_parent(store, item);
+    if (store_type(store, item) != widgets_accordion_item_type.id || !is_true(store, item, HUD_KEY_OPEN) ||
+        !is_true(store, accordion, HUD_KEY_SINGLE))
+        return HUD_NO_HANDLE;
+    for (hud_handle c = store_first_child(store, accordion); store_exists(store, c); c = store_next_sibling(store, c))
+        if (!hud_handle_equal(c, item) && is_true(store, c, HUD_KEY_OPEN))
+            return c;
+    return HUD_NO_HANDLE;
 }
 
 /* Draws the symbol of a part, centred at x, y, with lines line thick. */
@@ -286,18 +483,20 @@ static bool draw_window_buttons(const hud_store *store, struct hud_paint *paint,
     return complete;
 }
 
-/* Draws a tab: its box, and its title in the placed color, its close mark
-   only while it is selected, hovered or pressed. */
-static bool draw_tab(const hud_store *store, const hud_style *style, struct hud_paint *paint,
-                     struct text_engine *engine, struct image_library *images, hud_placed placed)
+/* Draws a tab or an accordion item: its box, and its title in the placed
+   color, after its icon, if it has one, and before its close mark, if
+   that shows. */
+static bool draw_title(const hud_store *store, const hud_style *style, struct hud_paint *paint,
+                       struct text_engine *engine, struct image_library *images, hud_placed placed, hud_str icon,
+                       bool closable, bool mark)
 {
     hud_handle node = placed.node;
+    const hud_type *type = title_type(store, node);
     hud_rect r = placed.rect;
-    float padding = spacing(style, store, node, HUD_KEY_PADDING), gap = spacing(style, store, node, HUD_KEY_GAP);
+    float padding = spacing(style, store, type, node, HUD_KEY_PADDING), gap = spacing(style, store, type, node, HUD_KEY_GAP);
     float x = r.x + padding, middle = r.y + r.height / 2;
-    bool closable = is_true(store, node, HUD_KEY_CLOSABLE);
-    primitives_draw_box(store, style, &widgets_tab_type, paint, placed);
-    hud_str icon = string_of(store, node, HUD_KEY_IMAGE), title = string_of(store, node, HUD_KEY_TITLE);
+    primitives_draw_box(store, style, type, paint, placed);
+    hud_str title = string_of(store, node, HUD_KEY_TITLE);
     if (icon.len) {
         primitives_draw_icon(paint, images, (hud_rect){x, middle - ICON / 2.0f, ICON, ICON}, icon, placed.color);
         x += ICON + gap;
@@ -310,12 +509,24 @@ static bool draw_tab(const hud_store *store, const hud_style *style, struct hud_
             width = end - x > 0 ? end - x : 0;
         complete = primitives_draw_text(paint, engine, (hud_rect){x, r.y, width, r.height}, title, placed.color);
     }
-    int state = number(store, node, HUD_KEY_WIDGET_STATE);
-    if (closable && (is_true(store, node, HUD_KEY_SELECTED_MARK) || state == WIDGET_HOVERED || state == WIDGET_PRESSED))
+    if (mark)
         primitives_draw_icon(paint, images,
                              (hud_rect){r.x + r.width - padding - ICON, middle - ICON / 2.0f, ICON, ICON},
                              HUD_STR(CLOSE_MARK), placed.color);
     return complete;
+}
+
+/* A tab's close mark shows only while it is selected, hovered or pressed. */
+static bool draw_tab(const hud_store *store, const hud_style *style, struct hud_paint *paint,
+                     struct text_engine *engine, struct image_library *images, hud_placed placed)
+{
+    hud_handle node = placed.node;
+    bool closable = is_true(store, node, HUD_KEY_CLOSABLE);
+    int state = number(store, node, HUD_KEY_WIDGET_STATE);
+    bool mark = closable && (is_true(store, node, HUD_KEY_SELECTED_MARK) || state == WIDGET_HOVERED ||
+                             state == WIDGET_PRESSED);
+    return draw_title(store, style, paint, engine, images, placed, string_of(store, node, HUD_KEY_IMAGE), closable,
+                      mark);
 }
 
 bool widgets_draw(const hud_store *store, const struct hud_style *style, struct hud_paint *paint,
@@ -324,8 +535,27 @@ bool widgets_draw(const hud_store *store, const struct hud_style *style, struct 
     uint16_t type = store_type(store, placed.node);
     if (type == widgets_button_type.id)
         primitives_draw_box(store, style, &widgets_button_type, paint, placed);
+    if (type == widgets_accordion_type.id)
+        primitives_draw_box(store, style, &widgets_accordion_type, paint, placed);
+    if (type == widgets_tree_type.id)
+        primitives_draw_box(store, style, &widgets_tree_type, paint, placed);
+    /* A tree item draws its box and its arrow, set in by its depth. */
+    if (type == widgets_tree_item_type.id) {
+        primitives_draw_box(store, style, &widgets_tree_item_type, paint, placed);
+        hud_rect r = placed.rect;
+        float x = r.x + spacing(style, store, &widgets_tree_item_type, placed.node, HUD_KEY_PADDING) +
+                  indent_of(store, placed.node);
+        hud_str arrow = is_true(store, placed.node, HUD_KEY_OPEN) ? HUD_STR(OPEN_ARROW) : HUD_STR(CLOSED_ARROW);
+        if (can_open(store, placed.node))
+            primitives_draw_icon(paint, images, (hud_rect){x, r.y + r.height / 2 - ICON / 2.0f, ICON, ICON}, arrow,
+                                 placed.color);
+    }
     if (type == widgets_tab_type.id)
         return draw_tab(store, style, paint, engine, images, placed);
+    if (type == widgets_accordion_item_type.id) {
+        hud_str arrow = is_true(store, placed.node, HUD_KEY_OPEN) ? HUD_STR(OPEN_ARROW) : HUD_STR(CLOSED_ARROW);
+        return draw_title(store, style, paint, engine, images, placed, arrow, false, false);
+    }
     if (type == widgets_window_buttons_type.id && system_buttons(store, placed.node) == 0)
         return draw_window_buttons(store, paint, engine, placed, line);
     return true;

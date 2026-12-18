@@ -2498,6 +2498,207 @@ static void test_platform_tabs_keys(void)
                      "'pointer':null}}}\n") == 0);
 }
 
+/* An accordion "acc" at the top left of the window, within its padding of
+   10, 300 wide: items a, b, disabled, and c, each asking for open_changed,
+   with titles about 37 high, so from y 10, 47 and 84 while all are closed.
+   a holds a box 30 high, so open it is 87 high, and moves b and c down 50. */
+#define ACCORDION_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'column'," \
+    "'padding':0,'children':[{'type':'accordion','id':'acc','width':300,'children':[" \
+    "{'type':'accordion_item','id':'a','title':'A','on':['open_changed'],'children':[{'type':'box','height':30}]}," \
+    "{'type':'accordion_item','id':'b','title':'B','disabled':true,'on':['open_changed']}," \
+    "{'type':'accordion_item','id':'c','title':'C','on':['open_changed'],'children':[{'type':'box','height':30}]}]}]}}}\n"
+#define ACCORDION_START INPUT(INIT OPEN ACCORDION_VIEW), \
+    {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1}, ON(HAL_PAINT, 0)
+#define SET_SINGLE(id, value) "{'jsonrpc':'2.0','id':" #id ",'method':'view.patch','params':{'window':'main','ops':[" \
+    "{'op':'set','node':'acc','props':{'single':" value "}}]}}\n"
+
+/* A click on a title opens or closes its item at once, telling the host,
+   and draws the window once more. A disabled one does nothing, nor does a
+   click on what an item holds. With single, opening one closes the others,
+   each telling the host. The host's changes send nothing. */
+static void test_platform_accordion_pointer(void)
+{
+    reduce = true;
+    step steps[] = {
+        ACCORDION_START,
+        AT(HAL_POINTER_MOVE, 0, 100, 20),
+        ON(HAL_PAINT, 0),
+        CLICK(100, 20),
+        ON(HAL_PAINT, 0),
+        /* On a's box, then on b, disabled, and then c, now from 134. */
+        CLICK(100, 70),
+        CLICK(100, 110),
+        CLICK(100, 150),
+        INPUT(SET_SINGLE(4, "true")),
+        /* Closing a leaves c open; opening it again closes c. */
+        CLICK(100, 20),
+        CLICK(100, 20),
+        INPUT(SET_OPEN(5, "c", "true")),
+        INPUT(STATE(6)),
+        ENDED,
+    };
+    CHECK(RUN_OPEN(steps, OPEN_REPLIES OPENED("a", "true") OPENED("c", "true") PATCHED(4) OPENED("a", "false")
+                              OPENED("a", "true") OPENED("c", "false") PATCHED(5)
+                              "{'jsonrpc':'2.0','id':6,'result':{'revision':X,'window':{'width':480,'height':320},"
+                              "'nodes':{'a':{'open':false},'c':{'open':true}},'context':{'active':false,"
+                              "'focus':{'node':'acc','path':['acc']},'pointer':{'node':'a','path':['a','acc'],"
+                              "'x':100,'y':20}}}}\n") == 0);
+    /* The press and the release each drew the window once more. */
+    run_fake(steps, 8);
+    int clicked = fake_windows[0].repaints;
+    steps[5] = (step)AT(HAL_POINTER_MOVE, 0, 100, 20);
+    steps[6] = (step)AT(HAL_POINTER_MOVE, 0, 100, 20);
+    run_fake(steps, 8);
+    CHECK(fake_windows[0].repaints == clicked - 2);
+    reduce = false;
+}
+
+/* With the focus on the accordion, Up and Down move between the titles
+   past disabled ones without wrapping, Home and End to the ends, and Enter
+   and Space open or close the one the keys are on, telling the host. */
+static void test_platform_accordion_keys(void)
+{
+    reduce = true;
+    static const step steps[] = {
+        ACCORDION_START,
+        ACTIVE(true),
+        KEY(HAL_KEY_ENTER, false), /* nothing has the focus */
+        KEY(HAL_KEY_TAB, false),
+        KEY(HAL_KEY_DOWN, false),
+        KEY(HAL_KEY_DOWN, false),
+        KEY(HAL_KEY_ENTER, false),
+        KEY(HAL_KEY_UP, false),
+        KEY(HAL_KEY_SPACE, false),
+        KEY(HAL_KEY_LEFT, false),
+        KEY(HAL_KEY_RIGHT, false),
+        KEY(HAL_KEY_END, false),
+        KEY(HAL_KEY_SPACE, false),
+        KEY(HAL_KEY_HOME, false),
+        KEY(HAL_KEY_UP, false),
+        KEY(HAL_KEY_ENTER, false),
+        INPUT(STATE(4)),
+        ENDED,
+    };
+    CHECK(RUN_OPEN(steps, OPEN_REPLIES OPENED("c", "true") OPENED("a", "true") OPENED("c", "false")
+                              OPENED("a", "false")
+                              "{'jsonrpc':'2.0','id':4,'result':{'revision':X,'window':{'width':480,'height':320},"
+                              "'nodes':{'a':{'open':false},'c':{'open':false}},'context':{'active':true,"
+                              "'focus':{'node':'acc','path':['acc']},'pointer':null}}}\n") == 0);
+    reduce = false;
+}
+
+/* Opened by the user, an item moves open over 0.16 seconds, as a section
+   does, waking each frame until it arrives. */
+static void test_platform_accordion_opening(void)
+{
+    static const step steps[] = {
+        ACCORDION_START,
+        TIMED(HAL_POINTER_DOWN, 100, 20, 1),
+        TIMED(HAL_POINTER_UP, 100, 20, 1),
+        TIMED(HAL_PAINT, 0, 0, 1),
+        TIMED(HAL_PAINT, 0, 0, 1.08),
+        TIMED(HAL_PAINT, 0, 0, 1.2),
+        TIMED(HAL_PAINT, 0, 0, 1.3),
+        ENDED,
+    };
+    CHECK(RUN_OPEN(steps, OPEN_REPLIES OPENED("a", "true")) == 0);
+    hal_window *w = &fake_windows[0];
+    CHECK(w->wakes >= 2 && w->wake == 0);
+    int wakes = w->wakes;
+    reduce = true;
+    CHECK(RUN_OPEN(steps, OPEN_REPLIES OPENED("a", "true")) == 0);
+    CHECK(fake_windows[0].wakes < wakes);
+    reduce = false;
+}
+
+/* A tree 300 wide in a scroll 60 high, its rows 24 high: a, which holds a1
+   and a2, then b, c, disabled, d and e. a's arrow is from 8 to 24. */
+/* A tree 300 wide in a scroll 60 high, at 10, 10 in the window's padding,
+   its rows 24 high: a, which holds a1 and a2, then b, c, disabled, d and e.
+   a's arrow is from 18 to 34. */
+#define TREE_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'column'," \
+    "'padding':0,'children':[{'type':'scroll','id':'s','height':60,'padding':0,'children':[{'type':'tree','id':'t','width':300," \
+    "'on':['selected','activated'],'children':[{'type':'tree_item','id':'a','on':['open_changed'],'children':[" \
+    "{'type':'tree_item','id':'a1'},{'type':'tree_item','id':'a2'}]},{'type':'tree_item','id':'b'}," \
+    "{'type':'tree_item','id':'c','disabled':true},{'type':'tree_item','id':'d'},{'type':'tree_item','id':'e'}]}]}]}}}\n"
+#define TREE_START INPUT(INIT OPEN TREE_VIEW), \
+    {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1}, ON(HAL_PAINT, 0)
+#define PICKED(id) "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':X,'node':'t'," \
+    "'type':'selected','selected':'" id "'}}\n"
+#define ACTIVATED(id) "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':X,'node':'t'," \
+    "'type':'activated','item':'" id "'}}\n"
+#define TIMED_CLICK(px, py, t) TIMED(HAL_POINTER_DOWN, px, py, t), TIMED(HAL_POINTER_UP, px, py, t + 0.05)
+
+/* A click on a row selects it, and one on its arrow opens or closes it. A
+   double click on a row that can open opens or closes it, and on one that
+   cannot activates it, the first click selecting it. A disabled row does
+   nothing, and two clicks too far apart are two clicks. */
+static void test_platform_tree_pointer(void)
+{
+    static const step steps[] = {
+        TREE_START,
+        TIMED_CLICK(100, 22, 1),
+        TIMED_CLICK(26, 22, 2),
+        /* a1, below a, twice. */
+        TIMED_CLICK(100, 46, 3),
+        TIMED_CLICK(100, 46, 3.2),
+        /* a, twice. */
+        TIMED_CLICK(100, 22, 4),
+        TIMED_CLICK(100, 22, 4.2),
+        /* c, now at 58. */
+        TIMED_CLICK(100, 70, 5),
+        TIMED_CLICK(100, 70, 5.2),
+        /* b, too slow. */
+        TIMED_CLICK(100, 46, 6),
+        TIMED_CLICK(100, 46, 6.6),
+        INPUT(STATE(4)),
+        ENDED,
+    };
+    CHECK(RUN_OPEN(steps, OPEN_REPLIES PICKED("a") OPENED("a", "true") PICKED("a1") ACTIVATED("a1") PICKED("a")
+                              OPENED("a", "false") PICKED("b")
+                              "{'jsonrpc':'2.0','id':4,'result':{'revision':X,'window':{'width':480,'height':320},"
+                              "'nodes':{'t':{'selected':'b'},'a':{'open':false}},'context':{'active':false,"
+                              "'focus':{'node':'t','path':['t','s']},'pointer':{'node':'b','path':['b','t','s'],"
+                              "'x':100,'y':46}}}}\n") == 0);
+}
+
+/* With the focus on the tree, Down from none selects the first row, Right
+   opens it and then goes in, Enter activates a row that cannot open, Left
+   goes out and then closes, and Up and Down pass disabled rows. The scroll
+   moves to show the row a key selects. */
+static void test_platform_tree_keys(void)
+{
+    static const step steps[] = {
+        TREE_START,
+        ACTIVE(true),
+        KEY(HAL_KEY_TAB, false),
+        KEY(HAL_KEY_DOWN, false),
+        KEY(HAL_KEY_RIGHT, false),
+        KEY(HAL_KEY_RIGHT, false),
+        KEY(HAL_KEY_ENTER, false),
+        KEY(HAL_KEY_SPACE, false),
+        KEY(HAL_KEY_LEFT, false),
+        KEY(HAL_KEY_LEFT, false),
+        KEY(HAL_KEY_END, false),
+        INPUT(STATE(4)),
+        KEY(HAL_KEY_UP, false),
+        KEY(HAL_KEY_UP, false),
+        KEY(HAL_KEY_ENTER, false),
+        KEY(HAL_KEY_HOME, false),
+        INPUT(STATE(5)),
+        ENDED,
+    };
+    CHECK(RUN_OPEN(steps, OPEN_REPLIES PICKED("a") OPENED("a", "true") PICKED("a1") ACTIVATED("a1") PICKED("a")
+                              OPENED("a", "false") PICKED("e")
+                              "{'jsonrpc':'2.0','id':4,'result':{'revision':X,'window':{'width':480,'height':320},"
+                              "'nodes':{'s':{'scroll':{'x':0,'y':60}},'t':{'selected':'e'},'a':{'open':false}},'context':{'active':true,"
+                              "'focus':{'node':'t','path':['t','s']},'pointer':null}}}\n"
+                              PICKED("d") PICKED("b") ACTIVATED("b") PICKED("a")
+                              "{'jsonrpc':'2.0','id':5,'result':{'revision':X,'window':{'width':480,'height':320},"
+                              "'nodes':{'s':{'scroll':{'x':0,'y':0}},'t':{'selected':'a'},'a':{'open':false}},'context':{'active':true,"
+                              "'focus':{'node':'t','path':['t','s']},'pointer':null}}}\n") == 0);
+}
+
 int main(void)
 {
     test_conversation();
@@ -2551,6 +2752,11 @@ int main(void)
     test_platform_theme();
     test_platform_tabs_pointer();
     test_platform_tabs_keys();
+    test_platform_accordion_pointer();
+    test_platform_accordion_keys();
+    test_platform_accordion_opening();
+    test_platform_tree_pointer();
+    test_platform_tree_keys();
     for (int i = 0; i < fake_window_count; i++)
         free(fake_windows[i].image);
     return 0;

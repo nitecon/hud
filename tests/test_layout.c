@@ -152,7 +152,8 @@ static void test_types(void)
 #define NONE HUD_NO_HANDLE
 
 enum { ROW = HUD_LAYOUT_TYPES, COLUMN, PANEL, DOCK, CANVAS, SCROLL };
-enum { BUTTON = HUD_WIDGET_TYPES, TABS = HUD_WIDGET_TYPES + 2, TAB, BOX = HUD_PRIMITIVE_TYPES, TEXT, HEADING, DIVIDER, IMAGE };
+enum { BUTTON = HUD_WIDGET_TYPES, TABS = HUD_WIDGET_TYPES + 2, TAB, ACCORDION, FOLD, TREE, TREE_ITEM };
+enum { BOX = HUD_PRIMITIVE_TYPES, TEXT, HEADING, DIVIDER, IMAGE };
 
 static hud_store *s;
 static hud_layout *l;
@@ -2621,7 +2622,8 @@ static void test_tabs_selection(void)
     store_delete(s, a);
     store_delete(s, e);
     arrange(w);
-    CHECK(!store_get(s, tabs, HUD_KEY_SELECTED) && !store_get(s, tabs, HUD_KEY_SELECTED_AT));
+    CHECK(store_get(s, tabs, HUD_KEY_SELECTED)->type == HUD_VALUE_HANDLE && !store_exists(s, selected_of(tabs)) &&
+          !store_get(s, tabs, HUD_KEY_SELECTED_AT));
     /* Then a new one is. */
     hud_handle f = add_tab(tabs);
     arrange(w);
@@ -2673,8 +2675,8 @@ static void test_tabs_strip(void)
 }
 
 /* A tabs node's background is its strip's, and it cuts what is in it. With
-   the focus, its ring is around the selected tab's title, cut as the tabs
-   node is, by what it is in, not by itself. */
+   the focus, its ring is around the selected tab's title, cut as the title
+   is, by the tabs node, so it does not spill past the strip. */
 static void test_draw_tabs(void)
 {
     size_t n, clip_count;
@@ -2702,12 +2704,285 @@ static void test_draw_tabs(void)
     paint_begin(p, 2);
     for (size_t i = 0; i < count; i++) {
         paint_node(p, placed, i);
+        layout_draw(l, s, st, p, i);
         layout_draw_after(l, p, i);
     }
     d = paint_list(p, &n);
-    CHECK(n == 1 && d[0].kind == HUD_DRAW_OUTLINE && d[0].clip == 0);
+    CHECK(n == 2 && d[1].kind == HUD_DRAW_OUTLINE && d[1].clip == 1);
+    d++;
     CHECK(d[0].rect.x == 2 * 36 - 6 && d[0].rect.y == -6 && d[0].rect.width == 2 * 36 + 12 &&
           d[0].rect.height >= 2 * h + 11 && d[0].rect.height <= 2 * h + 13);
+    end();
+}
+
+/* An accordion's items stacked as a column, each placed as its title, as
+   wide as the accordion, with its content, a column with its padding and
+   gap, below the title while it is open. One with grow takes what is left
+   of the accordion's height while open, and nothing more while closed. The
+   accordion keeps the item its keys are on, unmarked. */
+static void test_accordion_place(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 300);
+    hud_handle accordion = add(w, ACCORDION);
+    hud_handle a = add(accordion, FOLD), b = add(accordion, FOLD), c = add(accordion, FOLD);
+    hud_handle in_a = add_sized(a, BOX, -1, 40), in_b = add_sized(b, BOX, -1, 30), in_c = add_sized(c, BOX, -1, 10);
+    set_bool(a, HUD_KEY_OPEN);
+    set_bool(c, HUD_KEY_OPEN);
+    set(c, HUD_KEY_GROW, 1);
+    float width, h;
+    widgets_measure(s, st, engine, a, &width, &h);
+    CHECK(width == 36 && h > 16);
+    arrange(w);
+    CHECK(count == 6 && is_at(0, accordion, 0, 0, 300, 300));
+    CHECK(is_at(1, a, 0, 0, 300, h) && is_at(2, in_a, 10, h + 10, 280, 40));
+    CHECK(is_at(3, b, 0, h + 60, 300, h) && index_of(in_b) == count);
+    /* c's place is the rest: its title, and below it its content. */
+    float rest = 300 - (2 * h + 60) - h;
+    CHECK(is_at(4, c, 0, 2 * h + 60, 300, h) && is_at(5, in_c, 10, 3 * h + 70, 280, 10));
+    CHECK(rest > 30 && placed[5].clip == HUD_NO_CLIP && placed[0].focusable && !placed[1].focusable);
+    CHECK(hud_handle_equal(selected_of(accordion), a) && !marked(a) && !marked(b));
+    size_t n;
+    const size_t *openings = layout_openings(l, &n);
+    CHECK(n == 3 && openings[0] == 1 && openings[1] == 3 && openings[2] == 4);
+    /* Content with grow takes what is left of the item's place. */
+    hud_handle grows = add(c, BOX);
+    set(grows, HUD_KEY_GROW, 1);
+    arrange(w);
+    CHECK(is_at(6, grows, 10, 3 * h + 90, 280, 300 - (3 * h + 90) - 10));
+
+    /* Closed, an item with grow is its title only, and the accordion has
+       room left over. Opened, the other's content shows. */
+    store_set(s, c, HUD_KEY_OPEN, hud_bool(false));
+    set_bool(b, HUD_KEY_OPEN);
+    arrange(w);
+    CHECK(count == 6 && is_at(3, b, 0, h + 60, 300, h) && is_at(4, in_b, 10, 2 * h + 70, 280, 30));
+    CHECK(is_at(5, c, 0, 2 * h + 110, 300, h) && index_of(in_c) == count);
+
+    /* Of its own, as high as its items, and as wide as the widest. */
+    hud_handle w2 = window_bare("w2", 300, 300);
+    hud_handle canvas = add(w2, CANVAS);
+    hud_handle fits = add(canvas, ACCORDION);
+    hud_handle only = add(fits, FOLD);
+    add_sized(only, BOX, 100, 30);
+    set(fits, HUD_KEY_GAP, 4);
+    add(fits, FOLD);
+    arrange(w2);
+    CHECK(is_at(1, fits, 0, 0, 36, 2 * h + 4));
+    set_bool(only, HUD_KEY_OPEN);
+    arrange(w2);
+    CHECK(is_at(1, fits, 0, 0, 120, 2 * h + 54) && is_at(2, only, 0, 0, 120, h));
+    end();
+}
+
+/* While an item opens or closes, its place shows as much of its content as
+   it has come, without growing, and what is in it is cut to that. It moves
+   as layout_opened says, and arranged as it ends, it is there at once. */
+static void test_accordion_opening(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 300);
+    hud_handle accordion = add(w, ACCORDION);
+    hud_handle a = add(accordion, FOLD), b = add(accordion, FOLD);
+    hud_handle in_a = add_sized(a, BOX, -1, 40);
+    add_sized(b, BOX, -1, 10);
+    set(a, HUD_KEY_GROW, 1);
+    set_bool(a, HUD_KEY_OPEN);
+    layout_opened(s, a, false);
+    CHECK(store_get(s, a, HUD_KEY_OPENING)->as.number == 0);
+    set(a, HUD_KEY_OPENING, 0.5);
+    arrange(w);
+    float h = placed[1].rect.height;
+    /* Half of its content, 60, shows. */
+    CHECK(is_at(1, a, 0, 0, 300, h) && is_at(2, in_a, 10, h + 10, 280, 40) && is_at(3, b, 0, h + 30, 300, h));
+    CHECK(placed[2].clip == 1 && placed[1].clip == HUD_NO_CLIP);
+    /* Closing, as far as it has come, its content still listed. */
+    store_set(s, a, HUD_KEY_OPEN, hud_bool(false));
+    set(a, HUD_KEY_OPENING, 0.25);
+    arrange(w);
+    CHECK(count == 4 && is_at(3, b, 0, h + 15, 300, h));
+    arrange_final(w);
+    CHECK(count == 3 && is_at(2, b, 0, h, 300, h));
+    /* At rest, open, with grow, and nothing cut. */
+    set_bool(a, HUD_KEY_OPEN);
+    store_set(s, a, HUD_KEY_OPENING, hud_none());
+    arrange(w);
+    CHECK(is_at(3, b, 0, 300 - h, 300, h) && placed[2].clip == HUD_NO_CLIP);
+    /* layout_opened leaves other items of other types alone. */
+    layout_opened(s, b, true);
+    CHECK(store_get(s, b, HUD_KEY_OPENING)->as.number == 1);
+    layout_opened(s, accordion, true);
+    CHECK(!store_get(s, accordion, HUD_KEY_OPENING));
+    end();
+}
+
+/* An item that opens or closes cuts what is in it to its place, its title
+   and what shows below. */
+static void test_draw_accordion(void)
+{
+    size_t n, clip_count;
+    begin();
+    hud_handle w = window_bare("w", 100, 100);
+    hud_handle accordion = add(w, ACCORDION);
+    hud_handle a = add(accordion, FOLD);
+    add_sized(a, BOX, -1, 40);
+    set_bool(a, HUD_KEY_OPEN);
+    set(a, HUD_KEY_OPENING, 0.5);
+    draw_window(w, &n);
+    float h = placed[1].rect.height;
+    const hud_clip *c = paint_clips(p, &clip_count);
+    CHECK(clip_count == 1 && c[0].rect.x == 0 && c[0].rect.y == 0 && c[0].rect.width == 200);
+    CHECK(c[0].rect.height > 2 * (h + 30) - 1 && c[0].rect.height < 2 * (h + 30) + 1);
+    /* At rest, nothing is cut. */
+    store_set(s, a, HUD_KEY_OPENING, hud_none());
+    draw_window(w, &n);
+    paint_clips(p, &clip_count);
+    CHECK(clip_count == 0);
+    end();
+}
+
+/* The item the keys are on stays on one of the items as a tabs node's
+   selection does, without the mark, and the focus ring is around its
+   title. A removed one gives the one after it. */
+static void test_accordion_current(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 300);
+    hud_handle accordion = add(w, ACCORDION);
+    hud_handle a = add(accordion, FOLD), b = add(accordion, FOLD), c = add(accordion, FOLD);
+    store_set(s, accordion, HUD_KEY_SELECTED, hud_handle_value(b));
+    store_set(s, w, HUD_KEY_FOCUS, hud_handle_value(accordion));
+    store_set(s, w, HUD_KEY_FOCUS_KEYBOARD, hud_bool(true));
+    store_set(s, w, HUD_KEY_ACTIVE, hud_bool(true));
+    arrange(w);
+    CHECK(hud_handle_equal(selected_of(accordion), b) && !marked(b));
+    store_delete(s, b);
+    arrange(w);
+    CHECK(hud_handle_equal(selected_of(accordion), c) && !marked(c) && !marked(a));
+    paint_begin(p, 1);
+    for (size_t i = 0; i < count; i++) {
+        paint_node(p, placed, i);
+        layout_draw_after(l, p, i);
+    }
+    size_t n;
+    const hud_draw *d = paint_list(p, &n);
+    float h = placed[2].rect.height;
+    /* Drawn to whole pixels. */
+    CHECK(n == 1 && d[0].kind == HUD_DRAW_OUTLINE && d[0].rect.x == -3 && d[0].rect.width == 306);
+    CHECK(d[0].rect.y > h - 4 && d[0].rect.y < h - 2 && d[0].rect.height > h + 5 && d[0].rect.height < h + 7);
+    store_delete(s, a);
+    store_delete(s, c);
+    arrange(w);
+    CHECK(!store_exists(s, selected_of(accordion)) && store_get(s, accordion, HUD_KEY_SELECTED));
+    end();
+}
+
+/* A tree's items are rows, in the order of the tree, those in closed items
+   left out, each as wide as the tree and as high as its padding and the
+   higher of an icon and what else is in it, which follows its indent and
+   arrow after its gap, centred across it. */
+static void test_tree_place(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 300);
+    hud_handle tree = add(w, TREE);
+    hud_handle a = add(tree, TREE_ITEM);
+    hud_handle box = add_sized(a, BOX, 40, 10);
+    hud_handle a1 = add(a, TREE_ITEM), a2 = add(a, TREE_ITEM);
+    hud_handle a2x = add(a2, TREE_ITEM);
+    hud_handle in_a1 = add_sized(a1, BOX, 20, 30);
+    hud_handle b = add(tree, TREE_ITEM);
+    set_bool(a, HUD_KEY_OPEN);
+    arrange(w);
+    CHECK(count == 7 && is_at(0, tree, 0, 0, 300, 300) && placed[0].focusable && !placed[1].focusable);
+    CHECK(is_at(1, a, 0, 0, 300, 24) && is_at(2, box, 30, 7, 40, 10));
+    /* a1 is set in by one level, and as high as what is in it, with its padding. */
+    CHECK(is_at(3, a1, 0, 24, 300, 38) && is_at(4, in_a1, 46, 28, 20, 30));
+    CHECK(is_at(5, a2, 0, 62, 300, 24) && index_of(a2x) == count && is_at(6, b, 0, 86, 300, 24));
+    /* Nothing is selected until something is. */
+    CHECK(!store_get(s, tree, HUD_KEY_SELECTED) && !marked(a));
+    set_bool(a2, HUD_KEY_OPEN);
+    set(tree, HUD_KEY_GAP, 2);
+    set(tree, HUD_KEY_PADDING, 5);
+    set(tree, HUD_KEY_INDENT, 10);
+    arrange(w);
+    CHECK(count == 8 && is_at(1, a, 5, 5, 290, 24) && is_at(6, a2x, 5, 5 + 24 + 38 + 24 + 6, 290, 24));
+    CHECK(is_at(4, in_a1, 5 + 8 + 10 + 16 + 6, 5 + 24 + 2 + 4, 20, 30) && is_at(7, b, 5, 5 + 24 * 3 + 38 + 8, 290, 24));
+    /* Closed, a holds none of them. */
+    store_set(s, a, HUD_KEY_OPEN, hud_bool(false));
+    arrange(w);
+    CHECK(count == 4 && is_at(3, b, 5, 5 + 24 + 2, 290, 24));
+
+    /* Of its own, as wide as its widest row, and as high as its rows. */
+    hud_handle w2 = window_bare("w2", 300, 300);
+    hud_handle canvas = add(w2, CANVAS);
+    hud_handle fits = add(canvas, TREE);
+    hud_handle c = add(fits, TREE_ITEM);
+    add_sized(c, BOX, 40, 10);
+    add(c, TREE_ITEM);
+    add(fits, TREE_ITEM);
+    arrange(w2);
+    CHECK(is_at(1, fits, 0, 0, 16 + 16 + 6 + 40, 48));
+    set_bool(c, HUD_KEY_OPEN);
+    arrange(w2);
+    CHECK(is_at(1, fits, 0, 0, 16 + 16 + 6 + 40, 72) && is_at(2, c, 0, 0, 78, 24) && is_at(4, placed[4].node, 0, 24, 78, 24));
+    end();
+}
+
+/* The selection stays on an item that shows: one in a closed item moves to
+   the outermost closed one, and one removed or not an item of the tree
+   goes to none. The selected row is marked. The focus ring is around it,
+   or around the tree when none is selected. */
+static void test_tree_selection(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 300, 300);
+    hud_handle tree = add(w, TREE);
+    hud_handle a = add(tree, TREE_ITEM), b = add(tree, TREE_ITEM);
+    hud_handle a1 = add(a, TREE_ITEM);
+    hud_handle a1x = add(a1, TREE_ITEM);
+    hud_handle other = add(w, TREE);
+    hud_handle elsewhere = add(other, TREE_ITEM);
+    store_set(s, tree, HUD_KEY_SELECTED, hud_handle_value(a1x));
+    arrange(w);
+    CHECK(hud_handle_equal(selected_of(tree), a) && marked(a) && !marked(a1x));
+    set_bool(a, HUD_KEY_OPEN);
+    store_set(s, tree, HUD_KEY_SELECTED, hud_handle_value(a1x));
+    arrange(w);
+    CHECK(hud_handle_equal(selected_of(tree), a1) && marked(a1) && !marked(a));
+    store_set(s, tree, HUD_KEY_SELECTED, hud_handle_value(b));
+    arrange(w);
+    CHECK(hud_handle_equal(selected_of(tree), b) && marked(b) && !marked(a1));
+    store_set(s, w, HUD_KEY_FOCUS, hud_handle_value(tree));
+    store_set(s, w, HUD_KEY_FOCUS_KEYBOARD, hud_bool(true));
+    store_set(s, w, HUD_KEY_ACTIVE, hud_bool(true));
+    arrange(w);
+    paint_begin(p, 1);
+    for (size_t i = 0; i < count; i++) {
+        paint_node(p, placed, i);
+        layout_draw_after(l, p, i);
+    }
+    size_t n;
+    const hud_draw *d = paint_list(p, &n);
+    CHECK(n == 1 && d[0].kind == HUD_DRAW_OUTLINE && d[0].rect.x == -3 && d[0].rect.width == 306);
+    CHECK(d[0].rect.y > 48 - 4 && d[0].rect.y < 48 - 2 && d[0].rect.height > 29 && d[0].rect.height < 31);
+    store_delete(s, b);
+    arrange(w);
+    CHECK(!store_exists(s, selected_of(tree)) && store_get(s, tree, HUD_KEY_SELECTED) && !marked(a));
+    paint_begin(p, 1);
+    for (size_t i = 0; i < count; i++) {
+        paint_node(p, placed, i);
+        layout_draw_after(l, p, i);
+    }
+    d = paint_list(p, &n);
+    CHECK(n == 1 && d[0].kind == HUD_DRAW_OUTLINE && d[0].rect.height > placed[0].rect.height + 5);
+    /* Not one of its items: none. */
+    store_set(s, tree, HUD_KEY_SELECTED, hud_handle_value(elsewhere));
+    arrange(w);
+    CHECK(!store_exists(s, selected_of(tree)) && !marked(elsewhere));
+    store_set(s, tree, HUD_KEY_SELECTED, hud_handle_value(tree));
+    arrange(w);
+    CHECK(!store_exists(s, selected_of(tree)));
     end();
 }
 
@@ -2765,6 +3040,8 @@ int main(void)
     test_tabs_place();
     test_tabs_selection();
     test_tabs_strip();
+    test_accordion_place();
+    test_accordion_opening();
 
     p = paint_new();
     test_draw();
@@ -2778,6 +3055,10 @@ int main(void)
     test_draw_bar();
     test_draw_focus();
     test_draw_tabs();
+    test_accordion_current();
+    test_tree_place();
+    test_tree_selection();
+    test_draw_accordion();
     paint_free(p);
     image_library_free(images);
     text_free(engine);

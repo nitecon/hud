@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "state.h"
+#include "widgets.h"
 
 /* Values only the methods check */
 
@@ -336,9 +337,10 @@ static void write_scroll(hud_session *s, hud_handle node)
    and state newer than since: for an edge section, the user's size as
    "size", which for one that opens is its open size, and whether one that
    opens is open, as "open", for a scroll, its position as "scroll",
-   {"x", "y"}, and for a control with a selection, its selected item's ID
-   as "selected", null for none, one gone, or one without an ID. Nothing if
-   there is none. */
+   {"x", "y"}, for an item that opens, whether it is open, as "open", and
+   for a control with a selection kept, by the host or as it was arranged,
+   its selected item's ID as "selected", null for none, one gone, or one
+   without an ID. Nothing if there is none. */
 static void write_nodes(hud_session *s, hud_handle window, uint64_t since)
 {
     bool any = false;
@@ -349,8 +351,9 @@ static void write_nodes(hud_session *s, hud_handle window, uint64_t since)
         bool opens = store_get(s->store, node, HUD_KEY_OPEN_SIZE) != NULL;
         const hud_value *size =
             section ? newer(s, node, opens ? HUD_KEY_OPEN_USER_SIZE : HUD_KEY_USER_SIZE, since) : NULL;
-        const hud_value *open = section && opens ? newer(s, node, HUD_KEY_OPEN, since) : NULL;
         const hud_type *type = session_type_of(s->store, node);
+        const hud_value *open =
+            (section && opens) || session_opens_itself(type) ? newer(s, node, HUD_KEY_OPEN, since) : NULL;
         bool scrolled = hud_has_key(type, HUD_KEY_SCROLL_X) &&
                         (newer(s, node, HUD_KEY_SCROLL_X, since) || newer(s, node, HUD_KEY_SCROLL_Y, since));
         const hud_value *selected = hud_has_key(type, HUD_KEY_SELECTED) ? newer(s, node, HUD_KEY_SELECTED, since) : NULL;
@@ -375,7 +378,7 @@ static void write_nodes(hud_session *s, hud_handle window, uint64_t since)
             if (selected) {
                 hud_handle item = selected_of(s, node);
                 protocol_key(s->writer, HUD_STR("selected"));
-                write_id(s, hud_handle_equal(store_parent(s->store, item), node) ? item : HUD_NO_HANDLE);
+                write_id(s, hud_handle_equal(widgets_control(s->store, item), node) ? item : HUD_NO_HANDLE);
             }
             protocol_end_object(s->writer);
         }
@@ -831,6 +834,21 @@ hud_str session_selected(hud_session *s, hud_handle control)
     write_type(s, HUD_STR("selected"));
     protocol_key(s->writer, HUD_STR("selected"));
     write_id(s, selected_of(s, control));
+    protocol_end_object(s->writer);
+    return protocol_finish(s->writer);
+}
+
+hud_str session_activated(hud_session *s, hud_handle tree, hud_handle item)
+{
+    const hud_value *on = store_get(s->store, tree, HUD_KEY_ON_ACTIVATED);
+    if (!on || !on->as.boolean)
+        return (hud_str){"", 0};
+    session_begin_event(s, store_root(s->store, tree));
+    protocol_key(s->writer, HUD_STR("node"));
+    protocol_value(s->writer, hud_string(store_id(s->store, tree)));
+    write_type(s, HUD_STR("activated"));
+    protocol_key(s->writer, HUD_STR("item"));
+    write_id(s, item);
     protocol_end_object(s->writer);
     return protocol_finish(s->writer);
 }

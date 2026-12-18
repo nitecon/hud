@@ -880,6 +880,95 @@ static void test_tabs(void)
     store_free(s);
 }
 
+/* input_show moves the scrolls a node is in just enough that it shows, as
+   Tab does, without moving the focus, and nothing for a node not listed. */
+static void test_show(void)
+{
+    setup_scrolls();
+    input_show(s, placed, count, cut);
+    CHECK(at(inner, 1) == 20 && at(outer, 1) == 0 && !store_get(s, window, HUD_KEY_FOCUS));
+    input_show(s, placed, count, window);
+    input_show(s, placed, count, NONE);
+    CHECK(at(inner, 1) == 20 && at(outer, 1) == 0);
+    store_free(s);
+}
+
+/* An accordion, as layout places it: 200 by 200, item a's title at its
+   top, 200 by 30, with a's content below it, a button and a box, and item
+   b's title below that. While a slides open or closed, its content is cut
+   to a, so is not under the pointer outside a's title. */
+static void test_accordion(void)
+{
+    enum { ACCORDION = HUD_WIDGET_TYPES + 4, FOLD };
+    bool drag;
+    s = store_new();
+    count = 0;
+    window = store_create(s, NONE, NONE, HUD_WINDOW_TYPE, HUD_STR("main"));
+    hud_handle accordion = add(window, ACCORDION, 0, 0, 200, 200);
+    placed[0].focusable = true;
+    a = add(accordion, FOLD, 0, 0, 200, 30);
+    hud_handle button = add(a, BUTTON, 10, 40, 50, 20);
+    add(a, BOX, 10, 70, 50, 20);
+    b = add(accordion, FOLD, 0, 100, 200, 30);
+
+    /* The content is not in the title, as a tab's page is not. */
+    SAME(hit(15, 45, &drag), button);
+    SAME(hit(15, 75, &drag), NONE);
+    event(INPUT_PRESS, 15, 75);
+    CHECK(state_of(a) == WIDGET_NORMAL && state_of(accordion) == WIDGET_NORMAL);
+    SAME(event(INPUT_RELEASE, 15, 75), NONE);
+    SAME(hit(15, 10, &drag), a);
+    SAME(hit(150, 110, &drag), b);
+    event(INPUT_PRESS, 150, 110);
+    SAME(event(INPUT_RELEASE, 150, 110), b);
+    CHECK(hud_handle_equal(focus_of(), accordion));
+    /* Below the items, the accordion. */
+    SAME(hit(150, 150, &drag), accordion);
+    /* Sliding: the content is cut to the item. */
+    placed[2].clip = 1;
+    placed[3].clip = 1;
+    SAME(hit(15, 45, &drag), accordion);
+    SAME(hit(15, 10, &drag), a);
+    store_free(s);
+}
+
+/* A tree's rows: a row in another is not in its rect, so what is in it
+   goes to it, not the outer row, and a button in a row is a widget of its
+   own. A press on a row gives the focus to the tree, and a disabled row is
+   not clicked. */
+static void test_tree(void)
+{
+    enum { TREE = HUD_WIDGET_TYPES + 6, TREE_ITEM };
+    bool drag;
+    s = store_new();
+    count = 0;
+    window = store_create(s, NONE, NONE, HUD_WINDOW_TYPE, HUD_STR("main"));
+    hud_handle tree = add(window, TREE, 0, 0, 200, 200);
+    placed[0].focusable = true;
+    a = add(tree, TREE_ITEM, 0, 0, 200, 24);
+    hud_handle text = add(a, BOX, 30, 4, 40, 16);
+    hud_handle nested = add(a, TREE_ITEM, 0, 24, 200, 24);
+    hud_handle button = add(nested, BUTTON, 140, 26, 50, 20);
+    b = add(tree, TREE_ITEM, 0, 48, 200, 24);
+    store_set(s, b, HUD_KEY_DISABLED, hud_bool(true));
+
+    SAME(hit(35, 10, &drag), a);
+    SAME(input_topmost(placed, count, 35, 10), text);
+    SAME(hit(35, 30, &drag), nested);
+    SAME(hit(150, 30, &drag), button);
+    SAME(hit(150, 60, &drag), b);
+    SAME(hit(150, 100, &drag), tree);
+    event(INPUT_PRESS, 35, 30);
+    CHECK(state_of(nested) == WIDGET_PRESSED && state_of(a) == WIDGET_NORMAL);
+    SAME(event(INPUT_RELEASE, 35, 30), nested);
+    CHECK(hud_handle_equal(focus_of(), tree));
+    event(INPUT_PRESS, 150, 30);
+    SAME(event(INPUT_RELEASE, 150, 30), button);
+    event(INPUT_PRESS, 150, 60);
+    SAME(event(INPUT_RELEASE, 150, 60), NONE);
+    store_free(s);
+}
+
 int main(void)
 {
     test_handle();
@@ -903,5 +992,8 @@ int main(void)
     test_activate();
     test_tab_shows();
     test_tabs();
+    test_show();
+    test_accordion();
+    test_tree();
     return 0;
 }

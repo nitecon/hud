@@ -117,6 +117,21 @@ typedef struct {
     float strip, after, chosen_width;
     size_t chosen;
     float page[2], title[2];
+    /* An accordion, and an item of one, a fold: its title is title, and its
+       children, its content, are arranged as a column below that with its
+       padding and gap, while unfolded: open, or sliding open or closed, as
+       far as part shows, from 0 to 1. While it slides it cuts its content
+       at the bottom of its place in the accordion, `shown` high. */
+    bool accordion, fold, unfolded, slide;
+    float part;
+    /* A tree, and an item of one, a row: placed as a row of the tree, at
+       index tree_at, as wide as the tree within its padding, its children
+       that are not rows arranged along it after its title, what
+       widgets_measure gives it, and its gap, centred across it. The rows
+       it holds are placed after it, in the tree, and only while it is
+       open, not shut. Its padding is half as much above and below. */
+    bool tree, row, shut;
+    size_t tree_at;
 } item;
 
 /* A child, by what it is drawn in order of. */
@@ -134,6 +149,7 @@ struct hud_layout {
     bool active;  /* some handle is hovered or pressed */
     bool final;   /* sections that open or close are arranged as they end */
     uint32_t color; /* the window's */
+    uint16_t row_type; /* a tree item's */
     size_t *openings; /* the indices of sections that open, in order */
     size_t opening_count, opening_capacity;
     /* The handle highlighted, drawn after the node at highlight_after, or
@@ -358,6 +374,34 @@ static void add(hud_layout *layout, const hud_store *store, const hud_style *sty
     item *p = parent == NO_PARENT ? NULL : &layout->items[parent];
     it->tabs = type && hud_str_equal(type->name, HUD_STR("tabs"));
     it->tab = p && p->tabs;
+    it->accordion = type && hud_str_equal(type->name, HUD_STR("accordion"));
+    it->fold = p && p->accordion;
+    if (it->accordion)
+        it->direction = 1;
+    it->tree = type && hud_str_equal(type->name, HUD_STR("tree"));
+    it->row = p && (p->tree || p->row) && id == layout->row_type;
+    if (it->tree)
+        it->direction = 1;
+    if (it->row) {
+        it->tree_at = p->tree ? parent : p->tree_at;
+        it->shut = !is_true(store, node, HUD_KEY_OPEN);
+        it->direction = 0;
+        it->centre = true;
+    }
+    if (it->fold) {
+        /* Its content shows as far as it is open, or while it opens or
+           closes, as far as it has come, and only an open one that does
+           not move grows. */
+        bool open = is_true(store, node, HUD_KEY_OPEN);
+        const hud_value *opening = store_get(store, node, HUD_KEY_OPENING);
+        it->slide = !layout->final && opening && opening->type == HUD_VALUE_NUMBER;
+        it->part = it->slide ? max_of(0, min_of((float)opening->as.number, 1)) : open ? 1 : 0;
+        it->unfolded = open || it->slide;
+        it->direction = 1;
+        if (!open || it->slide)
+            it->grow = 0;
+        layout->opening_count++;
+    }
     if (it->tabs) {
         it->cuts = true;
         it->chosen = NO_PARENT;
@@ -371,8 +415,9 @@ static void add(hud_layout *layout, const hud_store *store, const hud_style *sty
             p->chosen = index;
     }
     /* Its own content, such as text, is measured here, once, as if it were
-       the largest of its children. A tab's is its title, apart from its page. */
-    if (it->tab)
+       the largest of its children. A tab's or a fold's is its title, apart
+       from its page or content. */
+    if (it->tab || it->fold || it->row)
         widgets_measure(store, style, engine, node, &it->title[0], &it->title[1]);
     else if (id >= HUD_PRIMITIVE_TYPES && (it->set[0] < 0 || it->set[1] < 0))
         primitives_measure(store, style, engine, images, node, layout->line, &it->max[0], &it->max[1]);
@@ -403,7 +448,7 @@ static void add(hud_layout *layout, const hud_store *store, const hud_style *sty
     }
     if (!p)
         return;
-    placed->clip = p->cuts || p->opens ? parent : layout->placed[parent].clip;
+    placed->clip = p->cuts || p->opens || p->slide ? parent : layout->placed[parent].clip;
     if (p->dock) {
         list_in_dock(p, it);
         read_section(layout, store, style, node, parent, index);
@@ -415,34 +460,36 @@ static void add(hud_layout *layout, const hud_store *store, const hud_style *sty
     }
 }
 
-/* Keeps a tabs node's selection, under HUD_KEY_SELECTED, on one of its tabs
-   (architecture 7.11). Where it is on none, as when the selected tab was
-   removed, it goes to the one now at the index the selected one last had,
-   under HUD_KEY_SELECTED_AT, which was after it, or else the last, and to
-   the first if none was kept, or to none without tabs. Marks the selected
-   tab, and only it, under HUD_KEY_SELECTED_MARK. Returns true if the mark
-   moved, so the strip moves to show it. */
-static bool keep_selection(hud_store *store, hud_handle tabs)
+/* Keeps a tabs node's selection, or the item an accordion's keys are on,
+   under HUD_KEY_SELECTED, on one of its items (architecture 7.11). Where
+   it is on none, as when the selected item was removed, it goes to the one
+   now at the index the selected one last had, under HUD_KEY_SELECTED_AT,
+   which was after it, or else the last, and to the first if none was
+   kept, or to none, HUD_NO_HANDLE, without items. With mark, marks the
+   selected item, and only it, under HUD_KEY_SELECTED_MARK. Returns true if
+   the mark moved, so a strip moves to show it. */
+static bool keep_selection(hud_store *store, hud_handle control, bool mark)
 {
-    const hud_value *value = store_get(store, tabs, HUD_KEY_SELECTED);
+    const hud_value *value = store_get(store, control, HUD_KEY_SELECTED);
     hud_handle selected = value && value->type == HUD_VALUE_HANDLE ? value->as.handle : HUD_NO_HANDLE;
     size_t count = 0, at = NO_PARENT;
-    for (hud_handle c = store_first_child(store, tabs); store_exists(store, c); c = store_next_sibling(store, c)) {
+    for (hud_handle c = store_first_child(store, control); store_exists(store, c); c = store_next_sibling(store, c)) {
         if (hud_handle_equal(c, selected))
             at = count;
         count++;
     }
     if (at == NO_PARENT && count) {
-        at = (size_t)number(store, tabs, HUD_KEY_SELECTED_AT, 0);
+        at = (size_t)number(store, control, HUD_KEY_SELECTED_AT, 0);
         at = at < count ? at : count - 1;
-        selected = store_first_child(store, tabs);
+        selected = store_first_child(store, control);
         for (size_t k = 0; k < at; k++)
             selected = store_next_sibling(store, selected);
     }
-    store_set(store, tabs, HUD_KEY_SELECTED, count ? hud_handle_value(selected) : hud_none());
-    store_set(store, tabs, HUD_KEY_SELECTED_AT, count ? hud_number((double)at) : hud_none());
+    store_set(store, control, HUD_KEY_SELECTED, hud_handle_value(count ? selected : HUD_NO_HANDLE));
+    store_set(store, control, HUD_KEY_SELECTED_AT, count ? hud_number((double)at) : hud_none());
     bool moved = false;
-    for (hud_handle c = store_first_child(store, tabs); store_exists(store, c); c = store_next_sibling(store, c)) {
+    for (hud_handle c = store_first_child(store, control); mark && store_exists(store, c);
+         c = store_next_sibling(store, c)) {
         bool mine = hud_handle_equal(c, selected);
         moved = moved || (mine && !is_true(store, c, HUD_KEY_SELECTED_MARK));
         store_set(store, c, HUD_KEY_SELECTED_MARK, mine ? hud_bool(true) : hud_none());
@@ -450,9 +497,55 @@ static bool keep_selection(hud_store *store, hud_handle tabs)
     return moved;
 }
 
+/* Keeps a tree's selection, under HUD_KEY_SELECTED, on one of its items,
+   at any depth, that shows: where it is on one that is not, as when it was
+   removed or moved out, it goes to none, HUD_NO_HANDLE, and where it is on
+   one an item holds that is closed, to the outermost such item, the nearest
+   that shows. Marks the selected item, and only it, under
+   HUD_KEY_SELECTED_MARK. */
+static void keep_tree(hud_store *store, hud_handle tree, uint16_t row_type)
+{
+    const hud_value *value = store_get(store, tree, HUD_KEY_SELECTED);
+    hud_handle selected = value && value->type == HUD_VALUE_HANDLE ? value->as.handle : HUD_NO_HANDLE;
+    if (!hud_handle_equal(widgets_control(store, selected), tree))
+        selected = HUD_NO_HANDLE;
+    for (hud_handle up = store_parent(store, selected); store_exists(store, selected) && !hud_handle_equal(up, tree);
+         up = store_parent(store, up))
+        if (!is_true(store, up, HUD_KEY_OPEN))
+            selected = up;
+    if (value || store_exists(store, selected))
+        store_set(store, tree, HUD_KEY_SELECTED, hud_handle_value(selected));
+    /* Through every item of the tree, and not into its rows' other nodes. */
+    hud_handle node = store_first_child(store, tree);
+    while (store_exists(store, node)) {
+        bool row = store_type(store, node) == row_type;
+        if (row)
+            store_set(store, node, HUD_KEY_SELECTED_MARK, hud_handle_equal(node, selected) ? hud_bool(true) : hud_none());
+        hud_handle next = row ? store_first_child(store, node) : HUD_NO_HANDLE;
+        while (!store_exists(store, next) && !hud_handle_equal(node, tree)) {
+            next = store_next_sibling(store, node);
+            node = store_parent(store, node);
+        }
+        node = next;
+    }
+}
+
+/* The node, or the first sibling after it that is listed in the parent at
+   index `parent`: past the items a shut row holds. */
+static hud_handle listed(const hud_layout *layout, const hud_store *store, size_t parent, hud_handle node)
+{
+    if (parent == NO_PARENT || !layout->items[parent].shut)
+        return node;
+    while (store_exists(store, node) && store_type(store, node) == layout->row_type)
+        node = store_next_sibling(store, node);
+    return node;
+}
+
 /* Lists the window's nodes in pre-order, without recursion, keeping the
-   selection of each tabs node, whose tabs other than the selected one are
-   listed without what is in them. Returns the count. */
+   selection of each tabs node, accordion and tree, whose tabs other than
+   the selected one, and folds that are not unfolded, are listed without
+   what is in them, and shut rows without the rows they hold. Returns the
+   count. */
 static size_t list(hud_layout *layout, hud_store *store, const hud_style *style, struct text_engine *engine,
                    struct image_library *images, hud_handle window)
 {
@@ -462,10 +555,13 @@ static size_t list(hud_layout *layout, hud_store *store, const hud_style *style,
 
     while (store_exists(store, node)) {
         add(layout, store, style, engine, images, button, node, parent, count);
-        if (layout->items[count].tabs)
-            layout->items[count].show = keep_selection(store, node);
-        hud_handle child = store_first_child(store, node);
-        if (layout->items[count].tab && !is_true(store, node, HUD_KEY_SELECTED_MARK))
+        item *it = &layout->items[count];
+        if (it->tabs || it->accordion)
+            it->show = keep_selection(store, node, it->tabs);
+        if (it->tree)
+            keep_tree(store, node, layout->row_type);
+        hud_handle child = listed(layout, store, count, store_first_child(store, node));
+        if ((it->tab && !is_true(store, node, HUD_KEY_SELECTED_MARK)) || (it->fold && !it->unfolded))
             child = HUD_NO_HANDLE;
         if (store_exists(store, child)) {
             parent = count++;
@@ -473,10 +569,11 @@ static size_t list(hud_layout *layout, hud_store *store, const hud_style *style,
             continue;
         }
         count++;
-        node = store_next_sibling(store, node);
+        node = listed(layout, store, parent, store_next_sibling(store, node));
         while (!store_exists(store, node) && parent != NO_PARENT) {
-            node = store_next_sibling(store, layout->placed[parent].node);
-            parent = layout->items[parent].parent;
+            size_t up = layout->items[parent].parent;
+            node = listed(layout, store, up, store_next_sibling(store, layout->placed[parent].node));
+            parent = up;
         }
     }
     return count;
@@ -518,14 +615,22 @@ static void measure(hud_layout *layout, size_t count)
                 it->content[a] = it->sum[a] + it->gap * (float)(it->children - 1);
             if (it->dock)
                 it->content[a] = max_of(centre[a] + it->add[a], it->least[a]);
+            /* A row has its title before its children, and is as high as both. */
+            if (it->row)
+                it->content[a] = a ? max_of(it->content[1], it->title[1])
+                                   : it->title[0] + (it->children ? it->gap + it->content[0] : 0);
             /* A tabs node holds its strip above its page, which has its padding. */
             if (it->tabs)
                 it->content[a] = a ? it->max[1] + it->page[1] : max_of(it->sum[0], it->page[0]);
             /* Along an axis it scrolls, a scroll wants no length of its own. */
+            /* A fold's content shows below its title as far as it is open. */
+            float shown = it->unfolded ? 2 * it->padding + it->content[a] : 0;
             float own = it->set[a] >= 0              ? it->set[a]
                         : (it->scrolls >> a) & 1 ? 0
                         : it->tab                ? it->title[a]
                         : it->tabs               ? it->content[a]
+                        : it->fold               ? (a ? it->title[1] + it->part * shown : max_of(it->title[0], shown))
+                        : it->row && a           ? it->padding + it->content[1]
                                                   : 2 * it->padding + it->content[a];
             if (a == limited)
                 own = max_of(it->low, min_of(own, it->high));
@@ -533,8 +638,19 @@ static void measure(hud_layout *layout, size_t count)
         }
         if (it->tabs)
             it->strip = it->max[1];
+        if (it->row)
+            it->lead += it->title[0] + it->gap;
         if (!p)
             continue;
+        /* A row is one of its tree's, not part of what holds it. */
+        if (it->row) {
+            item *tree = &layout->items[it->tree_at];
+            p->nodes += it->nodes;
+            tree->children++;
+            tree->sum[1] += it->natural[1];
+            tree->max[0] = max_of(tree->max[0], it->natural[0]);
+            continue;
+        }
         /* The tabs after the selected one are measured before it. */
         if (p->tabs && i == p->chosen) {
             p->after = p->sum[0];
@@ -656,7 +772,16 @@ static void place(hud_layout *layout, size_t count, const float area_pos[2], con
             pos[1] = p->pos[1];
             size[1] = p->strip;
         }
-        for (int a = 0; a < 2 && !(p && (p->dock || p->tabs)); a++) {
+        /* A row is placed below the row before it in its tree. */
+        if (it->row) {
+            item *tree = &layout->items[it->tree_at];
+            pos[0] = tree->pos[0] + tree->padding;
+            size[0] = max_of(0, tree->size[0] - 2 * tree->padding);
+            pos[1] = tree->cursor;
+            size[1] = it->natural[1];
+            tree->cursor += size[1] + tree->gap;
+        }
+        for (int a = 0; a < 2 && !(p && (p->dock || p->tabs)) && !it->row; a++) {
             if (!p) {
                 pos[a] = area_pos[a];
                 size[a] = area_size[a];
@@ -703,10 +828,19 @@ static void place(hud_layout *layout, size_t count, const float area_pos[2], con
             it->size[0] = p->size[0];
             it->size[1] = max_of(0, p->size[1] - p->strip);
         }
+        /* A fold is placed as its title, and its content is arranged below
+           that, in the rest of its place, or while it slides, as high as it
+           wants, cut to its place. */
+        if (it->fold) {
+            it->shown = it->size[1];
+            shown.height = min_of(it->title[1], it->size[1]);
+            it->pos[1] += shown.height;
+            it->size[1] = it->slide ? 2 * it->padding + it->content[1] : max_of(0, it->size[1] - shown.height);
+        }
         if (it->direction >= 0) {
             int d = it->direction;
             it->cursor = it->pos[d] + it->padding;
-            if (it->centre && it->grow_total == 0)
+            if (it->centre && it->grow_total == 0 && !it->row)
                 it->cursor = it->pos[d] + (it->size[d] - it->content[d]) / 2;
             it->start = it->cursor;
             it->cursor += it->lead;
@@ -1050,7 +1184,7 @@ static void find_highlight(hud_layout *layout, size_t count)
    can no longer have it, and finds the node with the focus ring: the focus,
    or its selected item where it has one, while it was last moved by a key
    and the window is active. The ring is drawn after the last node within
-   the focus, and cut as the focus is. */
+   the focus, and cut as the node it is around is. */
 static void keep_focus(hud_layout *layout, hud_store *store, hud_handle window, size_t count)
 {
     layout->ring = layout->ring_after = layout->ring_cut = NO_PARENT;
@@ -1070,7 +1204,7 @@ static void keep_focus(hud_layout *layout, hud_store *store, hud_handle window, 
         const hud_value *selected = store_get(store, layout->placed[i].node, HUD_KEY_SELECTED);
         for (size_t k = i + 1; selected && selected->type == HUD_VALUE_HANDLE && k <= layout->ring_after; k++)
             if (hud_handle_equal(layout->placed[k].node, selected->as.handle))
-                layout->ring = k;
+                layout->ring = layout->ring_cut = k;
     }
 }
 
@@ -1086,7 +1220,7 @@ static void find_openings(hud_layout *layout, size_t count)
         layout->openings = hud_realloc(layout->openings, found, sizeof *layout->openings);
     }
     for (size_t i = 0; i < count; i++)
-        if (layout->items[i].opens)
+        if (layout->items[i].opens || layout->items[i].fold)
             layout->openings[layout->opening_count++] = i;
 }
 
@@ -1121,6 +1255,7 @@ const hud_placed *layout_arrange(hud_layout *layout, hud_store *store, const hud
     layout->raised = false;
     layout->active = false;
     layout->final = final;
+    layout->row_type = widgets_type(HUD_STR("tree_item"))->id;
 
     /* Sections are part of the window, so they reach its edges by default. */
     bool sections = store_type(store, store_first_child(store, window)) == layout_dock_type.id;
@@ -1155,7 +1290,9 @@ const size_t *layout_openings(const hud_layout *layout, size_t *count)
 
 void layout_opened(hud_store *store, hud_handle section, bool was)
 {
-    if (!store_get(store, section, HUD_KEY_OPEN_SIZE))
+    const hud_type *type = widgets_type_by_id(store_type(store, section));
+    bool fold = type && hud_str_equal(type->name, HUD_STR("accordion_item"));
+    if (!store_get(store, section, HUD_KEY_OPEN_SIZE) && !fold)
         store_set(store, section, HUD_KEY_OPENING, hud_none());
     else if (is_true(store, section, HUD_KEY_OPEN) != was && !store_get(store, section, HUD_KEY_OPENING))
         store_set(store, section, HUD_KEY_OPENING, hud_number(was ? 1 : 0));
@@ -1242,6 +1379,11 @@ void layout_draw(const hud_layout *layout, const hud_store *store, const hud_sty
         primitives_draw_fade(paint, it->opacity, index + it->nodes);
     if (it->lines && !it->over)
         draw_lines(style, paint, it->lines, placed->rect, layout->line);
+    if (it->slide) {
+        hud_placed cut = *placed;
+        cut.rect.height = it->shown;
+        primitives_draw_cut(store, style, type, paint, cut, 0);
+    }
     if (it->tabs) {
         /* The background is its strip's. */
         hud_placed strip = *placed;

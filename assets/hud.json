@@ -42,6 +42,10 @@
     "divider": {"color": "$border"},
     "tabs": {"background": "$surface"},
     "tab": {"color": "$muted", "hover": {"background": "$surface-hover"},
-            "selected": {"background": "$background", "color": "$text"}, "disabled": {"opacity": 0.5}}
+            "selected": {"background": "$background", "color": "$text"}, "disabled": {"opacity": 0.5}},
+    "accordion_item": {"background": "$surface", "color": "$text", "hover": {"background": "$surface-hover"},
+                       "disabled": {"opacity": 0.5}},
+    "tree_item": {"color": "$text", "hover": {"background": "$surface-hover"},
+                  "selected": {"background": "$accent", "color": "$accent-text"}, "disabled": {"opacity": 0.5}}
   }
 }

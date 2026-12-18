@@ -146,7 +146,8 @@ static void show_cursor(app *a, app_window *w, hal_cursor cursor)
 }
 
 /* Moves the window's drag through its machine. Cancelling or ending a drag
-   removes its picture and its cursor. */
+   removes its picture and its cursor, and a drag that starts ends a double
+   press. */
 static void step_drag(app *a, app_window *w, int event)
 {
     int next;
@@ -156,6 +157,8 @@ static void step_drag(app *a, app_window *w, int event)
         a->platform->window_repaint(w->hal);
     if (w->drag == DRAG_DRAGGING)
         show_cursor(a, w, HAL_CURSOR_ARROW);
+    if (next == DRAG_DRAGGING)
+        w->pressed = HUD_NO_HANDLE;
     w->drag = next;
 }
 
@@ -197,6 +200,17 @@ static const char *set_open(app *a, hud_handle node, bool open)
     else
         layout_opened(a->store, node, !open);
     return app_send(a, session_open_changed(a->session, node, open));
+}
+
+/* Opens or closes an item for the user, as set_open does, and with it
+   closes the other items single closes, each telling the host. */
+static const char *open_item(app *a, hud_handle item, bool open)
+{
+    const char *error = set_open(a, item, open);
+    for (hud_handle other = widgets_single(a->store, item); !error && store_exists(a->store, other);
+         other = widgets_single(a->store, item))
+        error = set_open(a, other, false);
+    return error;
 }
 
 static app_move *find_move(app_window *w, hud_handle node)
@@ -521,9 +535,11 @@ static const char *follow_drag(app *a, app_window *w, const hal_event *event, co
 /* Applies a pointer event to the window's sections that open on hover, drag,
    section handles and widgets. While a drag is under way, it alone follows
    the pointer, showing whether it can be dropped there. A held handle is
-   dragged. A second press on a handle within 0.4 seconds, without a drag
-   after the first, restores its size instead. A press, after what else it
-   does, closes the open overlays it is not in. */
+   dragged. A second press on the same handle or widget within 0.4 seconds,
+   without a drag after the first, is a double press: on a handle it
+   restores the size instead, and on a widget it does what widgets_double
+   says, after what the press itself does. A press, after what else it does,
+   closes the open overlays it is not in. */
 static const char *pointer_event(app *a, app_window *w, const hal_event *event)
 {
     static const input_pointer pointer[] = {
@@ -569,17 +585,26 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
     hud_handle active;
     hud_handle clicked =
         input_pointer_event(a->store, placed, count, pointer[event->type], x, y, handle, bar, &active);
+    bool twice = false;
+    hud_handle hit = HUD_NO_HANDLE;
+    if (event->type == HAL_POINTER_DOWN) {
+        bool drag;
+        hit = store_exists(a->store, active) ? active
+              : bar.over                     ? HUD_NO_HANDLE
+                                             : input_hit(a->store, placed, count, x, y, &drag);
+        twice = store_exists(a->store, hit) && hud_handle_equal(hit, w->pressed) && !w->dragged &&
+                event->time - w->pressed_at <= 0.4;
+        w->pressed = twice ? HUD_NO_HANDLE : hit;
+        w->pressed_at = event->time;
+        w->dragged = false;
+    }
     if (event->type == HAL_POINTER_DOWN && store_exists(a->store, active)) {
-        bool twice = hud_handle_equal(active, w->pressed) && !w->dragged && event->time - w->pressed_at <= 0.4;
         if (twice)
             layout_restore(a->layout, a->store, active);
-        w->pressed = twice ? HUD_NO_HANDLE : active;
-        w->pressed_at = event->time;
         w->held = twice ? HUD_NO_HANDLE : active;
         keep_sizes(a, w, active);
         w->axis = axis;
         w->offset = offset;
-        w->dragged = false;
     } else if (event->type == HAL_POINTER_UP || event->type == HAL_CAPTURE_LOST) {
         w->held = HUD_NO_HANDLE;
     }
@@ -595,14 +620,23 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
     show_cursor(a, w, cursor);
 
     widgets_part part = widgets_pointer(a->store, a->style, placed, count, x, y, clicked);
+    hud_handle target = clicked;
+    if (twice && !store_exists(a->store, active)) {
+        part = widgets_double(a->store, hit);
+        target = hit;
+    }
+    if (part == WIDGETS_ACTIVATE)
+        return app_send(a, session_activated(a->session, widgets_control(a->store, target), target));
     if (part == WIDGETS_MINIMIZE || part == WIDGETS_MAXIMIZE)
         a->platform->window_control(w->hal, part == WIDGETS_MINIMIZE ? HAL_MINIMIZE : HAL_TOGGLE_MAXIMIZE);
     if (part == WIDGETS_CLOSE)
         return app_send(a, session_close_requested(a->session, w->node));
     if (part == WIDGETS_SELECT)
-        return app_send(a, session_selected(a->session, store_parent(a->store, clicked)));
+        return app_send(a, session_selected(a->session, widgets_control(a->store, clicked)));
     if (part == WIDGETS_CLOSE_TAB)
         return app_send(a, session_close(a->session, clicked));
+    if (part == WIDGETS_OPEN)
+        return open_item(a, target, !is_open(a->store, target));
     return app_send(a, session_click(a->session, clicked));
 }
 
@@ -718,8 +752,9 @@ static const char *escape(app *a, app_window *w)
 }
 
 /* Tab moves the window's keyboard focus, Enter or Space clicks the button
-   that has it (architecture 8.3), and Left, Right, Home and End move the
-   selection of the tabs node that has it (architecture 7.11). */
+   that has it (architecture 8.3), and the other keys do what widgets_key
+   says to the control that has it (architecture 7.11). A selection moved
+   by a key is scrolled into view. */
 static const char *key_event(app *a, app_window *w, const hal_event *event)
 {
     size_t count;
@@ -730,18 +765,28 @@ static const char *key_event(app *a, app_window *w, const hal_event *event)
         return NULL;
     }
     hud_handle focus = input_activate(a->store, placed, count, w->node);
-    if (event->key == HAL_KEY_ENTER || event->key == HAL_KEY_SPACE)
-        return app_send(a, session_click(a->session, focus));
     static const struct {
         hal_key key;
-        widgets_move move;
-    } moves[] = {{HAL_KEY_LEFT, WIDGETS_PREVIOUS},
-                 {HAL_KEY_RIGHT, WIDGETS_NEXT},
-                 {HAL_KEY_HOME, WIDGETS_FIRST},
-                 {HAL_KEY_END, WIDGETS_LAST}};
-    for (size_t i = 0; i < sizeof moves / sizeof *moves; i++)
-        if (event->key == moves[i].key && widgets_select(a->store, focus, moves[i].move))
+        widgets_key_code code;
+    } keys[] = {{HAL_KEY_LEFT, WIDGETS_KEY_LEFT}, {HAL_KEY_RIGHT, WIDGETS_KEY_RIGHT}, {HAL_KEY_UP, WIDGETS_KEY_UP},
+                {HAL_KEY_DOWN, WIDGETS_KEY_DOWN}, {HAL_KEY_HOME, WIDGETS_KEY_HOME},   {HAL_KEY_END, WIDGETS_KEY_END},
+                {HAL_KEY_ENTER, WIDGETS_KEY_ENTER}, {HAL_KEY_SPACE, WIDGETS_KEY_SPACE}};
+    for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
+        if (event->key != keys[i].key)
+            continue;
+        hud_handle item;
+        widgets_part part = widgets_key(a->store, focus, keys[i].code, &item);
+        if (part == WIDGETS_SELECT) {
+            input_show(a->store, placed, count, item);
             return app_send(a, session_selected(a->session, focus));
+        }
+        if (part == WIDGETS_OPEN)
+            return open_item(a, item, !is_open(a->store, item));
+        if (part == WIDGETS_ACTIVATE)
+            return app_send(a, session_activated(a->session, focus, item));
+        if (event->key == HAL_KEY_ENTER || event->key == HAL_KEY_SPACE)
+            return app_send(a, session_click(a->session, focus));
+    }
     return NULL;
 }
 

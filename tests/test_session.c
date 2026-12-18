@@ -2349,6 +2349,8 @@ static void test_tabs(void)
     CHECK(number_is("a", HUD_KEY_PADDING, 2) && number_is("a", HUD_KEY_GAP, 3) &&
           number_is("a", HUD_KEY_BACKGROUND, 0xFF0000FF) && number_is("a", HUD_KEY_COLOR, 0x00FF00FF) &&
           number_is("a", HUD_KEY_RADIUS, 4) && value("a", HUD_KEY_BORDER));
+    /* Without since, every selection kept, by the host or as arranged:
+       none for q yet, which has not been. */
     OK("state.get", "{'window':'main'}",
        "{'revision':31,'window':{'width':480,'height':320},'nodes':{'t':{'selected':'b'}},"
        "'context':{'active':false,'focus':null,'pointer':null}}");
@@ -2356,8 +2358,8 @@ static void test_tabs(void)
     /* What is refused changes nothing. */
     snapshot("main", before);
     static const char *const bad[][2] = {
-        {"{'selected':'zz'}", "ops[0].props.selected: no tab of it has the id 'zz'"},
-        {"{'selected':'t'}", "ops[0].props.selected: no tab of it has the id 't'"},
+        {"{'selected':'zz'}", "ops[0].props.selected: no item of it has the id 'zz'"},
+        {"{'selected':'t'}", "ops[0].props.selected: no item of it has the id 't'"},
         {"{'selected':1}", "ops[0].props.selected: must be an id, or null"},
         {"{'selected':''}", "ops[0].props.selected: must be an id, or null"},
         {"{'radius':4}", "ops[0].props.radius: not a property of tabs"},
@@ -2401,13 +2403,17 @@ static void test_tabs(void)
     /* An item that is not a child: one deeper down, or in another window. */
     FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'tabs','selected':'x','children':["
          "{'type':'tab','children':[{'type':'box','id':'x'}]}]}]}}",
-         "root.children[0].selected: no tab of it has the id 'x'");
+         "root.children[0].selected: no item of it has the id 'x'");
 
     /* The host's selection, which state.get reports since it changed. */
     OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'t','props':{'selected':'a'}}]}", "{'revision':32}");
     OK("state.get", "{'window':'main','since':31}", "{'revision':32,'window':{},'nodes':{'t':{'selected':'a'}}}");
     OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'t','props':{'selected':null}}]}", "{'revision':33}");
-    CHECK(!value("t", HUD_KEY_SELECTED));
+    CHECK(value("t", HUD_KEY_SELECTED)->type == HUD_VALUE_HANDLE &&
+          !store_exists(store, value("t", HUD_KEY_SELECTED)->as.handle));
+    /* null is reported too, since it changed. */
+    OK("state.get", "{'window':'main','since':32}", "{'revision':33,'window':{},'nodes':{'t':{'selected':null}}}");
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'t','props':{'selected':null}}]}", "{'revision':33}");
     /* A tab moved or removed is selected no longer. */
     OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'t','props':{'selected':'b'}},"
        "{'op':'remove','node':'b'}]}", "{'revision':35}");
@@ -2433,6 +2439,177 @@ static void test_tabs(void)
     EVENT(session_close(session, node("main", "t")), "");
     EVENT(session_selected(session, HUD_NO_HANDLE), "");
     EVENT(session_close(session, HUD_NO_HANDLE), "");
+    end();
+}
+
+/* accordion and accordion_item (architecture 7.11): their properties,
+   where they may be, open set by the host, single, state.get and the
+   user's events. */
+static void test_accordions(void)
+{
+    char before[SNAPSHOT_SIZE], after[SNAPSHOT_SIZE];
+    begin_main();
+    OK("view.set",
+       "{'window':'main','root':{'type':'column','id':'c','children':[{'type':'accordion','id':'acc','single':true,"
+       "'padding':4,'gap':2,'background':'#FFFFFF','color':'#000000','children':["
+       "{'type':'accordion_item','id':'a','title':'One','open':true,'grow':1,'padding':2,'gap':3,'background':'#FF0000',"
+       "'color':'#00FF00','border':{'width':1,'color':'#0000FF'},'on':['open_changed'],'children':[{'type':'box'}]},"
+       "{'type':'accordion_item','id':'b','disabled':true,'on':['open_changed']},{'type':'accordion_item','id':'x'}]}]}}",
+       "{'revision':27}");
+    CHECK(hud_value_equal(*value("acc", HUD_KEY_SINGLE), hud_bool(true)) && number_is("acc", HUD_KEY_PADDING, 4) &&
+          number_is("acc", HUD_KEY_GAP, 2) && number_is("acc", HUD_KEY_BACKGROUND, 0xFFFFFFFF) &&
+          number_is("acc", HUD_KEY_COLOR, 0x000000FF));
+    CHECK(hud_str_equal(value("a", HUD_KEY_TITLE)->as.string, HUD_STR("One")) &&
+          hud_value_equal(*value("a", HUD_KEY_OPEN), hud_bool(true)) && number_is("a", HUD_KEY_GROW, 1) &&
+          hud_value_equal(*value("b", HUD_KEY_DISABLED), hud_bool(true)));
+    CHECK(number_is("a", HUD_KEY_PADDING, 2) && number_is("a", HUD_KEY_GAP, 3) &&
+          number_is("a", HUD_KEY_BACKGROUND, 0xFF0000FF) && number_is("a", HUD_KEY_COLOR, 0x00FF00FF) &&
+          value("a", HUD_KEY_BORDER) && hud_value_equal(*value("a", HUD_KEY_ON_OPEN_CHANGED), hud_bool(true)));
+    /* The open item is reported, the others not until opened or closed,
+       and an accordion has no selection to report. */
+    OK("state.get", "{'window':'main'}",
+       "{'revision':27,'window':{'width':480,'height':320},'nodes':{'a':{'open':true}},"
+       "'context':{'active':false,'focus':null,'pointer':null}}");
+
+    /* What is refused changes nothing. */
+    snapshot("main", before);
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'acc','props':{'selected':'a'}}]}",
+         "ops[0].props.selected: not a property of accordion");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'acc','props':{'single':1}}]}",
+         "ops[0].props.single: must be true or false");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'open':'yes'}}]}",
+         "ops[0].props.open: must be true or false");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'radius':2}}]}",
+         "ops[0].props.radius: not a property of accordion_item");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'open_size':20}}]}",
+         "ops[0].props.open_size: needs the parent to be a dock");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'c','props':{'open':true}}]}",
+         "ops[0].props.open: needs the parent to be a dock");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'acc','node':{'type':'text','text':'x'}}]}",
+         "ops[0].node.type: a child of an accordion must be an accordion_item");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'c','node':{'type':'accordion_item'}}]}",
+         "ops[0].node.type: an accordion_item must be a child of an accordion");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'a','node':{'type':'accordion_item'}}]}",
+         "ops[0].node.type: an accordion_item must be a child of an accordion");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'a','parent':'c'}]}",
+         "ops[0].parent: an accordion_item must be a child of an accordion");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'c','node':{'type':'accordion','children':["
+         "{'type':'tab'}]}}]}",
+         "ops[0].node.children[0].type: a tab must be a child of a tabs");
+    snapshot("main", after);
+    CHECK(strcmp(before, after) == 0);
+
+    /* An open item moves to another accordion with its open, and back, to
+       the end. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'c','node':{'type':'accordion','id':'acc2'}},"
+       "{'op':'move','node':'a','parent':'acc2'},{'op':'move','node':'a','parent':'acc'}]}", "{'revision':30}");
+    /* The host opens one in a single accordion: the other closes, without
+       an event, and both are reported. Closing changes nothing else. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'x','props':{'open':true}}]}", "{'revision':34}");
+    CHECK(hud_value_equal(*value("a", HUD_KEY_OPEN), hud_bool(false)) &&
+          hud_value_equal(*value("x", HUD_KEY_OPEN), hud_bool(true)));
+    OK("state.get", "{'window':'main','since':30}",
+       "{'revision':34,'window':{},'nodes':{'x':{'open':true},'a':{'open':false}}}");
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'x','props':{'open':false}}]}", "{'revision':35}");
+    OK("state.get", "{'window':'main','since':34}", "{'revision':35,'window':{},'nodes':{'x':{'open':false}}}");
+    /* Not single: both open. Set again while open, nothing closes. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'acc','props':{'single':false}},"
+       "{'op':'set','node':'a','props':{'open':true}},{'op':'set','node':'x','props':{'open':true}},"
+       "{'op':'set','node':'acc','props':{'single':true}},{'op':'set','node':'a','props':{'title':'Again'}}]}",
+       "{'revision':40}");
+    CHECK(hud_value_equal(*value("a", HUD_KEY_OPEN), hud_bool(true)) &&
+          hud_value_equal(*value("x", HUD_KEY_OPEN), hud_bool(true)));
+    /* Opening and closing by the host move it, as a section's does. */
+    CHECK(value("a", HUD_KEY_OPENING) && value("x", HUD_KEY_OPENING));
+
+    /* Events, for what asked, with the open_changed payload. */
+    EVENT(session_open_changed(session, node("main", "a"), true),
+          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':40,'node':'a','type':'open_changed',"
+          "'open':true}}");
+    EVENT(session_open_changed(session, node("main", "x"), true), "");
+    end();
+}
+
+/* Trees: items in a tree or in each other, the selection at any depth or
+   none, and open on items, reported by state.get. */
+static void test_trees(void)
+{
+    char before[SNAPSHOT_SIZE], after[SNAPSHOT_SIZE];
+    begin_main();
+    OK("view.set",
+       "{'window':'main','root':{'type':'column','id':'c','children':[{'type':'tree','id':'t','selected':'a1',"
+       "'indent':10,'padding':4,'gap':2,'background':'#FFFFFF','color':'#000000','on':['selected','activated'],"
+       "'children':[{'type':'tree_item','id':'a','open':true,'padding':2,'gap':3,'radius':4,'background':'#FF0000',"
+       "'color':'#00FF00','on':['open_changed'],'children':[{'type':'text','text':'A'},"
+       "{'type':'tree_item','id':'a1','expandable':true},{'type':'tree_item','id':'a2','disabled':true}]},"
+       "{'type':'tree_item','id':'b'}]}]}}",
+       "{'revision':29}");
+    CHECK(number_is("t", HUD_KEY_INDENT, 10) && number_is("t", HUD_KEY_PADDING, 4) && number_is("t", HUD_KEY_GAP, 2) &&
+          number_is("t", HUD_KEY_BACKGROUND, 0xFFFFFFFF) && number_is("t", HUD_KEY_COLOR, 0x000000FF) &&
+          hud_value_equal(*value("t", HUD_KEY_ON_ACTIVATED), hud_bool(true)));
+    CHECK(hud_handle_equal(value("t", HUD_KEY_SELECTED)->as.handle, node("main", "a1")));
+    CHECK(hud_value_equal(*value("a", HUD_KEY_OPEN), hud_bool(true)) && number_is("a", HUD_KEY_PADDING, 2) &&
+          number_is("a", HUD_KEY_GAP, 3) && number_is("a", HUD_KEY_RADIUS, 4) &&
+          number_is("a", HUD_KEY_BACKGROUND, 0xFF0000FF) && number_is("a", HUD_KEY_COLOR, 0x00FF00FF) &&
+          hud_value_equal(*value("a1", HUD_KEY_EXPANDABLE), hud_bool(true)) &&
+          hud_value_equal(*value("a2", HUD_KEY_DISABLED), hud_bool(true)));
+    OK("state.get", "{'window':'main'}",
+       "{'revision':29,'window':{'width':480,'height':320},'nodes':{'t':{'selected':'a1'},'a':{'open':true}},"
+       "'context':{'active':false,'focus':null,'pointer':null}}");
+
+    /* What is refused changes nothing. */
+    snapshot("main", before);
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'t','props':{'selected':'c'}}]}",
+         "ops[0].props.selected: no item of it has the id 'c'");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'t','props':{'selected':'nope'}}]}",
+         "ops[0].props.selected: no item of it has the id 'nope'");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'t','props':{'indent':-1}}]}",
+         "ops[0].props.indent: must be a number from 0 to 1000000");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'t','props':{'open':true}}]}",
+         "ops[0].props.open: needs the parent to be a dock");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'expandable':1}}]}",
+         "ops[0].props.expandable: must be true or false");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'title':'x'}}]}",
+         "ops[0].props.title: not a property of tree_item");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'t','node':{'type':'text','text':'x'}}]}",
+         "ops[0].node.type: a child of a tree must be a tree_item");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'c','node':{'type':'tree_item'}}]}",
+         "ops[0].node.type: a tree_item must be a child of a tree or a tree_item");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'move','node':'b','parent':'c'}]}",
+         "ops[0].parent: a tree_item must be a child of a tree or a tree_item");
+    snapshot("main", after);
+    CHECK(strcmp(before, after) == 0);
+
+    /* Items go in items, and with any other nodes. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'a1','node':{'type':'tree_item','id':'a1x',"
+       "'children':[{'type':'button','children':[{'type':'text','text':'x'}]}]}},{'op':'move','node':'b','parent':'a1'}]}",
+       "{'revision':34}");
+    /* Selected deep, or none, and reported with since. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'t','props':{'selected':'a1x'}}]}", "{'revision':35}");
+    CHECK(hud_handle_equal(value("t", HUD_KEY_SELECTED)->as.handle, node("main", "a1x")));
+    OK("state.get", "{'window':'main','since':34}", "{'revision':35,'window':{},'nodes':{'t':{'selected':'a1x'}}}");
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'t','props':{'selected':null}}]}", "{'revision':36}");
+    CHECK(value("t", HUD_KEY_SELECTED)->type == HUD_VALUE_HANDLE &&
+          !store_exists(store, value("t", HUD_KEY_SELECTED)->as.handle));
+    OK("state.get", "{'window':'main','since':35}", "{'revision':36,'window':{},'nodes':{'t':{'selected':null}}}");
+    /* Opened by the host, and reported. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'a1','props':{'open':true}}]}", "{'revision':37}");
+    OK("state.get", "{'window':'main','since':36}", "{'revision':37,'window':{},'nodes':{'a1':{'open':true}}}");
+
+    /* Events, for what asked. */
+    store_set(store, node("main", "t"), HUD_KEY_SELECTED, hud_handle_value(node("main", "a1")));
+    EVENT(session_selected(session, node("main", "t")),
+          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':38,'node':'t','type':'selected',"
+          "'selected':'a1'}}");
+    EVENT(session_activated(session, node("main", "t"), node("main", "a1x")),
+          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':38,'node':'t','type':'activated',"
+          "'item':'a1x'}}");
+    EVENT(session_open_changed(session, node("main", "a"), false),
+          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':38,'node':'a','type':'open_changed',"
+          "'open':false}}");
+    EVENT(session_open_changed(session, node("main", "a1"), true), "");
+    store_set(store, node("main", "t"), HUD_KEY_ON_ACTIVATED, hud_none());
+    EVENT(session_activated(session, node("main", "t"), node("main", "a1x")), "");
     end();
 }
 
@@ -2473,5 +2650,7 @@ int main(void)
     test_context_changed();
     test_context_near();
     test_tabs();
+    test_accordions();
+    test_trees();
     return 0;
 }

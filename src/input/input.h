@@ -69,6 +69,11 @@ hud_handle input_topmost(const hud_placed *placed, size_t count, float x, float 
    changing nothing, if no node can have the focus. */
 bool input_tab(struct hud_store *store, const hud_placed *placed, size_t count, hud_handle window, bool back);
 
+/* Moves the scrolls the node is in, the innermost first, just enough that
+   it shows in each, as input_tab does. Nothing for a node not in the
+   placed list. */
+void input_show(struct hud_store *store, const hud_placed *placed, size_t count, hud_handle node);
+
 /* What Enter or Space does, or a key that moves a selection: the widget with
    the window's focus, which is then clicked, or has its selection moved,
    unless something is pressed. Otherwise HUD_NO_HANDLE. Changes nothing. */

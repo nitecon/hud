@@ -380,6 +380,9 @@ Results are cached. A change only re-measures the affected nodes and stops where
 | `button`, `menu_item`, `text_input` and other widgets with content | 10 | 10 |
 | `tabs`: around and between what the selected tab holds, below the strip | 10 | 10 |
 | `tab`: around and between its title's icon, text and close mark | 10 | 10 |
+| `accordion`, `tree` | 0 | 0 |
+| `accordion_item`: around and between its title's arrow and text, and what it holds | 10 | 10 |
+| `tree_item`: its row, 8 left and right and half that above and below, and between its arrow and what it shows | 8 | 6 |
 | `heading` | 10 | |
 | `row`, `column`, `list` | 0 | 10 |
 | `dock`, `overlay`, `canvas`, `scroll` | 0 | 0 |
@@ -689,19 +692,21 @@ Three controls that most applications need and that must respond without the hos
 **Trees.** `tree` shows `tree_item` children, which may hold further items to any depth.
 
 ```json
-{"type":"tree","id":"files","selected":"main.c","events":["selected","activated","open_changed"],"children":[
-  {"type":"tree_item","id":"src","open":true,"children":[
+{"type":"tree","id":"files","selected":"main.c","on":["selected","activated"],"children":[
+  {"type":"tree_item","id":"src","open":true,"on":["open_changed"],"children":[
     {"type":"image","image":"hud.folder"},{"type":"text","text":"src"},
     {"type":"tree_item","id":"main.c","children":[
       {"type":"image","image":"hud.file-code"},{"type":"text","text":"main.c"}]}]}]}
 ```
 
-- **An item's row and its items:** the children of a `tree_item` that are themselves items are what it holds. Its other children are arranged as a row and are what it shows, so a row can hold an icon, text, a badge or a button.
-- **Opening:** an item that holds items shows an arrow. A press on the arrow, or a double press on the row, opens or closes it at once, with the `open_changed` event. Each level is set in by one step.
+- **Where they may be:** a `tree_item` is only ever a child of a `tree` or of another `tree_item`, and a `tree` has only `tree_item` children. Anything else is an error, as for tabs.
+- **Their properties:** `tree` takes `selected`, `indent`, and `padding`, `gap`, `background` and `color`. `tree_item` takes `open`, `expandable`, `disabled`, and `padding`, `gap`, `background`, `color` and `radius`, which are its row's.
+- **An item's row and its items:** the children of a `tree_item` that are themselves items are what it holds. Its other children are arranged as a row and are what it shows, so a row can hold an icon, text, a badge or a button. Rows are as wide as the tree, in the order of the tree, each after the arrow's place, centred across the row.
+- **Opening:** an item that holds items shows an arrow. A click on the arrow, or a double press on the row, opens or closes it at once, with the `open_changed` event, which the item asks for, as a section does. It is not animated. Each level is set in by `indent`, 16 if not given.
 - **Filling in later:** an item with `"expandable": true` shows the arrow while it holds nothing. When the user opens it, the host adds its items in answer to `open_changed`, so a deep folder tree is only sent as far as it has been opened.
-- **Selecting:** a press on a row selects it, with the `selected` event. `activated` is sent for a double press on a row that holds no items, and for Enter: opening a file, for example. One item is selected at a time.
-- **Keys:** Up and Down move the selection through the rows that show. Right opens an item, or goes to its first item. Left closes it, or goes to the item that holds it. Home and End go to the first and last row.
-- **Scrolling:** a tree is as tall as its open rows. Put it in a `scroll` ([§7.10](#710-scrolling)), which moves to keep the selection in view.
+- **Selecting:** a click on a row selects it, with the `selected` event, `{"type":"selected","node":"files","selected":"main.c"}`, but not one on its arrow or on a widget in it. `activated`, `{"type":"activated","node":"files","item":"main.c"}`, is sent for a double press on a row that cannot open, and for Enter on one: opening a file, for example. The first press of a double press still selects. One item is selected at a time, at any depth, or none: unlike tabs, nothing is selected until the user or the host selects it, and `selected` may be null. A selected item that is removed or moved out of the tree leaves none, and one hidden in a closed item moves to the outermost closed item, which shows. No event is sent for either. A disabled item cannot be selected, opened or activated by the user.
+- **Keys:** Up and Down move the selection through the rows that show, passing over disabled rows and stopping at the ends, and from none Down goes to the first row and Up to the last. Right opens an item, or goes to its first item. Left closes it, or goes to the item that holds it. Home and End go to the first and last row. Enter opens or closes an item that can open, and activates one that cannot. Space does nothing. The focus ring is around the selected row, or around the tree when none is.
+- **Scrolling:** a tree is as tall as its open rows. Put it in a `scroll` ([§7.10](#710-scrolling)), which moves to show the selection when a key moves it.
 - **Size:** only the rows of open items are arranged. A tree is not virtualised, so tens of thousands of rows open at once will be slow. That is what `list` is for.
 
 **Accordions.** `accordion` stacks `accordion_item` children, each a title that opens and closes what is under it.
@@ -712,16 +717,18 @@ Three controls that most applications need and that must respond without the hos
   {"type":"accordion_item","id":"timeline","title":"Timeline","children":[]}]}
 ```
 
-- **Opening:** a press on a title opens or closes its item at once, with `open_changed`. It is animated as sections that open are ([§7.8](#78-sections-that-open)).
-- **`"single": true`** on the accordion closes the others when one opens. Otherwise any number may be open.
-- **Height:** an open item is as tall as its content. One with `grow` instead takes a share of what is left of the accordion's height, and its content would then be a `scroll`.
-- **Keys:** Up and Down move between the titles, and Enter or Space opens or closes the one focused.
+- **Where they may be:** an `accordion_item` is only ever a child of an `accordion`, which has only `accordion_item` children.
+- **Their properties:** `accordion` takes `single`, and `padding`, `gap`, `background` and `color`. `accordion_item` takes `title`, `open`, `disabled`, `grow`, and `padding`, `gap`, `background`, `color` and `border`, which are its title's and those of what it holds, arranged as a column below the title.
+- **Opening:** a click on a title opens or closes its item at once, with `open_changed`, which the item asks for. A disabled item cannot be opened or closed by the user. It is animated as sections that open are ([§7.8](#78-sections-that-open)). While it moves, what it holds is cut to the item's place, the item does not grow, and what it holds cannot be pressed.
+- **`"single": true`** on the accordion closes the others when one opens, by the user or by the host's `open`. When the user opened it, each item that closes sends its own `open_changed`, and the host's own `open` sends none. Items already open when the accordion is made, or when `single` is set, stay open. Otherwise any number may be open.
+- **Height:** an open item is as tall as its content. One with `grow` instead takes a share of what is left of the accordion's height, and its content would then be a `scroll`. A closed item is its title only, and what it holds is not arranged.
+- **Keys:** Up and Down move between the titles, passing over disabled items and stopping at the ends, Home and End go to the first and last, and Enter or Space opens or closes the one the keys are on. A click on a title also makes it the one the keys are on. It has no `selected` look and is not returned by `state.get`. The focus ring is around its title.
 
 **Needed first, in this order**
 
 1. The `selected` state of styles. Built.
-2. More keys from the platform: the arrows, Home and End, built, and a middle press of the pointer, built. A double press.
-3. `tabs`, built, then `accordion`, then `tree`, each with its look in hud's sheet.
+2. More keys from the platform: the arrows, Home and End, built, and a middle press of the pointer, built. A double press, built.
+3. `tabs`, built, then `accordion`, built, then `tree`, built, each with its look in hud's sheet.
 
 **Not yet:** several items selected at once, renaming an item in place, typing to find an item, tabs along another edge, dragging a tab out into a window of its own, and resizing accordion items against each other.
 
@@ -739,9 +746,10 @@ No new module is needed:
 | How far a `scroll`'s content can move, keeping its position in range, and where its bar is | `layout` |
 | The bar's thumb | `primitives` |
 | Cursors, wheel and trackpad movement, and drags to and from other programs | HAL platform table |
-| Keeping a control's selection on one of its items, marking that item, and where a tab's title and page are and how far its strip moves | `layout` |
-| What a click, a middle press or a key does to a selection, and a tab's title, icon and close mark | `widgets` |
+| Keeping a control's selection on one of its items, marking that item, where a tab's title and page are and how far its strip moves, where an accordion item's content goes, and a tree's rows | `layout` |
+| What a click, a double press, a middle press or a key does to a selection or to opening, and a tab's title, icon and close mark, an accordion item's title and a tree item's arrow | `widgets` |
 | The arrow keys, Home and End, and the middle press | HAL platform table |
+| A double press: a second press on the same widget or handle within 0.4 seconds, without a drag after the first | `app` |
 
 ## 8. Scaling, text and input
 
@@ -767,7 +775,7 @@ Text uses the same engine on every OS, so line breaks and sizes match everywhere
 
 ### 8.3 Input
 
-- **Pointer events** go to the topmost node under the pointer, then up through its parents until one handles them, only while the pointer is within the parent's own rectangle: a press on a tab's page is not on the tab, whose rectangle is its title. A pressed widget captures the pointer until release.
+- **Pointer events** go to the topmost node under the pointer, then up through its parents until one handles them, only while the pointer is within the parent's own rectangle: a press on a tab's page is not on the tab, whose rectangle is its title. A parent of the node's own type that the pointer is not in, as a tree item is to the items it holds, whose rows are below its own, is passed over to its parent. A pressed widget captures the pointer until release.
 - **Keyboard events** go to the focused node, then up through its parents. Tab order follows the tree unless overridden.
 - **Built-in behaviour** covers hover, press, focus, scrolling and text editing. It responds on the next frame regardless of how busy the host is.
 
@@ -788,10 +796,10 @@ Text uses the same engine on every OS, so line breaks and sizes match everywhere
 
 **Keyboard focus.** One node per window has the focus, or none.
 
-- **What can have it:** a widget that is not disabled, and any node with `"focusable": true`. `"focusable": false` takes it from a widget. Only a button and `tabs` are such widgets so far.
+- **What can have it:** a widget that is not disabled, and any node with `"focusable": true`. `"focusable": false` takes it from a widget. Only a button, `tabs`, `accordion` and `tree` are such widgets so far.
 - **Moving it:** Tab goes to the next such node in the order of the tree, and Shift+Tab to the one before, around the window. A press on such a node gives it the focus, and a press elsewhere changes nothing. `focus.set` takes a `window` and a `node`, or null for none. Focus on a node that is removed, disabled or no longer arranged goes to none when hud next arranges the window. A node inside a closed section or scrolled out of sight is still arranged, so it keeps the focus, and Tab moves the scrolls it is in just enough to show it.
-- **Showing it:** the `focused` state of styles ([§7.3](#73-styles)) applies to the node. When the focus was last moved with the keyboard and the window is active, hud also draws a ring around it, or around the selected tab's title for `tabs`, in the colour of hud's other marks, 2 units wide and 1 unit outside its edge, so a keyboard user always sees it and a mouse user is not distracted by it.
-- **Using it:** Enter or Space on a focused button is a click, except while a press is held. Left, Right, Home and End move the selection of a focused `tabs` ([§7.11](#711-tabs-trees-and-accordions)). A held key repeats as the system repeats it, so a held Enter or Space clicks again.
+- **Showing it:** the `focused` state of styles ([§7.3](#73-styles)) applies to the node. When the focus was last moved with the keyboard and the window is active, hud also draws a ring around it, or around the selected tab's title for `tabs`, the title of the item the keys are on for an `accordion`, and the selected row for a `tree`, cut as that title or row is, in the colour of hud's other marks, 2 units wide and 1 unit outside its edge, so a keyboard user always sees it and a mouse user is not distracted by it.
+- **Using it:** Enter or Space on a focused button is a click, except while a press is held. Left, Right, Home and End move the selection of a focused `tabs`, and the keys of [§7.11](#711-tabs-trees-and-accordions) work a focused `accordion` or `tree`. A held key repeats as the system repeats it, so a held Enter or Space clicks again.
 
 **Text fields** need care because the user and the host can change the same text at once. hud owns the text while it is being edited, including cursor, selection, undo and IME composition. When the host sets the text, it includes the last window revision it saw ([§5.4](#54-state)), and hud rejects the update if the user has changed that field since. Keystrokes are never lost to a late reply.
 

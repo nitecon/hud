@@ -9,9 +9,9 @@
    (architecture 7.10), under HUD_KEY_SCROLL_X and HUD_KEY_SCROLL_Y, and to
    take a window's keyboard focus, under HUD_KEY_FOCUS, from a node that is
    no longer placed or focusable (architecture 8.3), and to keep each tabs
-   node's selection and its strip's position (architecture 7.11), under
-   HUD_KEY_SELECTED, HUD_KEY_SELECTED_AT, HUD_KEY_SELECTED_MARK and
-   HUD_KEY_SCROLL_X. */
+   node's selection and its strip's position, the item an accordion's keys
+   are on, and a tree's selection (architecture 7.11), under HUD_KEY_SELECTED,
+   HUD_KEY_SELECTED_AT, HUD_KEY_SELECTED_MARK and HUD_KEY_SCROLL_X. */
 #ifndef HUD_LAYOUT_H
 #define HUD_LAYOUT_H
 
@@ -64,8 +64,8 @@ void layout_free(hud_layout *layout); /* NULL is allowed */
    HUD_KEY_SELECTED: where it is on none, as when the selected tab was
    removed, on the one at the index the selected one last had, under
    HUD_KEY_SELECTED_AT, which was the one after it, or else the last, and
-   on the first if none was kept. Only the selected tab has
-   HUD_KEY_SELECTED_MARK. Its tabs are placed as their titles, each as wide
+   on the first if none was kept, or HUD_NO_HANDLE without tabs. Only the
+   selected tab has HUD_KEY_SELECTED_MARK. Its tabs are placed as their titles, each as wide
    as widgets_measure gives it, in a row along its top, its strip, as high
    as the highest, moved left by its position, which is kept from 0 to its
    range: how far the strip is longer than the tabs node. That range is
@@ -75,6 +75,30 @@ void layout_free(hud_layout *layout); /* NULL is allowed */
    the other tabs' are not listed at all. It cuts what is in it at its
    rectangle, and wants the width of its strip or page, whichever is
    wider, and the height of both.
+
+   An accordion arranges its items as a column, and keeps the item its keys
+   are on as a tabs node keeps its selection, without the mark. Each item
+   is placed as its title, as wide as the accordion and as high as
+   widgets_measure gives it. While it is open its children are arranged
+   as a column with its padding and gap below the title, in the rest of
+   its place, which is as high as they want, or for one with grow, its
+   share of what is left of the accordion's height. While it opens or
+   closes it shows the part of the way from closed to open under
+   HUD_KEY_OPENING, unless final is true, without growing, and cuts what
+   is in it to its place: its title and what shows below. Its children
+   are listed only while it is open or moving.
+
+   A tree arranges its items, at any depth, as rows in the order of the
+   tree, each as wide as the tree within its padding and apart by its gap,
+   leaving out those in an item that is not open. A row is as high as the
+   highest of what widgets_measure gives it and its children that are not
+   items, with half its padding above and below, and those children follow
+   what widgets_measure gives it and its gap, as a row centred across it,
+   after its padding. The tree keeps its selection, under
+   HUD_KEY_SELECTED, on an item that shows: one in a closed item moves to
+   the outermost closed one, and one that is not its item to
+   HUD_NO_HANDLE. It never selects one of its own. Only the selected item
+   has HUD_KEY_SELECTED_MARK.
 
    Every value a style can give is asked of style, the window's by
    style_window_type. Each node is placed with its radius, and the color
@@ -144,14 +168,14 @@ hud_bar layout_wheel_at(const hud_layout *layout, float x, float y);
    its dock. */
 void layout_restore(const hud_layout *layout, struct hud_store *store, hud_handle section);
 
-/* The sections that open in the last layout_arrange: their indices in its
-   list, in order. */
+/* The sections that open, and the accordion items, in the last
+   layout_arrange: their indices in its list, in order. */
 const size_t *layout_openings(const hud_layout *layout, size_t *count);
 
-/* Keeps how open a section showed before `open` may have changed from
-   `was`, so the change can be animated: if it did, sets HUD_KEY_OPENING to
-   1 or 0, unless already set, as when it was still moving. Removes it from
-   a node without an open size. */
+/* Keeps how open a section or an accordion item showed before `open` may
+   have changed from `was`, so the change can be animated: if it did, sets
+   HUD_KEY_OPENING to 1 or 0, unless already set, as when it was still
+   moving. Removes it from any other node. */
 void layout_opened(struct hud_store *store, hud_handle section, bool was);
 
 /* The index after the last node within node `index` of the last
@@ -173,7 +197,8 @@ hud_handle layout_drop_before(const hud_layout *layout, size_t index, float x, f
    it and everything in it, for a section of a dock, the divider lines where
    it meets others, and for a panel or dock, its background, cutting itself
    and what is in it at its outline, as a tabs node also cuts, with the
-   background of its strip. A section that opens is cut so whatever
+   background of its strip, and for an accordion item that opens or closes,
+   the cut of what is in it. A section that opens is cut so whatever
    its type, and an overlay of another type that is raised to 8 casts that
    shadow. Its children are separate nodes and are
    not drawn here. Draws nothing for an index beyond the list. */
@@ -188,7 +213,7 @@ void layout_draw(const hud_layout *layout, const struct hud_store *store, const 
    while the focus was last moved by a key, under HUD_KEY_FOCUS_KEYBOARD, and
    the window is active, under HUD_KEY_ACTIVE: around the node, or around
    its selected item, under HUD_KEY_SELECTED, if it has one, cut as the node
-   is. Before that, the thumbs of the
+   it is around is. Before that, the thumbs of the
    bars of the scrolls whose last node is `index`, the innermost first,
    strongly while the bar's state has any value. */
 void layout_draw_after(const hud_layout *layout, struct hud_paint *paint, size_t index);

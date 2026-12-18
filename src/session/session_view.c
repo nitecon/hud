@@ -106,17 +106,41 @@ static bool parse_name(hud_value value, const hud_str *names, size_t count, hud_
     return false;
 }
 
-/* What is wrong with a node of the type as a child of the parent: a tab is
-   only ever in a tabs node, which has nothing else. NULL if nothing is. */
+/* What is wrong with a node of the type as a child of the parent: an item
+   is only ever in its control, or for a tree item also in another, and a
+   control has nothing else (architecture 7.11). NULL if nothing is. */
 static const char *misplaced(const hud_store *store, hud_handle parent, const hud_type *type)
 {
-    bool tab = hud_str_equal(type->name, HUD_STR("tab"));
-    bool in_tabs = store_type(store, parent) == widgets_type(HUD_STR("tabs"))->id;
-    if (tab && !in_tabs)
-        return "a tab must be a child of a tabs";
-    if (!tab && in_tabs)
-        return "a child of a tabs must be a tab";
+    static const struct {
+        hud_str item, control;
+        bool nests;
+        const char *outside, *other;
+    } controls[] = {
+        {HUD_STR("tab"), HUD_STR("tabs"), false, "a tab must be a child of a tabs", "a child of a tabs must be a tab"},
+        {HUD_STR("accordion_item"), HUD_STR("accordion"), false, "an accordion_item must be a child of an accordion",
+         "a child of an accordion must be an accordion_item"},
+        {HUD_STR("tree_item"), HUD_STR("tree"), true, "a tree_item must be a child of a tree or a tree_item",
+         "a child of a tree must be a tree_item"},
+    };
+    uint16_t parent_type = store_type(store, parent);
+    for (size_t i = 0; i < sizeof controls / sizeof *controls; i++) {
+        bool item = hud_str_equal(type->name, controls[i].item);
+        uint16_t item_type = widgets_type(controls[i].item)->id;
+        bool in_control = parent_type == widgets_type(controls[i].control)->id;
+        if (item && !in_control && !(controls[i].nests && parent_type == item_type))
+            return controls[i].outside;
+        if (!item && in_control)
+            return controls[i].other;
+    }
     return NULL;
+}
+
+bool session_opens_itself(const hud_type *type)
+{
+    for (size_t i = 0; type && i < type->property_count; i++)
+        if (type->properties[i].key == HUD_KEY_OPEN)
+            return true;
+    return false;
 }
 
 static bool cannot_have_children(hud_session *s, const hud_type *type)
@@ -406,7 +430,8 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
         session_add(s, type->name);
         return false;
     }
-    if (for_dock_child((uint16_t)property->key) && !is_dock(s->store, store_parent(s->store, node)))
+    if (for_dock_child((uint16_t)property->key) && !(property->key == HUD_KEY_OPEN && session_opens_itself(type)) &&
+        !is_dock(s->store, store_parent(s->store, node)))
         return session_fail(s, "needs the parent to be a dock");
     if ((property->key == HUD_KEY_X || property->key == HUD_KEY_Y) && !is_canvas(s->store, store_parent(s->store, node)))
         return session_fail(s, "needs the parent to be a canvas");
@@ -416,17 +441,21 @@ static bool set_property(hud_session *s, const hud_type *type, hud_handle node, 
         return session_fail(s, "needs the node to have an id");
     if (!session_parse_property(s, property, json, values, &count))
         return false;
-    /* An item is one of the node's children, and the one it had before is
-       forgotten (architecture 7.11). */
+    /* An item is one of the node's own, and the one it had before is
+       forgotten (architecture 7.11). null is kept as none, so state.get
+       reports the change. */
     if (property->kind == HUD_PROPERTY_ITEM && values[0].value.type == HUD_VALUE_STRING) {
         hud_str id = values[0].value.as.string;
         hud_handle item = store_find(s->store, store_root(s->store, node), id);
-        if (!hud_handle_equal(store_parent(s->store, item), node))
-            return session_fail_quoted(s, "no tab of it has the id ", id);
+        if (!hud_handle_equal(widgets_control(s->store, item), node))
+            return session_fail_quoted(s, "no item of it has the id ", id);
         values[0].value = hud_handle_value(item);
     }
-    if (property->kind == HUD_PROPERTY_ITEM)
+    if (property->kind == HUD_PROPERTY_ITEM) {
+        if (values[0].value.type == HUD_VALUE_NONE)
+            values[0].value = hud_handle_value(HUD_NO_HANDLE);
         store_set(s->store, node, HUD_KEY_SELECTED_AT, hud_none());
+    }
     for (size_t i = 0; i < count; i++)
         store_set(s->store, node, values[i].key, values[i].value);
 
@@ -618,6 +647,13 @@ bool session_apply_op(hud_session *s, const protocol_json *op, hud_handle window
             session_path_pop(s, key_mark);
         }
         layout_opened(s->store, node, was_open);
+        /* Opening an item of an accordion with single closes the others. */
+        for (hud_handle other = was_open ? HUD_NO_HANDLE : widgets_single(s->store, node);
+             ok && store_exists(s->store, other);
+             other = widgets_single(s->store, node)) {
+            store_set(s->store, other, HUD_KEY_OPEN, hud_bool(false));
+            layout_opened(s->store, other, true);
+        }
     } else if (hud_str_equal(kind.as.string, HUD_STR("insert"))) {
         if (!session_only_members(s, op, insert_members) ||
             !place_members(s, op, window, HUD_NO_HANDLE, &parent, &before))
@@ -640,6 +676,8 @@ bool session_apply_op(hud_session *s, const protocol_json *op, hud_handle window
             return session_fail(s, "must be a dock, as the node has an area");
         }
         for (size_t i = 0; i < sizeof section_keys / sizeof *section_keys; i++) {
+            if (section_keys[i] == HUD_KEY_OPEN && session_opens_itself(session_type_of(s->store, node)))
+                continue;
             if (store_get(s->store, node, (uint16_t)section_keys[i]) && !is_dock(s->store, parent)) {
                 session_path_key(s, HUD_STR("parent"));
                 return session_fail(s, "must be a dock, as the node has resizable, min, max, open_size, open, "

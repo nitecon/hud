@@ -139,6 +139,10 @@ bool session_apply_op(hud_session *s, const protocol_json *op, hud_handle window
 /* The description of the node's type, or NULL for a window. */
 const hud_type *session_type_of(const hud_store *store, hud_handle node);
 
+/* Whether the type has open as its own property, as an item that opens
+   does, besides the one only a child of a dock may have. */
+bool session_opens_itself(const hud_type *type);
+
 /* session_style.c */
 
 /* Loads the sheet that the object names and gives, {"name", "sheet"} with

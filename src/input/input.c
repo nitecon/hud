@@ -82,14 +82,25 @@ static size_t topmost(const hud_placed *placed, size_t count, float x, float y)
 
 /* The index of the parent of node k in the list, by the rule for what is at
    x, y: only where x, y is within the parent's own rectangle, so a tab's
-   page is not in its title, for example. count if there is none. Parents
-   come before what is in them in the list. */
+   page is not in its title, for example. A parent of the node's own type
+   that x, y is not in, as a tree item is to the items in it, which are
+   placed below it, is passed over to its parent, by the same rule. count
+   if there is none. Parents come before what is in them in the list. */
 static size_t parent_at(const hud_store *store, const hud_placed *placed, size_t count, size_t k, float x, float y)
 {
+    uint16_t type = store_type(store, placed[k].node);
     hud_handle parent = store_parent(store, placed[k].node);
-    while (k > 0 && !hud_handle_equal(placed[k].node, parent))
-        k--;
-    return hud_handle_equal(placed[k].node, parent) && inside(placed[k].rect, x, y) ? k : count;
+    for (;;) {
+        while (k > 0 && !hud_handle_equal(placed[k].node, parent))
+            k--;
+        if (!hud_handle_equal(placed[k].node, parent))
+            return count;
+        if (inside(placed[k].rect, x, y))
+            return k;
+        if (store_type(store, parent) != type)
+            return count;
+        parent = store_parent(store, parent);
+    }
 }
 
 static bool drags(const hud_store *store, hud_handle node)
@@ -338,10 +349,11 @@ static float bring_into_view(hud_store *store, hud_placed p, int axis, float sta
     return position(store, p, axis) - was;
 }
 
-/* Moves the scrolls the node is in, the innermost first, just enough that
-   it shows in each. */
-static void show(hud_store *store, const hud_placed *placed, size_t count, size_t index)
+void input_show(hud_store *store, const hud_placed *placed, size_t count, hud_handle node)
 {
+    size_t index = index_of(placed, count, node);
+    if (index == count)
+        return;
     hud_rect r = placed[index].rect;
     for (hud_handle up = store_parent(store, placed[index].node); store_exists(store, up);
          up = store_parent(store, up)) {
@@ -393,7 +405,7 @@ bool input_tab(hud_store *store, const hud_placed *placed, size_t count, hud_han
             return false;
     }
     set_focus(store, window, placed[to].node, true);
-    show(store, placed, count, to);
+    input_show(store, placed, count, placed[to].node);
     return true;
 }
 
