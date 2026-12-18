@@ -1269,9 +1269,11 @@ static void present_halves(int width, int height)
     free(pixels);
 }
 
-/* Covers the window with the black one, and more, just beneath it. */
+/* Covers the window with the black one, and more, just beneath it. Both
+   are topmost, the window explicitly above, so no other order is possible. */
 static void cover_below(void)
 {
+    SetWindowPos(c.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     RECT r;
     GetWindowRect(c.hwnd, &r);
     SetWindowPos(c.below, c.hwnd, r.left - 20, r.top - 20, r.right - r.left + 40, r.bottom - r.top + 40,
@@ -1354,7 +1356,6 @@ static void clear_handler(void *context, const hal_event *e)
         /* Windows puts a window above the others when it goes just beneath
            one that is. */
         SetWindowPos(c.below, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        SetWindowPos(c.hwnd, c.below, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         cover_below();
         break;
     }
