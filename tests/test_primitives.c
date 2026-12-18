@@ -38,7 +38,7 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("text")));
     CHECK(type->id == 0x301);
     CHECK(type->has_children == false);
-    CHECK(type->property_count == 3);
+    CHECK(type->property_count == 4);
     CHECK(type->event_count == 0);
     CHECK(hud_str_equal(type->properties[0].name, HUD_STR("text")) && type->properties[0].key == HUD_KEY_TEXT &&
           type->properties[0].kind == HUD_PROPERTY_STRING);
@@ -46,6 +46,8 @@ static void test_types(void)
           type->properties[1].kind == HUD_PROPERTY_SIZE);
     CHECK(hud_str_equal(type->properties[2].name, HUD_STR("color")) && type->properties[2].key == HUD_KEY_COLOR &&
           type->properties[2].kind == HUD_PROPERTY_COLOR);
+    CHECK(hud_str_equal(type->properties[3].name, HUD_STR("font")) && type->properties[3].key == HUD_KEY_FONT &&
+          type->properties[3].kind == HUD_PROPERTY_FONT);
     CHECK(type->padding == 0 && type->gap == 0);
 
     type = primitives_type(HUD_STR("heading"));
@@ -53,8 +55,10 @@ static void test_types(void)
     CHECK(hud_str_equal(type->name, HUD_STR("heading")));
     CHECK(type->id == 0x302);
     CHECK(type->has_children == false);
-    CHECK(type->property_count == 7);
+    CHECK(type->property_count == 8);
     CHECK(hud_str_equal(type->properties[6].name, HUD_STR("border")) && type->properties[6].key == HUD_KEY_BORDER);
+    CHECK(hud_str_equal(type->properties[7].name, HUD_STR("font")) && type->properties[7].key == HUD_KEY_FONT &&
+          type->properties[7].kind == HUD_PROPERTY_FONT);
     CHECK(type->event_count == 0);
     CHECK(hud_str_equal(type->properties[5].name, HUD_STR("drag_window")) &&
           type->properties[5].key == HUD_KEY_DRAG_WINDOW && type->properties[5].kind == HUD_PROPERTY_BOOL);
@@ -233,15 +237,25 @@ static void test_measure(void)
     hud_handle box = store_create(s, window, HUD_NO_HANDLE, HUD_PRIMITIVE_TYPES + 0, HUD_STR(""));
 
     /* Empty text is as wide as nothing and as tall as a line. */
-    text_metrics m = text_measure(engine, HUD_STR(""), 14);
+    text_metrics m = text_measure(engine, HUD_STR(""), TEXT_SANS, 14);
     CHECK(m.width == 0 && m.line_height > 14 && measures(text, 0, m.line_height));
 
     store_set(s, text, HUD_KEY_TEXT, hud_string(HUD_STR("Save")));
-    m = text_measure(engine, HUD_STR("Save"), 14);
+    m = text_measure(engine, HUD_STR("Save"), TEXT_SANS, 14);
     CHECK(m.width > 0 && measures(text, m.width, m.line_height));
     store_set(s, text, HUD_KEY_SIZE, hud_number(30));
-    m = text_measure(engine, HUD_STR("Save"), 30);
+    m = text_measure(engine, HUD_STR("Save"), TEXT_SANS, 30);
     CHECK(measures(text, m.width, m.line_height));
+
+    /* In the font set, and the default for a value that is no font. */
+    store_set(s, text, HUD_KEY_FONT, hud_number(TEXT_MONO));
+    m = text_measure(engine, HUD_STR("Save"), TEXT_MONO, 30);
+    CHECK(m.width != text_measure(engine, HUD_STR("Save"), TEXT_SANS, 30).width);
+    CHECK(measures(text, m.width, m.line_height));
+    store_set(s, text, HUD_KEY_FONT, hud_number(7));
+    m = text_measure(engine, HUD_STR("Save"), TEXT_SANS, 30);
+    CHECK(measures(text, m.width, m.line_height));
+    store_set(s, text, HUD_KEY_FONT, hud_none());
 
     /* Size 0 has nothing to measure. */
     store_set(s, text, HUD_KEY_SIZE, hud_number(0));
@@ -259,10 +273,13 @@ static void test_measure(void)
        which layout adds. */
     hud_handle heading = store_create(s, window, HUD_NO_HANDLE, HUD_PRIMITIVE_TYPES + 2, HUD_STR(""));
     store_set(s, heading, HUD_KEY_TEXT, hud_string(HUD_STR("Save")));
-    m = text_measure(engine, HUD_STR("Save"), 20);
+    m = text_measure(engine, HUD_STR("Save"), TEXT_SANS, 20);
     CHECK(measures(heading, m.width, m.line_height));
     store_set(s, heading, HUD_KEY_SIZE, hud_number(12));
-    m = text_measure(engine, HUD_STR("Save"), 12);
+    m = text_measure(engine, HUD_STR("Save"), TEXT_SANS, 12);
+    CHECK(measures(heading, m.width, m.line_height));
+    store_set(s, heading, HUD_KEY_FONT, hud_number(TEXT_MONO));
+    m = text_measure(engine, HUD_STR("Save"), TEXT_MONO, 12);
     CHECK(measures(heading, m.width, m.line_height));
 
     /* A divider is a line thick each way, which rows and columns stretch. */
@@ -274,12 +291,13 @@ static void test_measure(void)
 }
 
 /* Checks that the list is the glyphs of the text drawn as paint_text draws it. */
-static bool is_text(const hud_draw *d, size_t count, hud_rect rect, const char *string, float size, uint32_t color)
+static bool is_text(const hud_draw *d, size_t count, hud_rect rect, const char *string, text_font font, float size,
+                    uint32_t color)
 {
     hud_paint *expected = paint_new();
     size_t want;
     paint_begin(expected, 2);
-    CHECK(paint_text(expected, engine, rect, (hud_str){string, strlen(string)}, size, color));
+    CHECK(paint_text(expected, engine, rect, (hud_str){string, strlen(string)}, font, size, color));
     const hud_draw *e = paint_list(expected, &want);
     bool same = count == want && count > 0 && memcmp(d, e, count * sizeof *d) == 0;
     paint_free(expected);
@@ -301,12 +319,17 @@ static void test_draw_text(void)
     /* The defaults, then each property. */
     store_set(s, text, HUD_KEY_TEXT, hud_string(HUD_STR("Hi")));
     d = draw(true, text, &count);
-    CHECK(is_text(d, count, rect, "Hi", 14, 0x111827FF));
+    CHECK(is_text(d, count, rect, "Hi", TEXT_SANS, 14, 0x111827FF));
     CHECK(d[0].kind == HUD_DRAW_GLYPH);
     store_set(s, text, HUD_KEY_SIZE, hud_number(20));
     store_set(s, text, HUD_KEY_COLOR, hud_number(0x2563EB80));
     d = draw(true, text, &count);
-    CHECK(is_text(d, count, rect, "Hi", 20, 0x2563EB80));
+    CHECK(is_text(d, count, rect, "Hi", TEXT_SANS, 20, 0x2563EB80));
+    store_set(s, text, HUD_KEY_FONT, hud_number(TEXT_MONO));
+    d = draw(true, text, &count);
+    CHECK(is_text(d, count, rect, "Hi", TEXT_MONO, 20, 0x2563EB80));
+    CHECK(!is_text(d, count, rect, "Hi", TEXT_SANS, 20, 0x2563EB80));
+    store_set(s, text, HUD_KEY_FONT, hud_none());
 
     /* Size 0 and a transparent color draw nothing. */
     store_set(s, text, HUD_KEY_COLOR, hud_number(0x2563EB00));
@@ -321,7 +344,7 @@ static void test_draw_text(void)
     store_set(s, text, HUD_KEY_SIZE, hud_none());
     store_set(s, text, HUD_KEY_BACKGROUND, hud_number(0x112233FF));
     d = draw(true, text, &count);
-    CHECK(is_text(d, count, rect, "Hi", 14, 0x111827FF));
+    CHECK(is_text(d, count, rect, "Hi", TEXT_SANS, 14, 0x111827FF));
     hud_handle box = store_create(s, window, HUD_NO_HANDLE, HUD_PRIMITIVE_TYPES + 0, HUD_STR(""));
     store_set(s, box, HUD_KEY_TEXT, hud_string(HUD_STR("Hi")));
     draw(true, box, &count);
@@ -336,7 +359,7 @@ static void test_draw_text(void)
     store_set(s, text, HUD_KEY_TEXT, hud_string(HUD_STR("Hi")));
     store_set(s, text, HUD_KEY_SIZE, hud_none());
     d = draw(true, text, &count);
-    CHECK(is_text(d, count, rect, "Hi", 14, 0x111827FF));
+    CHECK(is_text(d, count, rect, "Hi", TEXT_SANS, 14, 0x111827FF));
 }
 
 static void test_draw_heading(void)
@@ -353,18 +376,18 @@ static void test_draw_heading(void)
     CHECK(count == 0);
     store_set(s, heading, HUD_KEY_TEXT, hud_string(HUD_STR("Hi")));
     d = draw(true, heading, &count);
-    CHECK(is_text(d, count, (hud_rect){11, 12, 10, 20}, "Hi", 20, 0x111827FF));
+    CHECK(is_text(d, count, (hud_rect){11, 12, 10, 20}, "Hi", TEXT_SANS, 20, 0x111827FF));
     store_set(s, heading, HUD_KEY_PADDING, hud_number(0));
     store_set(s, heading, HUD_KEY_SIZE, hud_number(14));
     store_set(s, heading, HUD_KEY_COLOR, hud_number(0xFFFFFFFF));
     d = draw(true, heading, &count);
-    CHECK(is_text(d, count, rect, "Hi", 14, 0xFFFFFFFF));
+    CHECK(is_text(d, count, rect, "Hi", TEXT_SANS, 14, 0xFFFFFFFF));
 
     /* With a background, first, square. */
     store_set(s, heading, HUD_KEY_BACKGROUND, hud_number(0x1E3A8AFF));
     d = draw(true, heading, &count);
     CHECK(count > 1 && d[0].kind == HUD_DRAW_BOX && is_drawn(d, 1, 0, 0x1E3A8AFF));
-    CHECK(is_text(d + 1, count - 1, rect, "Hi", 14, 0xFFFFFFFF));
+    CHECK(is_text(d + 1, count - 1, rect, "Hi", TEXT_SANS, 14, 0xFFFFFFFF));
     paint_clips(p, &clip_count);
     CHECK(clip_count == 0);
 }
@@ -470,7 +493,7 @@ static void test_draw_drop(void)
     paint_begin(p, 2);
     CHECK(primitives_draw_drag_label(p, engine, 100, 50, HUD_STR("Move me")));
     d = paint_list(p, &count);
-    text_metrics m = text_measure(engine, HUD_STR("Move me"), 14);
+    text_metrics m = text_measure(engine, HUD_STR("Move me"), TEXT_SANS, 14);
     CHECK(count > 2 && d[0].kind == HUD_DRAW_SHADOW && d[1].kind == HUD_DRAW_BOX && d[1].color == 0xFFFFFFFF);
     CHECK(d[1].rect.x == 224 && d[1].rect.y == 140 && d[1].radius == 12);
     CHECK(d[1].rect.width >= 2 * (m.width + 20) - 1 && d[1].rect.width <= 2 * (m.width + 20) + 1);
@@ -783,12 +806,15 @@ static void test_borders_and_styles(void)
     style_with("text", HUD_KEY_SIZE, 30);
     float w, h;
     primitives_measure(s, st, engine, images, text, 1, &w, &h);
-    CHECK(h == text_measure(engine, HUD_STR("Hi"), 30).line_height);
+    CHECK(h == text_measure(engine, HUD_STR("Hi"), TEXT_SANS, 30).line_height);
+    style_with("text", HUD_KEY_FONT, TEXT_MONO);
+    primitives_measure(s, st, engine, images, text, 1, &w, &h);
+    CHECK(w == text_measure(engine, HUD_STR("Hi"), TEXT_MONO, 14).width);
     style_with("heading", HUD_KEY_PADDING, 2);
     hud_handle heading = store_create(s, window, HUD_NO_HANDLE, HUD_PRIMITIVE_TYPES + 2, HUD_STR(""));
     store_set(s, heading, HUD_KEY_TEXT, hud_string(HUD_STR("Hi")));
     d = draw(true, heading, &count);
-    CHECK(is_text(d, count, (hud_rect){3, 4, 26, 36}, "Hi", 20, PRIMITIVES_TEXT_COLOR));
+    CHECK(is_text(d, count, (hud_rect){3, 4, 26, 36}, "Hi", TEXT_SANS, 20, PRIMITIVES_TEXT_COLOR));
     style_with("divider", HUD_KEY_COLOR, 0x0000FF40);
     hud_handle divider = store_create(s, window, HUD_NO_HANDLE, HUD_PRIMITIVE_TYPES + 3, HUD_STR(""));
     d = draw(true, divider, &count);

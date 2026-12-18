@@ -186,7 +186,7 @@ add_test(NAME icons_docs COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/to
 hud_module(protocol)
 target_link_libraries(protocol PRIVATE yyjson)
 
-# FreeType, HarfBuzz and the Inter font are vendored and unmodified, private to
+# FreeType, HarfBuzz and the fonts are vendored and unmodified, private to
 # text, and keep only the files used here. As system headers, our warnings do
 # not apply to them.
 #   FreeType 2.15.0, from https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz
@@ -197,6 +197,9 @@ target_link_libraries(protocol PRIVATE yyjson)
 #   Inter 4.1, extras/ttf/Inter-Regular.ttf and LICENSE.txt from
 #     https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip
 #     (sha256 9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e).
+#   JetBrains Mono 2.304, fonts/ttf/JetBrainsMono-Regular.ttf and OFL.txt from
+#     https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip
+#     (sha256 6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf).
 # FreeType loads TrueType outlines and draws them in greyscale, and nothing
 # else: src/text/ft_options.h and ft_modules.h turn the rest off.
 add_library(freetype STATIC
@@ -238,11 +241,12 @@ if(UNIX AND NOT APPLE)
   target_link_libraries(harfbuzz PRIVATE m)
   target_link_libraries(text PRIVATE m)
 endif()
-# The font is copied in by the assembler, so the build must be told about it.
+# The fonts are copied in by the assembler, so the build must be told about them.
 set(inter_font ${CMAKE_SOURCE_DIR}/third_party/inter/Inter-Regular.ttf)
+set(mono_font ${CMAKE_SOURCE_DIR}/third_party/jetbrains-mono/JetBrainsMono-Regular.ttf)
 set_source_files_properties(src/text/font.c PROPERTIES
-  COMPILE_DEFINITIONS TEXT_INTER_PATH="${inter_font}"
-  OBJECT_DEPENDS ${inter_font})
+  COMPILE_DEFINITIONS "TEXT_INTER_PATH=\"${inter_font}\";TEXT_MONO_PATH=\"${mono_font}\""
+  OBJECT_DEPENDS "${inter_font};${mono_font}")
 
 hud_module(paint text image)
 hud_module(primitives paint store style text image)

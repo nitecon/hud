@@ -85,6 +85,13 @@ static float text_size(const hud_store *store, const hud_style *style, hud_handl
     return 0;
 }
 
+/* The font of a text or heading node, kept as its text_font. */
+static text_font font_of(const hud_store *store, const hud_style *style, hud_handle node)
+{
+    const hud_type *type = primitives_type_by_id(store_type(store, node));
+    return styled(store, style, type, node, HUD_KEY_FONT, TEXT_SANS) == (double)TEXT_MONO ? TEXT_MONO : TEXT_SANS;
+}
+
 static hud_str image_of(const hud_store *store, hud_handle node)
 {
     const hud_value *image = store_get(store, node, HUD_KEY_IMAGE);
@@ -126,7 +133,7 @@ void primitives_measure(const hud_store *store, const hud_style *style, text_eng
     float size = text_size(store, style, node);
     if (size == 0)
         return;
-    text_metrics m = text_measure(engine, text_of(store, node), size);
+    text_metrics m = text_measure(engine, text_of(store, node), font_of(store, style, node), size);
     *width = m.width;
     *height = m.line_height;
 }
@@ -156,7 +163,8 @@ bool primitives_draw(const hud_store *store, const hud_style *style, hud_paint *
     float size = text_size(store, style, placed.node);
     if (size == 0)
         return true;
-    return paint_text(paint, engine, rect, text_of(store, placed.node), size, placed.color);
+    return paint_text(paint, engine, rect, text_of(store, placed.node), font_of(store, style, placed.node), size,
+                      placed.color);
 }
 
 /* A shadow in logical units. blur is twice the gaussian's standard deviation. */
@@ -310,14 +318,14 @@ void primitives_draw_thumb(hud_paint *paint, const hud_placed *placed, size_t in
 
 bool primitives_draw_drag_label(hud_paint *paint, text_engine *engine, float x, float y, hud_str text)
 {
-    text_metrics m = text_measure(engine, text, TEXT_SIZE);
+    text_metrics m = text_measure(engine, text, TEXT_SANS, TEXT_SIZE);
     hud_rect r = {x + LABEL_AT_X, y + LABEL_AT_Y, m.width + 2 * LABEL_PADDING_X, m.line_height + 2 * LABEL_PADDING_Y};
     shadow s = standard_shadow(LABEL_ELEVATION);
     paint_shadow(paint, r, LABEL_RADIUS, s.x, s.y, s.blur / 2, s.color, false);
     paint_box(paint, r, LABEL_RADIUS, LABEL_BACKGROUND);
     return paint_text(paint, engine,
                       (hud_rect){r.x + LABEL_PADDING_X, r.y + LABEL_PADDING_Y, m.width, m.line_height}, text,
-                      TEXT_SIZE, PRIMITIVES_TEXT_COLOR);
+                      TEXT_SANS, TEXT_SIZE, PRIMITIVES_TEXT_COLOR);
 }
 
 void primitives_draw_rect(hud_paint *paint, hud_rect rect, uint32_t color)
@@ -328,7 +336,7 @@ void primitives_draw_rect(hud_paint *paint, hud_rect rect, uint32_t color)
 bool primitives_draw_centred_text(hud_paint *paint, text_engine *engine, hud_rect rect, hud_str text, float size,
                                   uint32_t color)
 {
-    float width = text_measure(engine, text, size).width;
+    float width = text_measure(engine, text, TEXT_SANS, size).width;
     return paint_text(paint, engine, (hud_rect){rect.x + (rect.width - width) / 2, rect.y, width, rect.height}, text,
-                      size, color);
+                      TEXT_SANS, size, color);
 }

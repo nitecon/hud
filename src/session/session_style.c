@@ -15,6 +15,7 @@ static const hud_property style_properties[] = {
     {HUD_STR("shadow"), HUD_KEY_SHADOW, HUD_PROPERTY_SHADOW},
     {HUD_STR("opacity"), HUD_KEY_OPACITY, HUD_PROPERTY_OPACITY},
     {HUD_STR("size"), HUD_KEY_SIZE, HUD_PROPERTY_SIZE},
+    {HUD_STR("font"), HUD_KEY_FONT, HUD_PROPERTY_FONT},
 };
 
 /* The states a style may give values for. */
@@ -116,7 +117,8 @@ static bool read_style(hud_session *s, const protocol_json *json, bool in_state)
             if (hud_str_equal(style_properties[i].name, key))
                 property = &style_properties[i];
         bool moves = property && (property->key == HUD_KEY_PADDING || property->key == HUD_KEY_GAP ||
-                                  property->key == HUD_KEY_MARGIN || property->key == HUD_KEY_SIZE);
+                                  property->key == HUD_KEY_MARGIN || property->key == HUD_KEY_SIZE ||
+                                  property->key == HUD_KEY_FONT);
         session_value values[SESSION_MAX_KEYS];
         size_t count = 0;
         if (listed(key, not_yet))

@@ -558,7 +558,7 @@ static void test_initialize_style(void)
     FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'hover':1}}}}]}}",
          "style.sheets[0].sheet.styles.button.hover: must be an object");
     static const char *const refused[][2] = {
-        {"padding", "1"}, {"gap", "1"}, {"margin", "1"}, {"size", "1"}, {"extends", "'button'"},
+        {"padding", "1"}, {"gap", "1"}, {"margin", "1"}, {"size", "1"}, {"font", "'hud.mono'"}, {"extends", "'button'"},
         {"hover", "{}"}, {"pressed", "{}"}, {"disabled", "{}"},
     };
     for (size_t i = 0; i < sizeof refused / sizeof *refused; i++) {
@@ -2033,6 +2033,68 @@ static void test_scroll(void)
     end();
 }
 
+/* A text's or heading's font, set on the node or by a style (architecture 8.2). */
+static void test_font(void)
+{
+    char before[SNAPSHOT_SIZE], after[SNAPSHOT_SIZE];
+    begin();
+    OK("hud.initialize",
+       INIT "'style':{'sheets':[{'name':'app','sheet':{'styles':{'code':{'font':'hud.mono','size':13},"
+            "'text':{'font':'hud.sans'}}}}],'use':'app'}}",
+       INIT_REPLY("light"));
+    OK("window.open", "{'window':'main','title':'','width':100,'height':100}", "{'revision':4}");
+    OK("view.set",
+       "{'window':'main','root':{'type':'column','children':["
+       "{'type':'text','id':'m','text':'x != y','font':'hud.mono'},{'type':'heading','id':'h','font':'hud.mono'},"
+       "{'type':'text','id':'s','font':'hud.sans'},{'type':'text','id':'c','style':'code','text':'a -> b'},"
+       "{'type':'text','id':'plain'}]}}",
+       "{'revision':16}");
+    CHECK(number_is("m", HUD_KEY_FONT, 1) && number_is("h", HUD_KEY_FONT, 1) && number_is("s", HUD_KEY_FONT, 0));
+    CHECK(!value("c", HUD_KEY_FONT) && !value("plain", HUD_KEY_FONT));
+
+    /* The style gives a node without one of its own its font. */
+    static const hud_property properties[] = {{HUD_STR("font"), HUD_KEY_FONT, HUD_PROPERTY_FONT}};
+    static const hud_type text = {.id = 0x301, .name = HUD_STR("text"), .properties = properties,
+                                  .property_count = 1};
+    CHECK(style_get(style, store, &text, node("main", "c"), HUD_KEY_FONT).as.number == 1);
+    CHECK(style_get(style, store, &text, node("main", "plain"), HUD_KEY_FONT).as.number == 0);
+    CHECK(style_get(style, store, &text, node("main", "m"), HUD_KEY_FONT).as.number == 1);
+
+    snapshot("main", before);
+    static const char *const bad[][2] = {
+        {"{'font':'hud.serif'}", "ops[0].props.font: must be 'hud.sans' or 'hud.mono'"},
+        {"{'font':'Inter'}", "ops[0].props.font: must be 'hud.sans' or 'hud.mono'"},
+        {"{'font':''}", "ops[0].props.font: must be 'hud.sans' or 'hud.mono'"},
+        {"{'font':1}", "ops[0].props.font: must be 'hud.sans' or 'hud.mono'"},
+        {"{'font':['hud.mono']}", "ops[0].props.font: must be 'hud.sans' or 'hud.mono'"},
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        char params[256];
+        snprintf(params, sizeof params, "{'window':'main','ops':[{'op':'set','node':'m','props':%s}]}", bad[i][0]);
+        FAIL("view.patch", params, bad[i][1]);
+    }
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'heading','font':'mono'}]}}",
+         "root.children[0].font: must be 'hud.sans' or 'hud.mono'");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'button','font':'hud.mono'}]}}",
+         "root.children[0].font: not a property of button");
+    FAIL("view.set", "{'window':'main','root':{'type':'row','font':'hud.mono'}}", "root.font: not a property of row");
+    snapshot("main", after);
+    CHECK(strcmp(before, after) == 0);
+
+    /* null restores the style's or the default. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'m','props':{'font':null}}]}", "{'revision':17}");
+    CHECK(!value("m", HUD_KEY_FONT));
+
+    /* In a sheet. */
+    FAIL("asset.load", "{'type':'style','name':'x','sheet':{'styles':{'s':{'font':'hud.serif'}}}}",
+         "sheet.styles.s.font: must be 'hud.sans' or 'hud.mono'");
+    FAIL("asset.load", "{'type':'style','name':'x','sheet':{'styles':{'s':{'font':null}}}}",
+         "sheet.styles.s.font: must not be null in a style");
+    FAIL("asset.load", "{'type':'style','name':'x','sheet':{'styles':{'s':{'hover':{'font':'hud.mono'}}}}}",
+         "sheet.styles.s.hover.font: cannot be set in a state");
+    end();
+}
+
 int main(void)
 {
     test_example();
@@ -2064,5 +2126,6 @@ int main(void)
     test_assets();
     test_image_node();
     test_scroll();
+    test_font();
     return 0;
 }

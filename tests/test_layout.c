@@ -479,7 +479,7 @@ static hud_handle add_text(hud_handle parent, const char *string)
 
 static text_metrics measure_text(const char *string, float size)
 {
-    return text_measure(engine, (hud_str){string, strlen(string)}, size);
+    return text_measure(engine, (hud_str){string, strlen(string)}, TEXT_SANS, size);
 }
 
 static void test_button(void)

@@ -322,12 +322,13 @@ void paint_cut(hud_paint *paint, hud_rect rect, float radius)
              visible);
 }
 
-bool paint_text(hud_paint *paint, text_engine *engine, hud_rect rect, hud_str string, float size, uint32_t color)
+bool paint_text(hud_paint *paint, text_engine *engine, hud_rect rect, hud_str string, text_font font, float size,
+                uint32_t color)
 {
     if ((color & 0xFF) == 0)
         return true;
     float scale = paint->scale;
-    text_metrics m = text_measure(engine, string, size);
+    text_metrics m = text_measure(engine, string, font, size);
     float baseline = rect.y + (rect.height - m.ascent - m.descent) / 2 + m.ascent;
     float x = snap(rect.x, scale), y = snap(baseline, scale);
 
@@ -344,7 +345,7 @@ bool paint_text(hud_paint *paint, text_engine *engine, hud_rect rect, hud_str st
 
     const text_glyph *glyphs;
     size_t count;
-    bool complete = text_place(engine, string, size, scale, &glyphs, &count);
+    bool complete = text_place(engine, string, font, size, scale, &glyphs, &count);
     for (size_t i = 0; i < count; i++) {
         const text_glyph *g = &glyphs[i];
         float x0 = x + (float)g->x, y0 = y + (float)g->y;

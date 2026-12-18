@@ -91,6 +91,8 @@ static const hud_str area_names[] = {
 static const hud_str open_as_names[] = {HUD_STR("displace"), HUD_STR("overlay")};
 static const hud_str open_on_names[] = {HUD_STR("host"), HUD_STR("hover")};
 static const hud_str axis_names[] = {HUD_STR("vertical"), HUD_STR("horizontal"), HUD_STR("both")};
+/* The built-in fonts, in the order of text_font. The names are permanent. */
+static const hud_str font_names[] = {HUD_STR("hud.sans"), HUD_STR("hud.mono")};
 
 /* Turns a name into its index among the names. */
 static bool parse_name(hud_value value, const hud_str *names, size_t count, hud_value *index)
@@ -353,6 +355,10 @@ bool session_parse_property(hud_session *s, const hud_property *property, const 
         break;
     case HUD_PROPERTY_SCROLL:
         return parse_scroll(s, json, values, count);
+    case HUD_PROPERTY_FONT:
+        if (!parse_name(value, font_names, sizeof font_names / sizeof *font_names, &value))
+            return session_fail(s, "must be \"hud.sans\" or \"hud.mono\"");
+        break;
     case HUD_PROPERTY_STYLE:
         if (!session_is_name(value))
             return session_fail(s, SESSION_NAME);

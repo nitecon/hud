@@ -6,9 +6,9 @@
 #define HUD_PAINT_H
 
 #include "base.h"
+#include "text.h"
 
 typedef struct hud_paint hud_paint;
-struct text_engine;
 struct image_library;
 
 hud_paint *paint_new(void);
@@ -70,16 +70,17 @@ void paint_line(hud_paint *paint, hud_rect rect, uint32_t color);
    rectangle or a fully transparent color. */
 void paint_outline(hud_paint *paint, hud_rect rect, float radius, float width, uint32_t color);
 
-/* Adds the glyphs of one line of text, given in logical units, drawn from the
-   left of the rectangle and vertically centred in it. The origin is snapped to
-   a whole pixel. Text wider or taller than the rectangle is cut at its edges,
-   snapped as a box's are, on that axis only, so text that fits keeps every
-   pixel of its glyphs. Their coverage is in the engine's atlas.
+/* Adds the glyphs of one line of text in the font, given in logical units,
+   drawn from the left of the rectangle and vertically centred in it. The
+   origin is snapped to a whole pixel. Text wider or taller than the
+   rectangle is cut at its edges, snapped as a box's are, on that axis only,
+   so text that fits keeps every pixel of its glyphs. Their coverage is in
+   the engine's atlas.
 
    Returns false if the atlas is full, adding what fits. Every glyph added
    since the atlas was last cleared is then invalid: clear it and paint the
    list again from paint_begin. */
-bool paint_text(hud_paint *paint, struct text_engine *engine, hud_rect rect, hud_str string, float size,
+bool paint_text(hud_paint *paint, text_engine *engine, hud_rect rect, hud_str string, text_font font, float size,
                 uint32_t color);
 
 /* Adds the image of this name in the library, as large as fits the

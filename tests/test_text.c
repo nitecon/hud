@@ -5,9 +5,10 @@
 #include <math.h>
 #include <string.h>
 
+/* In Inter, the default font, unless a test says otherwise. */
 static text_metrics measure(text_engine *engine, const char *string, float size)
 {
-    return text_measure(engine, (hud_str){string, strlen(string)}, size);
+    return text_measure(engine, (hud_str){string, strlen(string)}, TEXT_SANS, size);
 }
 
 /* Widths at a size of 2048, Inter's units per em, are in font units. */
@@ -19,7 +20,20 @@ static float units(text_engine *engine, const char *string)
 static bool place(text_engine *engine, const char *string, float size, float scale,
                   const text_glyph **glyphs, size_t *count)
 {
-    return text_place(engine, (hud_str){string, strlen(string)}, size, scale, glyphs, count);
+    return text_place(engine, (hud_str){string, strlen(string)}, TEXT_SANS, size, scale, glyphs, count);
+}
+
+/* Widths in JetBrains Mono at a size of 1000, its units per em, are in font
+   units. */
+static float mono_units(text_engine *engine, const char *string)
+{
+    return text_measure(engine, (hud_str){string, strlen(string)}, TEXT_MONO, 1000).width;
+}
+
+static bool place_mono(text_engine *engine, const char *string, float size, float scale,
+                       const text_glyph **glyphs, size_t *count)
+{
+    return text_place(engine, (hud_str){string, strlen(string)}, TEXT_MONO, size, scale, glyphs, count);
 }
 
 /* FNV-1a. */
@@ -142,7 +156,7 @@ static void test_odd_text(text_engine *engine)
     /* Empty text has a height but nothing to draw. */
     text_metrics empty = measure(engine, "", 14);
     CHECK(empty.width == 0 && empty.ascent > 0);
-    CHECK(text_measure(engine, (hud_str){NULL, 0}, 14).width == 0);
+    CHECK(text_measure(engine, (hud_str){NULL, 0}, TEXT_SANS, 14).width == 0);
     CHECK(place(engine, "", 14, 1, &glyphs, &count) && count == 0);
     CHECK(place(engine, "   ", 14, 1, &glyphs, &count) && count == 0);
     CHECK(units(engine, "   ") > 0);
@@ -169,7 +183,7 @@ static void test_odd_text(text_engine *engine)
     CHECK(same_placement(engine, "a\r\nb", "a  b"));
     CHECK(same_placement(engine, "a\tb\x7F" "c\xC2\x85" "d", "a b c d"));
     CHECK(units(engine, "a\nb") == units(engine, "a b"));
-    CHECK(text_measure(engine, (hud_str){"a\0b", 3}, 14).width == measure(engine, "a b", 14).width);
+    CHECK(text_measure(engine, (hud_str){"a\0b", 3}, TEXT_SANS, 14).width == measure(engine, "a b", 14).width);
 }
 
 static void test_sizes(text_engine *engine)
@@ -196,7 +210,7 @@ static void test_sizes(text_engine *engine)
     size_t len = 100000;
     char *many = hud_realloc(NULL, len, 1);
     memset(many, '.', len);
-    CHECK(text_place(engine, (hud_str){many, len}, 500, 2, &glyphs, &count));
+    CHECK(text_place(engine, (hud_str){many, len}, TEXT_SANS, 500, 2, &glyphs, &count));
     CHECK(count > 1000 && count < len);
     CHECK(glyphs[count - 1].x < (1 << 24));
     free(many);
@@ -241,9 +255,9 @@ static void test_reuse(text_engine *engine)
     CHECK(text_get_atlas(engine).pixels == a.pixels && a.width == 1024 && a.height == 1024);
 }
 
-/* Places text until the atlas is full, checking that nothing given before
-   has changed. Returns how many attempts it took. */
-static int fill(text_engine *engine, const char *string, float first_size, float step)
+/* Places text in the font until the atlas is full, checking that nothing
+   given before has changed. Returns how many attempts it took. */
+static int fill(text_engine *engine, text_font font, const char *string, float first_size, float step)
 {
     enum { MAX_KEPT = 20000 };
     static text_glyph kept[MAX_KEPT];
@@ -254,7 +268,8 @@ static int fill(text_engine *engine, const char *string, float first_size, float
     for (int i = 0; i < 1000; i++) {
         const text_glyph *glyphs;
         size_t count;
-        bool fits = place(engine, string, first_size + (float)i * step, 1, &glyphs, &count);
+        bool fits = text_place(engine, (hud_str){string, strlen(string)}, font, first_size + (float)i * step, 1,
+                               &glyphs, &count);
         for (size_t j = 0; j < count && kept_count < MAX_KEPT; j++) {
             kept[kept_count] = glyphs[j];
             kept_hash[kept_count++] = hash_coverage(engine, &glyphs[j], 0);
@@ -272,9 +287,10 @@ static int fill(text_engine *engine, const char *string, float first_size, float
 static void test_full(text_engine *engine)
 {
     /* Large glyphs fill the atlas, and many small ones fill the cache. */
-    int large = fill(engine, "AgjQ\xC3\x89W@|", 60, 3);
-    int small = fill(engine, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 4, 0.25f);
+    int large = fill(engine, TEXT_SANS, "AgjQ\xC3\x89W@|", 60, 3);
+    int small = fill(engine, TEXT_SANS, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 4, 0.25f);
     CHECK(large > 2 && small > 2);
+    CHECK(fill(engine, TEXT_MONO, "AgjQ\xC3\x89W@|", 60, 3) > 2);
 
     /* Clearing makes room again. */
     text_clear_atlas(engine);
@@ -303,6 +319,84 @@ static void test_coverage(text_engine *engine)
     }
 }
 
+/* JetBrains Mono: fixed-width, with its code ligatures off. */
+static void test_mono(text_engine *engine)
+{
+    /* It has 1000 units per em, an ascender of 1020, a descender of -300
+       and no line gap, and every character is 600 wide. */
+    text_metrics m = text_measure(engine, HUD_STR("Save"), TEXT_MONO, 14);
+    CHECK(m.ascent == (float)(1020 * 14 / 1000.0));
+    CHECK(m.descent == (float)(300 * 14 / 1000.0));
+    CHECK(m.line_height == (float)(1320 * 14 / 1000.0));
+    CHECK(m.width == (float)(4 * 600 * 14 / 1000.0));
+    CHECK(m.width != measure(engine, "Save", 14).width);
+    CHECK(m.ascent != measure(engine, "Save", 14).ascent);
+
+    /* N characters are N cells, sequences it would join included. */
+    const char *code[] = {"!=", "->", "=>", "==", "<=", ">=", "===", "!==", "<-", "::", "//", "/*",
+                          "&&", "||", "++", "fi", "www", "iiWW", "AV", "x != y -> z => w == v"};
+    for (size_t i = 0; i < sizeof code / sizeof *code; i++) {
+        float width = mono_units(engine, code[i]);
+        if (width != 600 * (float)strlen(code[i]))
+            fprintf(stderr, "\"%s\": %g units\n", code[i], (double)width);
+        CHECK(width == 600 * (float)strlen(code[i]));
+    }
+
+    /* Each character of "->" is its own glyph, one cell apart, where Inter
+       makes one arrow. */
+    const text_glyph *glyphs;
+    size_t count;
+    CHECK(place_mono(engine, "->", 10, 1, &glyphs, &count));
+    CHECK(count == 2);
+    CHECK(place_mono(engine, "!=!=", 10, 1, &glyphs, &count));
+    CHECK(count == 4 && glyphs[2].x - glyphs[0].x == 12);
+    CHECK(place(engine, "->", 14, 1, &glyphs, &count) && count == 1);
+
+    /* The missing-glyph box fills a cell, and invalid UTF-8 draws one too. */
+    CHECK(mono_units(engine, "\xE4\xB8\xAD") == 600);
+    CHECK(place_mono(engine, "\xE4\xB8\xAD", 14, 1, &glyphs, &count) && count == 1);
+    CHECK(glyphs[0].width > 0 && glyphs[0].height > 0);
+    CHECK(place_mono(engine, "\xFF", 14, 1, &glyphs, &count) && count == 1);
+
+    /* Sizes are limited as Inter's are. */
+    CHECK(text_measure(engine, HUD_STR("Save"), TEXT_MONO, 0).width == 0);
+    CHECK(place_mono(engine, "Save", 600, 1, &glyphs, &count) && count == 0);
+    CHECK(place_mono(engine, "Save", 100, 2, &glyphs, &count) && count == 4);
+}
+
+/* The two fonts' glyphs never share a rectangle of the atlas, so the same
+   glyph index in each draws its own shape. */
+static void test_atlas_fonts(text_engine *engine)
+{
+    text_clear_atlas(engine);
+    const char *line = "Save Cancel 0123 !=->";
+    const text_glyph *glyphs;
+    size_t count;
+    text_glyph sans[32], mono[32];
+    CHECK(place(engine, line, 14, 1.5f, &glyphs, &count) && count <= 32);
+    size_t sans_count = count;
+    memcpy(sans, glyphs, count * sizeof *glyphs);
+    uint32_t sans_hash = hash_glyphs(engine, sans, sans_count);
+    CHECK(place_mono(engine, line, 14, 1.5f, &glyphs, &count) && count <= 32);
+    size_t mono_count = count;
+    memcpy(mono, glyphs, count * sizeof *glyphs);
+    CHECK(hash_glyphs(engine, mono, mono_count) != sans_hash);
+
+    for (size_t i = 0; i < sans_count; i++)
+        for (size_t j = 0; j < mono_count; j++) {
+            const text_glyph *a = &sans[i], *b = &mono[j];
+            bool apart = a->atlas_x + a->width <= b->atlas_x || b->atlas_x + b->width <= a->atlas_x ||
+                         a->atlas_y + a->height <= b->atlas_y || b->atlas_y + b->height <= a->atlas_y;
+            CHECK(apart);
+        }
+
+    /* Each font's glyphs come back from the cache unchanged. */
+    CHECK(place(engine, line, 14, 1.5f, &glyphs, &count) && count == sans_count);
+    CHECK(memcmp(glyphs, sans, count * sizeof *glyphs) == 0 && hash_glyphs(engine, glyphs, count) == sans_hash);
+    CHECK(place_mono(engine, line, 14, 1.5f, &glyphs, &count) && count == mono_count);
+    CHECK(memcmp(glyphs, mono, count * sizeof *glyphs) == 0);
+}
+
 int main(void)
 {
     text_free(NULL);
@@ -315,6 +409,8 @@ int main(void)
     test_reuse(engine);
     test_full(engine);
     test_coverage(engine);
+    test_mono(engine);
+    test_atlas_fonts(engine);
     text_free(engine);
     return 0;
 }

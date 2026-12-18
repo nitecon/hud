@@ -85,6 +85,7 @@ typedef enum {
     HUD_KEY_BAR,          /* a scroll's: false when it shows no bar */
     HUD_KEY_SCROLL_X,     /* a scroll's position, set by the scroll property and kept by layout and input */
     HUD_KEY_SCROLL_Y,
+    HUD_KEY_FONT,         /* a text's or heading's font */
     /* Internal: never set or read by the host. */
     HUD_KEY_WIDGET_STATE, /* kept by input */
     HUD_KEY_WIDGET_PART,  /* kept by widgets: the part of a widget hovered or pressed */
@@ -131,8 +132,10 @@ typedef enum {
     HUD_PROPERTY_BORDER,    /* {"width", "color"}, kept under HUD_KEY_BORDER and HUD_KEY_BORDER_WIDTH */
     HUD_PROPERTY_STYLE,     /* the name of a style in the sheet in use */
     HUD_PROPERTY_AXIS,      /* a hud_axis, given by name */
-    HUD_PROPERTY_SCROLL     /* {"x", "y"}, each optional and a size, kept under HUD_KEY_SCROLL_X and
+    HUD_PROPERTY_SCROLL,    /* {"x", "y"}, each optional and a size, kept under HUD_KEY_SCROLL_X and
                                HUD_KEY_SCROLL_Y; a member left out leaves its key alone */
+    HUD_PROPERTY_FONT       /* a built-in font, given by name, "hud.sans" or "hud.mono", kept as
+                               0 or 1, its text_font (architecture 8.2) */
 } hud_property_kind;
 
 /* The kind of files dropped from another program (architecture 7.9). */

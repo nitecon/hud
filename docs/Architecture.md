@@ -135,7 +135,7 @@ Threads exchange messages through queues and share no mutable state. The main th
 
 ### 5.4 State
 
-**Retrieving state.** The host can ask for hud's interaction state at any time with `state.get`, so it never depends on having caught every event. This covers text, checked and slider values, focus, scroll position, and window size and scale. Hover and press are left out because they are momentary.
+**Retrieving state.** The host can ask for hud's interaction state at any time with `state.get`, so it never depends on having caught every event. This covers text, checked and slider values, scroll position, window size and scale, and the window's context: where the keyboard focus and the pointer are ([§8.3](#83-input)). Press is left out because it is momentary.
 
 Each window has a **revision**, a number that goes up whenever its state changes. hud records on each value the revision at which it last changed, so `state.get` with `since` returns only what is newer. A host that falls behind catches up with one small message.
 
@@ -275,6 +275,8 @@ The host reaches all of this through the protocol methods in [§6.2](#62-message
 | `view.set` | Replace a window's whole view, with one given in the message or a loaded one by name. |
 | `view.patch` | Apply a list of changes to a view. |
 | `state.get` | Return interaction state for a window or chosen nodes, optionally only what changed since a revision. |
+| `focus.set` | Move a window's keyboard focus to a node, or to none. |
+| `context.near` | Return the nodes near the pointer in a window, nearest first. |
 | `window.snapshot` | Return a picture of a window's content as a base64 PNG, at a scale from 0.5 to 4 (1 if not given). Works without a display. |
 | `animation.play` / `animation.stop` | Run a keyframe animation. |
 | `dialog.open` | Show a native file or message dialog. The reply arrives when the user finishes. |
@@ -431,8 +433,8 @@ A style is a named set of visual properties. Styles live in style sheets, which 
 - **Import:** `imports` gives a local name to a sheet that is already loaded. Its styles and tokens are then used with that name in front, such as `base.button`. Circular imports and circular `extends` are errors.
 - **Tokens:** `$name` refers to a shared value. A sheet can override an imported token, such as `base.accent`, to re-theme everything it imports. The imported sheet itself does not change.
 - **Themes:** `themes.light` and `themes.dark` replace token values. Nothing else differs between themes.
-- **Properties:** `background`, `color`, `border`, `radius`, `padding`, `gap`, `margin`, `elevation`, `shadow`, `opacity` and `size`. Content and behaviour are never part of a style.
-- **States:** `hover`, `pressed` and `disabled` are applied by hud without contacting the host. `focused` and `selected` are designed but not built yet. A state is an object inside a style, such as `"hover": {"background": "$surface-hover"}`, and may set `background`, `color`, `border`, `radius`, `elevation`, `shadow` and `opacity`. It cannot set `padding`, `gap`, `margin` or `size`, so moving the pointer never moves the layout, nor `extends` or another state. States show on widgets, which are what the pointer hovers and presses. `disabled` follows the node's `disabled` property, and comes before `hover` and `pressed`.
+- **Properties:** `background`, `color`, `border`, `radius`, `padding`, `gap`, `margin`, `elevation`, `shadow`, `opacity`, `size` and `font` ([§8.2](#82-fonts-and-text)). Content and behaviour are never part of a style.
+- **States:** `hover`, `pressed` and `disabled` are applied by hud without contacting the host. `focused` and `selected` are designed but not built yet. A state is an object inside a style, such as `"hover": {"background": "$surface-hover"}`, and may set `background`, `color`, `border`, `radius`, `elevation`, `shadow` and `opacity`. It cannot set `padding`, `gap`, `margin`, `size` or `font`, so moving the pointer never moves the layout, nor `extends` or another state. States show on widgets, which are what the pointer hovers and presses. `disabled` follows the node's `disabled` property, and comes before `hover` and `pressed`.
 
 **hud's own sheet.** `hud` is built in, light and dark, so a view with no styling looks finished. It cannot be replaced, only imported, and sheet names starting with `hud` are reserved. Its tokens are `background`, `surface`, `surface-hover`, `surface-pressed`, `text`, `muted`, `border`, `accent`, `accent-hover`, `accent-pressed`, `accent-text` and `danger`, and their names do not change. A style named after a node type, such as `button` or `window`, is the default for that type. The one in the sheet in use comes before hud's.
 
@@ -685,7 +687,7 @@ No new module is needed:
 
 Text uses the same engine on every OS, so line breaks and sizes match everywhere.
 
-- **Sources:** an embedded default font (Inter), fonts imported by the host (TrueType, OpenType and collections), and fonts installed on the system.
+- **Sources:** two embedded fonts, Inter, named `hud.sans`, the default, and JetBrains Mono, named `hud.mono`, fixed-width for code; fonts imported by the host (TrueType, OpenType and collections); and fonts installed on the system. The names of the embedded fonts are permanent. A `text` or `heading` node chooses one with its `font` property, or its style does, as in `"styles": {"code": {"font": "hud.mono", "size": 13}}`. An unknown name is an error. `font` is not passed from parent to child, and cannot be set in a state, since a font changes the width of text. Code ligatures are off in `hud.mono`, so `!=` and `->` read as typed and every character keeps its own cell.
 - **Fallback:** if a font lacks a character, hud tries the host's fallback list and then system fonts. Chinese, Japanese and Korean rely on system fonts because embedding them would add tens of megabytes. Those glyphs can therefore differ between machines unless the host supplies a font.
 - **Complex scripts:** ligatures, right-to-left text, combining marks and correct line breaking are supported from the first text milestone. They are very hard to add later.
 - **Drawing:** glyphs are drawn at their exact device size, stored in an atlas texture and reused. Edges use greyscale smoothing, which works on transparent and rotated surfaces, unlike ClearType.
@@ -696,6 +698,28 @@ Text uses the same engine on every OS, so line breaks and sizes match everywhere
 - **Pointer events** go to the topmost node under the pointer, then up through its parents until one handles them. A pressed widget captures the pointer until release.
 - **Keyboard events** go to the focused node, then up through its parents. Tab order follows the tree unless overridden.
 - **Built-in behaviour** covers hover, press, focus, scrolling and text editing. It responds on the next frame regardless of how busy the host is.
+
+**Context.** A host often needs to know what the user is attending to, and there are two answers: where the keys go, and where the pointer is. Each window has a context with both:
+
+```json
+{"active":true,
+ "focus":{"node":"name","path":["name","details","sidebar"]},
+ "pointer":{"node":"row-12","path":["row-12","files","sidebar"],"x":212,"y":340}}
+```
+
+- `node` is the nearest node with an ID, at or above the one focused or under the pointer. `path` is that ID and those of the nodes around it, outwards, so the host learns the row, the list and the section at once, without geometry.
+- `focus` is null when nothing has the focus, and `pointer` when the pointer is not over the window. `active` tells whether the window is the one the system gives keys to.
+- `state.get` returns the context under `context`, with the pointer's position.
+- A window opened with `"events":["context_changed"]` gets a `context_changed` event with the same content, without the position, when `active` or either `node` changes. Moving within one node sends nothing. If the host falls behind, only the latest is kept.
+
+**Near the pointer.** `context.near` takes a `window` and a `radius`, 50 if not given, and returns the nodes with an ID whose rectangle is within that distance of the pointer and not cut off there, nearest first, each with its `distance`, 0 for those under it. It returns at most 32, and none when the pointer is not over the window. It is a question, never an event, so it costs nothing unless asked.
+
+**Keyboard focus.** One node per window has the focus, or none.
+
+- **What can have it:** a widget that is not disabled, and any node with `"focusable": true`.
+- **Moving it:** Tab goes to the next such node in the order of the tree, and Shift+Tab to the one before, around the window. A press on such a node gives it the focus, and a press elsewhere changes nothing. `focus.set` takes a `window` and a `node`, or null for none. Focus on a node that is removed, disabled or no longer shown goes to none.
+- **Showing it:** the `focused` state of styles ([§7.3](#73-styles)) applies to the node. When the focus was last moved with the keyboard, hud also draws a ring around it in `$accent`, so a keyboard user always sees it and a mouse user is not distracted by it.
+- **Using it:** Enter or Space on a focused button is a click.
 
 **Text fields** need care because the user and the host can change the same text at once. hud owns the text while it is being edited, including cursor, selection, undo and IME composition. When the host sets the text, it includes the last window revision it saw ([§5.4](#54-state)), and hud rejects the update if the user has changed that field since. Keystrokes are never lost to a late reply.
 
@@ -871,7 +895,7 @@ We do not rebuild what already works well and is well supported. The following a
 | volk | Finding and loading the Vulkan driver | MIT | C |
 | KosmicKrisp, from Mesa (macOS only) | Running Vulkan on Metal | MIT | Mainly C |
 
-The Inter font is embedded under the SIL Open Font Licence. These licences are compatible with hud's Apache 2.0 licence.
+The Inter and JetBrains Mono fonts are embedded under the SIL Open Font Licence 1.1. These licences are compatible with hud's Apache 2.0 licence.
 
 Points to note:
 

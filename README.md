@@ -64,3 +64,4 @@ hud includes the following, each under its own licence in `third_party/`:
 - **FreeType**, under the FreeType License (`third_party/freetype/docs/FTL.TXT`). Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
 - **HarfBuzz**, under the "Old MIT" licence (`third_party/harfbuzz/COPYING`).
 - **Inter**, the default font, under the SIL Open Font License 1.1 (`third_party/inter/LICENSE.txt`). Copyright © 2016 The Inter Project Authors.
+- **JetBrains Mono**, the fixed-width font, under the SIL Open Font License 1.1 (`third_party/jetbrains-mono/OFL.txt`). Copyright 2020 The JetBrains Mono Project Authors.

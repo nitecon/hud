@@ -355,8 +355,8 @@ static void test_window_buttons_draw(void)
     size_t placed_count;
     text_clear_atlas(engine);
     for (int size = 200; size >= 8; size--)
-        text_place(engine, HUD_STR("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"), (float)size, 1,
-                   &glyphs, &placed_count);
+        text_place(engine, HUD_STR("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"), TEXT_SANS,
+                   (float)size, 1, &glyphs, &placed_count);
     paint_begin(p, 1);
     CHECK(!widgets_draw(s, st, p, engine, buttons_placed, 1));
     text_clear_atlas(engine);

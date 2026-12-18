@@ -1,8 +1,8 @@
 /* text: turns text and fonts into positioned glyphs.
 
-   Text is one line of UTF-8, set left to right in the embedded Inter Regular
-   font and shaped with HarfBuzz, so kerning, ligatures and combining marks
-   work. A character the font lacks draws the font's missing-glyph box.
+   Text is one line of UTF-8, set left to right in one of the embedded fonts
+   and shaped with HarfBuzz, so kerning, ligatures and combining marks work.
+   A character the font lacks draws the font's missing-glyph box.
    Invalid UTF-8 draws the replacement character, U+FFFD. Control characters,
    including newlines and tabs, are set as spaces.
 
@@ -19,6 +19,11 @@
 
 typedef struct text_engine text_engine;
 
+/* The embedded fonts: Inter Regular, and JetBrains Mono Regular, fixed-width,
+   for code. Its code ligatures are off, so each character keeps its own
+   cell, the same width for all. */
+typedef enum { TEXT_SANS, TEXT_MONO } text_font;
+
 /* Exits if memory runs out, like hud_realloc. */
 text_engine *text_new(void);
 void text_free(text_engine *engine); /* NULL is allowed */
@@ -32,7 +37,7 @@ typedef struct {
     float line_height;
 } text_metrics;
 
-text_metrics text_measure(text_engine *engine, hud_str string, float size);
+text_metrics text_measure(text_engine *engine, hud_str string, text_font font, float size);
 
 /* A glyph to draw, in device pixels. Its top-left corner is (x, y) from the
    origin, the left end of the baseline, with y pointing down. Its coverage is
@@ -52,7 +57,7 @@ typedef struct {
 
    Returns false if the atlas is full. The glyphs that did not fit are left out
    and the rest are valid. Clear the atlas and place everything again. */
-bool text_place(text_engine *engine, hud_str string, float size, float scale,
+bool text_place(text_engine *engine, hud_str string, text_font font, float size, float scale,
                 const text_glyph **glyphs, size_t *count);
 
 /* The atlas: 8-bit coverage, one byte per pixel, in rows of width bytes from

@@ -8,6 +8,7 @@ static const hud_property properties[] = {
     {HUD_STR("background"), HUD_KEY_BACKGROUND, HUD_PROPERTY_COLOR},
     {HUD_STR("drag_window"), HUD_KEY_DRAG_WINDOW, HUD_PROPERTY_BOOL},
     {HUD_STR("border"), HUD_KEY_BORDER, HUD_PROPERTY_BORDER},
+    {HUD_STR("font"), HUD_KEY_FONT, HUD_PROPERTY_FONT},
 };
 
 const hud_type primitives_heading_type = {

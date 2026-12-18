@@ -515,7 +515,7 @@ static hud_str str(const char *text)
 static bool text(float scale, hud_rect rect, const char *string, float size)
 {
     paint_begin(p, scale);
-    return paint_text(p, engine, rect, str(string), size, 0x11223380);
+    return paint_text(p, engine, rect, str(string), TEXT_SANS, size, 0x11223380);
 }
 
 /* The glyphs of the text placed with its origin at (x, y) in pixels, cut to
@@ -526,7 +526,7 @@ static bool is_cut(float scale, float x, float y, const char *string, float size
     size_t count, placed_count, n = 0;
     const hud_draw *d = list(&count);
     const text_glyph *g;
-    CHECK(text_place(engine, str(string), size, scale, &g, &placed_count));
+    CHECK(text_place(engine, str(string), TEXT_SANS, size, scale, &g, &placed_count));
     for (size_t i = 0; i < placed_count; i++) {
         float x0 = x + (float)g[i].x, y0 = y + (float)g[i].y;
         float x1 = x0 + (float)g[i].width, y1 = y0 + (float)g[i].height;
@@ -560,7 +560,7 @@ static void test_text_place(void)
     static const float scales[] = {1, 1.25f, 1.5f, 2};
     for (size_t i = 0; i < sizeof scales / sizeof *scales; i++) {
         float scale = scales[i];
-        text_metrics m = text_measure(engine, str("Save"), 14);
+        text_metrics m = text_measure(engine, str("Save"), TEXT_SANS, 14);
 
         /* From the left, centred vertically on whole pixels, in a rectangle
            its own size and in a taller one. */
@@ -581,7 +581,7 @@ static void test_text_fits(void)
     /* Glyphs that reach past the text's own rectangle, such as the descender
        of the j and the overhang of the f, keep every pixel when the text fits. */
     const char *string = "jfj";
-    text_metrics m = text_measure(engine, str(string), 40);
+    text_metrics m = text_measure(engine, str(string), TEXT_SANS, 40);
     hud_rect rect = {0, 0, m.width, m.line_height};
     CHECK(text(1, rect, string, 40));
     size_t count;
@@ -598,7 +598,7 @@ static void test_text_cut(void)
 {
     size_t count, full_count;
     const char *string = "Wide text here";
-    text_metrics m = text_measure(engine, str(string), 20);
+    text_metrics m = text_measure(engine, str(string), TEXT_SANS, 20);
     float baseline = (m.line_height - m.ascent - m.descent) / 2 + m.ascent;
 
     /* Too narrow: cut at the edges, snapped as a box's, on that axis only. */
@@ -640,14 +640,14 @@ static void test_text_nothing(void)
     list(&count);
     CHECK(count == 0);
     paint_begin(p, 1);
-    CHECK(paint_text(p, engine, rect, str("Hi"), 14, 0x11223300)); /* transparent */
+    CHECK(paint_text(p, engine, rect, str("Hi"), TEXT_SANS, 14, 0x11223300)); /* transparent */
     list(&count);
     CHECK(count == 0);
 
     /* Boxes and glyphs share the list, in order. */
     paint_begin(p, 1);
     paint_box(p, rect, 0, 0xFFFFFFFF);
-    CHECK(paint_text(p, engine, rect, str("Hi"), 14, 0x000000FF));
+    CHECK(paint_text(p, engine, rect, str("Hi"), TEXT_SANS, 14, 0x000000FF));
     paint_box(p, rect, 0, 0xFFFFFFFF);
     const hud_draw *d = list(&count);
     CHECK(count == 4 && d[0].kind == HUD_DRAW_BOX && d[1].kind == HUD_DRAW_GLYPH && d[2].kind == HUD_DRAW_GLYPH &&
