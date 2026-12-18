@@ -355,7 +355,7 @@ The view is a tree of nodes that hud keeps between frames. Each node's type name
 |---|---|
 | Layouts: window structure | `dock` (sections around a centre, [§7.5](#75-surfaces-sections-and-depth)), `panel` (one surface), `popup` (floats above the window) |
 | Layouts: arrangement | `row`, `column`, `overlay` (stacked), `canvas` (given positions, [§7.5](#75-surfaces-sections-and-depth)), `scroll`, `list` |
-| Widgets | `button`, `checkbox`, `slider`, `text_input`, `progress`, `menu`, `menu_item`, `window_buttons` |
+| Widgets | `button`, `checkbox`, `slider`, `text_input`, `progress`, `menu`, `menu_item`, `window_buttons`, `tabs`, `tab`, `tree`, `tree_item`, `accordion`, `accordion_item` ([§7.11](#711-tabs-trees-and-accordions)) |
 | Primitives | `box`, `text`, `heading`, `image`, `divider`, `spacer` |
 
 `list` is virtualised. The host gives it an item count, and hud sends a `range_needed` event as the user scrolls. The host then inserts only those rows, so a list of a million rows costs about as much as the rows on screen.
@@ -658,8 +658,6 @@ A `scroll` shows content that is larger than itself. It cuts what is outside its
 
 ### 7.11 Tabs, trees and accordions
 
-> **Proposed, not yet agreed.** Nothing here is built. When agreed, the six types join the widgets in [§7.1](#71-nodes).
-
 Three controls that most applications need and that must respond without the host: a row of buttons that swaps content only after the host answers would lag whenever the host is busy. In each, hud changes what shows at once and then tells the host. The host owns what the tabs, items and sections are, and adds and removes them with ordinary patches. hud never removes a node itself.
 
 **What they share**
@@ -721,7 +719,7 @@ Three controls that most applications need and that must respond without the hos
 2. More keys from the platform: the arrows, Home and End. A double press and a middle press of the pointer.
 3. `tabs`, then `accordion`, then `tree`, each with its look in hud's sheet.
 
-**Not in this proposal:** several items selected at once, renaming an item in place, typing to find an item, tabs along another edge, dragging a tab out into a window of its own, and resizing accordion items against each other.
+**Not yet:** several items selected at once, renaming an item in place, typing to find an item, tabs along another edge, dragging a tab out into a window of its own, and resizing accordion items against each other.
 
 ### 7.12 How these are built
 
