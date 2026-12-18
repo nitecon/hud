@@ -2,7 +2,8 @@
 
    Each widget's state, from the state_widget machine, is kept on its node in
    the store under HUD_KEY_WIDGET_STATE, and each section handle's under
-   HUD_KEY_HANDLE_STATE; no value means normal. This module keeps nothing
+   HUD_KEY_HANDLE_STATE, and each scroll bar's under HUD_KEY_BAR_STATE_X or
+   HUD_KEY_BAR_STATE_Y; no value means normal. This module keeps nothing
    itself. */
 #ifndef HUD_INPUT_H
 #define HUD_INPUT_H
@@ -29,12 +30,33 @@ typedef enum {
    pointer. Disabled widgets do nothing. While a handle is pressed widgets do
    nothing, and while a widget is pressed handles do nothing.
 
+   bar is the scroll bar from layout_bar_at (architecture 7.10). Where the
+   pointer is on it, it wins over the widgets beneath it, and a handle wins
+   over it. A bar's state, from the same machine, is kept on its scroll.
+   While a bar is pressed, widgets and handles do nothing, and the reverse.
+   A press on its thumb grabs it, keeping where under HUD_KEY_BAR_GRAB, and
+   moving the pointer then moves the scroll's position, under
+   HUD_KEY_SCROLL_X or HUD_KEY_SCROLL_Y, in proportion. A press elsewhere on
+   the bar moves the position once by the scroll's length towards the
+   pointer. Positions stay within the placed range.
+
    A handle's state, from the same machine, is kept on its section under
    HUD_KEY_HANDLE_STATE. Sets *active to the section whose handle is hovered
    or pressed after the event, or HUD_NO_HANDLE. Returns the widget that was
    clicked, pressed and released over, or HUD_NO_HANDLE. */
 hud_handle input_pointer_event(struct hud_store *store, const hud_placed *placed, size_t count,
-                               input_pointer event, float x, float y, hud_handle handle, hud_handle *active);
+                               input_pointer event, float x, float y, hud_handle handle, hud_bar bar,
+                               hud_handle *active);
+
+/* Applies a wheel or trackpad movement at x, y by dx, dy, in logical units,
+   positive towards later content (architecture 7.10). Along each axis on
+   its own, it moves the innermost scroll at x, y, from the topmost node
+   there upwards, whose position can still move that way, and only that
+   one, within its placed range. Over a bar, from layout_bar_at with over
+   set, it moves that bar's scroll only, and a vertical movement moves it
+   along a bar along x. Returns true if anything moved. */
+bool input_scroll(struct hud_store *store, const hud_placed *placed, size_t count, float x, float y, float dx,
+                  float dy, hud_bar bar);
 
 /* What is at x, y, by the rule input_pointer_event uses: from the topmost
    node there upwards, the first that is a widget, can be dragged, or has

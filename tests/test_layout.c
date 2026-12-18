@@ -102,7 +102,7 @@ static void test_types(void)
     CHECK(type->padding == 0 && type->gap == 0);
 
     /* IDs are in this module's range and unique. */
-    static const char *const names[] = {"row", "column", "panel", "dock", "canvas"};
+    static const char *const names[] = {"row", "column", "panel", "dock", "canvas", "scroll"};
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
         hud_str name = {names[i], strlen(names[i])};
         type = layout_type(name);
@@ -129,14 +129,28 @@ static void test_types(void)
     CHECK(!layout_type_by_id(1));
     CHECK(!layout_type_by_id(0x200));
     CHECK(!layout_type_by_id(0x300));
-    CHECK(!layout_type_by_id(0x105));
+    CHECK(!layout_type_by_id(0x106));
+
+    /* A scroll is a column by default, with no spacing of its own. */
+    type = layout_type(HUD_STR("scroll"));
+    CHECK(type && type->id == 0x105 && type->has_children && type->event_count == 0);
+    CHECK(type->padding == 0 && type->gap == 0);
+    CHECK(layout_type_by_id(0x105) == type);
+    static const char *const scroll_properties[] = {"padding", "gap", "background", "color", "axis", "bar", "scroll"};
+    CHECK(type->property_count == sizeof scroll_properties / sizeof *scroll_properties);
+    for (size_t i = 0; i < type->property_count; i++)
+        CHECK(hud_str_equal(type->properties[i].name, (hud_str){scroll_properties[i], strlen(scroll_properties[i])}));
+    CHECK(hud_find_property(type, HUD_STR("axis"))->kind == HUD_PROPERTY_AXIS);
+    CHECK(hud_find_property(type, HUD_STR("scroll"))->kind == HUD_PROPERTY_SCROLL);
+    CHECK(hud_has_key(type, HUD_KEY_SCROLL_Y) && hud_has_key(type, HUD_KEY_COLOR));
+    CHECK(!hud_has_key(layout_type(HUD_STR("column")), HUD_KEY_SCROLL_Y));
 }
 
 /* Measuring and arranging */
 
 #define NONE HUD_NO_HANDLE
 
-enum { ROW = HUD_LAYOUT_TYPES, COLUMN, PANEL, DOCK, CANVAS };
+enum { ROW = HUD_LAYOUT_TYPES, COLUMN, PANEL, DOCK, CANVAS, SCROLL };
 enum { BUTTON = HUD_WIDGET_TYPES, BOX = HUD_PRIMITIVE_TYPES, TEXT, HEADING, DIVIDER, IMAGE };
 
 static hud_store *s;
@@ -2161,6 +2175,267 @@ static void test_draw_opacity(void)
     end();
 }
 
+
+/* Scrolling (architecture 7.10) */
+
+static float scroll_at(hud_handle node, int axis)
+{
+    const hud_value *v = store_get(s, node, (uint16_t)(HUD_KEY_SCROLL_X + axis));
+    return v ? (float)v->as.number : -1;
+}
+
+static bool range_is(hud_handle node, float x, float y)
+{
+    size_t i = index_of(node);
+    return i < count && placed[i].range[0] == x && placed[i].range[1] == y;
+}
+
+/* Along the axis it scrolls, a scroll wants no length of its own, and its
+   content gets the length it wants. Across, it fits its content, and the
+   content gets its width. */
+static void test_scroll_size(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 200, 100);
+    hud_handle column = add(w, COLUMN);
+    set(column, HUD_KEY_GAP, 0);
+    hud_handle scroll = add(column, SCROLL);
+    hud_handle a = add_sized(scroll, BOX, -1, 30);
+    hud_handle b = add_sized(scroll, BOX, 50, 30);
+    arrange(w);
+    CHECK(is_at(1, scroll, 0, 0, 200, 0) && range_is(scroll, 0, 60));
+    set(scroll, HUD_KEY_GROW, 1);
+    arrange(w);
+    CHECK(is_at(1, scroll, 0, 0, 200, 100) && range_is(scroll, 0, 0));
+    CHECK(is_at(2, a, 0, 0, 200, 30) && is_at(3, b, 0, 30, 50, 30));
+    CHECK(placed[2].clip == 1 && placed[3].clip == 1 && placed[1].clip == HUD_NO_CLIP); /* it cuts */
+    for (int i = 0; i < 3; i++)
+        add_sized(scroll, BOX, -1, 30);
+    arrange(w);
+    CHECK(range_is(scroll, 0, 50) && range_is(column, 0, 0) && range_is(a, 0, 0));
+    set(scroll, HUD_KEY_PADDING, 10);
+    arrange(w);
+    CHECK(range_is(scroll, 0, 70) && is_at(2, a, 10, 10, 180, 30));
+
+    /* In a canvas, it fits its content across, and a height of its own. */
+    hud_handle w2 = window_bare("w2", 200, 100);
+    hud_handle canvas = add(w2, CANVAS);
+    hud_handle s2 = add(canvas, SCROLL);
+    add_sized(s2, BOX, 50, 30);
+    arrange(w2);
+    CHECK(is_at(1, s2, 0, 0, 50, 0) && range_is(s2, 0, 30));
+    set(s2, HUD_KEY_HEIGHT, 20);
+    arrange(w2);
+    CHECK(is_at(1, s2, 0, 0, 50, 20) && range_is(s2, 0, 10));
+    end();
+}
+
+/* Children are moved by the position, which is kept within the range as
+   the content or the scroll changes size. */
+static void test_scroll_position(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 200, 100);
+    hud_handle scroll = add_sized(w, SCROLL, -1, 100);
+    hud_handle a = add_sized(scroll, BOX, -1, 30);
+    hud_handle row = add(scroll, ROW);
+    hud_handle in_row = add_sized(row, BOX, 20, 30);
+    hud_handle c = add_sized(scroll, BOX, -1, 90);
+    arrange(w);
+    CHECK(range_is(scroll, 0, 50) && scroll_at(scroll, 1) == -1); /* none is kept as none */
+    set(scroll, HUD_KEY_SCROLL_Y, 20);
+    arrange(w);
+    CHECK(is_at(1, a, 0, -20, 200, 30) && is_at(3, in_row, 0, 10, 20, 30) && is_at(4, c, 0, 40, 200, 90));
+    CHECK(scroll_at(scroll, 1) == 20);
+    /* Past the end means the end. */
+    set(scroll, HUD_KEY_SCROLL_Y, 1000);
+    arrange(w);
+    CHECK(scroll_at(scroll, 1) == 50 && is_at(1, a, 0, -50, 200, 30));
+    /* A vertical scroll has no x to move along. */
+    set(scroll, HUD_KEY_SCROLL_X, 30);
+    arrange(w);
+    CHECK(scroll_at(scroll, 0) == 0 && is_at(1, a, 0, -50, 200, 30));
+    /* The content shrinks, then the scroll grows with the window. */
+    set(c, HUD_KEY_HEIGHT, 80);
+    arrange(w);
+    CHECK(scroll_at(scroll, 1) == 40 && range_is(scroll, 0, 40));
+    set(w, HUD_KEY_HEIGHT, 160);
+    arrange(w);
+    CHECK(scroll_at(scroll, 1) == 0 && range_is(scroll, 0, 0) && is_at(1, a, 0, 0, 200, 30));
+    set(w, HUD_KEY_HEIGHT, 100);
+    set(scroll, HUD_KEY_SCROLL_Y, 40);
+    set(c, HUD_KEY_HEIGHT, 20);
+    arrange(w);
+    CHECK(scroll_at(scroll, 1) == 0 && range_is(scroll, 0, 0) && is_at(1, a, 0, 0, 200, 30));
+    end();
+}
+
+static void test_scroll_axes(void)
+{
+    begin();
+    /* Horizontal: a row, which the scroll's height goes across. */
+    hud_handle w = window_bare("w", 300, 100);
+    hud_handle column = add(w, COLUMN);
+    hud_handle scroll = add_sized(column, SCROLL, 100, 50);
+    set(scroll, HUD_KEY_AXIS, HUD_AXIS_HORIZONTAL);
+    hud_handle a = add_sized(scroll, BOX, 60, -1);
+    hud_handle b = add_sized(scroll, BOX, 60, 20);
+    arrange(w);
+    CHECK(range_is(scroll, 20, 0) && is_at(2, a, 0, 0, 60, 50) && is_at(3, b, 60, 0, 60, 20));
+    set(scroll, HUD_KEY_SCROLL_X, 15);
+    set(scroll, HUD_KEY_SCROLL_Y, 15);
+    arrange(w);
+    CHECK(is_at(2, a, -15, 0, 60, 50) && scroll_at(scroll, 1) == 0);
+    /* Unset, it wants no width: here the column gives it the window's. */
+    store_set(s, scroll, HUD_KEY_WIDTH, hud_none());
+    arrange(w);
+    CHECK(is_at(1, scroll, 0, 0, 300, 50) && range_is(scroll, 0, 0) && scroll_at(scroll, 0) == 0);
+
+    /* Both: a column whose children are as wide as the widest, and at
+       least as the scroll. */
+    hud_handle w2 = window_bare("w2", 300, 100);
+    hud_handle canvas = add(w2, CANVAS);
+    hud_handle both = add_sized(canvas, SCROLL, 100, 50);
+    set(both, HUD_KEY_AXIS, HUD_AXIS_BOTH);
+    hud_handle wide = add_sized(both, BOX, 150, 30);
+    hud_handle any = add_sized(both, BOX, -1, 30);
+    arrange(w2);
+    CHECK(range_is(both, 50, 10) && is_at(2, wide, 0, 0, 150, 30) && is_at(3, any, 0, 30, 150, 30));
+    set(both, HUD_KEY_SCROLL_X, 10);
+    set(both, HUD_KEY_SCROLL_Y, 5);
+    arrange(w2);
+    CHECK(is_at(2, wide, -10, -5, 150, 30) && is_at(3, any, -10, 25, 150, 30));
+    set(wide, HUD_KEY_WIDTH, 50);
+    arrange(w2);
+    CHECK(range_is(both, 0, 10) && is_at(3, any, 0, 25, 100, 30) && scroll_at(both, 0) == 0);
+    end();
+}
+
+/* A scroll in a scroll: each has its own range, and what is in the inner
+   one moves by both. */
+static void test_scroll_nested(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 200, 100);
+    hud_handle outer = add_sized(w, SCROLL, -1, 100);
+    set(outer, HUD_KEY_GAP, 0);
+    hud_handle inner = add_sized(outer, SCROLL, -1, 60);
+    hud_handle deep = add_sized(inner, BOX, -1, 100);
+    add_sized(outer, BOX, -1, 80);
+    set(outer, HUD_KEY_SCROLL_Y, 10);
+    set(inner, HUD_KEY_SCROLL_Y, 30);
+    arrange(w);
+    CHECK(range_is(outer, 0, 40) && range_is(inner, 0, 40));
+    CHECK(is_at(1, inner, 0, -10, 200, 60) && is_at(2, deep, 0, -40, 200, 100));
+    CHECK(placed[2].clip == 1 && placed[1].clip == 0);
+    end();
+}
+
+static bool bar_is(hud_bar bar, hud_handle node, int axis, float start, float length, float thumb, float thumb_length,
+                   bool over)
+{
+    return hud_handle_equal(bar.node, node) && bar.axis == axis && near(bar.start, start) && near(bar.length, length) &&
+           near(bar.thumb, thumb) && near(bar.thumb_length, thumb_length) && bar.over == over;
+}
+
+/* A bar along the right or bottom edge, only where the content is longer,
+   unless bar is false; the thumb shows how much is in view. */
+static void test_scroll_bar(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 200, 100);
+    hud_handle canvas = add(w, CANVAS);
+    hud_handle scroll = add_sized(canvas, SCROLL, 200, 100);
+    hud_handle box = add_sized(scroll, BOX, -1, 80);
+    arrange(w);
+    CHECK(store_exists(s, box) && !store_exists(s, layout_bar_at(l, 195, 50).node)); /* it fits */
+    set(box, HUD_KEY_HEIGHT, 150);
+    arrange(w);
+    CHECK(bar_is(layout_bar_at(l, 195, 50), scroll, 1, 2, 96, 2, 64, true));
+    CHECK(bar_is(layout_bar_at(l, 190, 0), scroll, 1, 2, 96, 2, 64, true));
+    CHECK(!store_exists(s, layout_bar_at(l, 189.9f, 50).node) && !store_exists(s, layout_bar_at(l, 195, 100).node));
+    set(scroll, HUD_KEY_SCROLL_Y, 50);
+    arrange(w);
+    CHECK(bar_is(layout_bar_at(l, 195, 50), scroll, 1, 2, 96, 34, 64, true));
+    /* The thumb is never shorter than 24. */
+    set(box, HUD_KEY_HEIGHT, 10000);
+    arrange(w);
+    CHECK(bar_is(layout_bar_at(l, 195, 50), scroll, 1, 2, 96, 2 + 72 * 50 / 9900.0f, 24, true));
+    /* A pressed bar is found wherever the pointer is. */
+    set(scroll, HUD_KEY_BAR_STATE_Y, WIDGET_PRESSED);
+    arrange(w);
+    CHECK(bar_is(layout_bar_at(l, 10, 10), scroll, 1, 2, 96, 2 + 72 * 50 / 9900.0f, 24, false));
+    store_set(s, scroll, HUD_KEY_BAR_STATE_Y, hud_none());
+    /* No bar. */
+    store_set(s, scroll, HUD_KEY_BAR, hud_bool(false));
+    arrange(w);
+    CHECK(!store_exists(s, layout_bar_at(l, 195, 50).node) && range_is(scroll, 0, 9900));
+    store_set(s, scroll, HUD_KEY_BAR, hud_bool(true));
+
+    /* Both: each stops short of the corner. */
+    set(scroll, HUD_KEY_AXIS, HUD_AXIS_BOTH);
+    set(box, HUD_KEY_WIDTH, 400);
+    set(box, HUD_KEY_HEIGHT, 200);
+    store_set(s, scroll, HUD_KEY_SCROLL_Y, hud_none());
+    arrange(w);
+    CHECK(bar_is(layout_bar_at(l, 195, 50), scroll, 1, 2, 86, 2, 43, true));
+    CHECK(bar_is(layout_bar_at(l, 50, 95), scroll, 0, 2, 186, 2, 93, true));
+    CHECK(!store_exists(s, layout_bar_at(l, 195, 95).node)); /* the corner */
+
+    /* Something outside the scroll over the bar covers it. */
+    hud_handle over = add_sized(canvas, BOX, 10, 10);
+    set(over, HUD_KEY_X, 190);
+    arrange(w);
+    CHECK(!store_exists(s, layout_bar_at(l, 195, 5).node) && layout_bar_at(l, 195, 50).over);
+    /* But not what is within it. */
+    store_set(s, over, HUD_KEY_X, hud_none());
+    hud_handle inside = add_sized(scroll, BOX, 10, 10);
+    store_delete(s, over);
+    arrange(w);
+    CHECK(store_exists(s, inside) && layout_bar_at(l, 195, 50).over);
+
+    /* The innermost of nested bars at the same place wins. */
+    hud_handle w2 = window_bare("w2", 100, 100);
+    hud_handle outer = add_sized(w2, SCROLL, -1, 100);
+    hud_handle inner = add_sized(outer, SCROLL, -1, 100);
+    add_sized(inner, BOX, -1, 200);
+    add_sized(outer, BOX, -1, 50);
+    arrange(w2);
+    CHECK(bar_is(layout_bar_at(l, 95, 50), inner, 1, 2, 96, 2, 48, true));
+    end();
+}
+
+/* The thumbs are drawn after the last node in each scroll, innermost first,
+   in its color, faint, or stronger while the bar is hovered or pressed. */
+static void test_draw_bar(void)
+{
+    size_t n;
+    begin();
+    hud_handle w = window_bare("w", 100, 100);
+    hud_handle outer = add_sized(w, SCROLL, -1, 100);
+    hud_handle inner = add_sized(outer, SCROLL, -1, 150);
+    add_sized(inner, BOX, -1, 200);
+    set(outer, HUD_KEY_COLOR, 0x336699C8);
+    set(inner, HUD_KEY_BAR_STATE_Y, WIDGET_HOVERED);
+    arrange_at(w, 2);
+    paint_begin(p, 2);
+    for (size_t i = 0; i < count; i++) {
+        paint_node(p, placed, i);
+        layout_draw(l, s, st, p, i);
+        CHECK(paint_list(p, &n) && n == 0);
+        layout_draw_after(l, p, i);
+        paint_list(p, &n);
+        CHECK(n == (i < 2 ? 0 : 2));
+    }
+    const hud_draw *d = paint_list(p, &n);
+    /* The inner one's, strong, with its color passed down: 200 * 0.7 = 140,
+       and a thumb 146 * 150 / 200 long. The outer's takes 96 * 100 / 150 of
+       its track. */
+    CHECK(is_drawn(&d[0], 184, 4, 12, 219, 6, 0x3366998C) && d[0].clip == 1);
+    CHECK(is_drawn(&d[1], 184, 4, 12, 128, 6, 0x33669950) && d[1].clip == 0);
+    end();
+}
+
 int main(void)
 {
     test_types();
@@ -2206,6 +2481,11 @@ int main(void)
     test_open_overlay();
     test_open_drag();
     test_opened();
+    test_scroll_size();
+    test_scroll_position();
+    test_scroll_axes();
+    test_scroll_nested();
+    test_scroll_bar();
 
     p = paint_new();
     test_draw();
@@ -2216,6 +2496,7 @@ int main(void)
     test_draw_highlight();
     test_draw_opacity();
     test_draw_open();
+    test_draw_bar();
     paint_free(p);
     image_library_free(images);
     text_free(engine);

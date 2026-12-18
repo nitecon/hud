@@ -281,6 +281,23 @@ static void pointer(hal_window *w, hal_event_type type, int px, int py, unsigned
                         .copy = (state & ControlMask) != 0});
 }
 
+/* Delivers a wheel's step, which X gives as a press of button 4 for up, 5
+   for down, 6 for left and 7 for right, as HUD_WHEEL_STEP. The vertical
+   wheel moves along x while Shift is held. Other buttons do nothing. */
+static void wheel(hal_window *w, const XButtonEvent *b)
+{
+    if (b->button < 4 || b->button > 7)
+        return;
+    float move = b->button % 2 ? HUD_WHEEL_STEP : -HUD_WHEEL_STEP;
+    bool sideways = b->button >= 6 || (b->state & ShiftMask);
+    deliver((hal_event){.type = HAL_SCROLL,
+                        .window = w->node,
+                        .x = ((float)b->x + 0.5f) / x.scale,
+                        .y = ((float)b->y + 0.5f) / x.scale,
+                        .dx = sideways ? move : 0,
+                        .dy = sideways ? 0 : move});
+}
+
 /* Ends a press that X ended without the button coming up. */
 static void lose(hal_window *w)
 {
@@ -1113,6 +1130,8 @@ static void handle(const XEvent *e)
             press(w, &e->xbutton);
         else if (e->xbutton.button == Button3 && part(w, e->xbutton.x, e->xbutton.y) == MOVE)
             hand_over(w, GTK_SHOW_WINDOW_MENU, (long[5]){0, e->xbutton.x_root, e->xbutton.y_root});
+        else
+            wheel(w, &e->xbutton);
         break;
     case ButtonRelease:
         /* Only for a press that was delivered. One that stayed where the

@@ -1378,6 +1378,65 @@ static DWORD WINAPI watchdog(void *unused)
     ExitProcess(1);
 }
 
+/* The wheel, posted to the window as Windows would send it, with the point
+   on the screen: a step down, half a step up with Shift held, which moves
+   along x, and a tilt to the right. One posted inside the handler is not
+   delivered inside it. */
+static struct {
+    hal_window *window;
+    HWND hwnd;
+    float scale;
+    int wheels;
+} wh;
+
+static LPARAM wheel_point(HWND hwnd, int x, int y)
+{
+    POINT at = {x, y};
+    ClientToScreen(hwnd, &at);
+    return MAKELPARAM(at.x, at.y);
+}
+
+static void wheel_handler(void *context, const hal_event *e)
+{
+    (void)context;
+    if (e->type == HAL_INPUT && !wh.window) {
+        wh.window = p->window_open(node, HUD_STR("hud test_win32 wheel"), 300, 200, true, false);
+        wh.hwnd = FindWindowW(L"hud", L"hud test_win32 wheel");
+        CHECK(wh.hwnd);
+        wh.scale = (float)GetDpiForWindow(wh.hwnd) / 96;
+        LPARAM at = wheel_point(wh.hwnd, 10, 20);
+        PostMessageW(wh.hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, (WORD)(short)-WHEEL_DELTA), at);
+        PostMessageW(wh.hwnd, WM_MOUSEWHEEL, MAKEWPARAM(MK_SHIFT, WHEEL_DELTA / 2), at);
+        PostMessageW(wh.hwnd, WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), at);
+        return;
+    }
+    if (e->type != HAL_SCROLL)
+        return;
+    CHECK(hud_handle_equal(e->window, node));
+    CHECK(same(e->x, 10.5f / wh.scale) && same(e->y, 20.5f / wh.scale) && e->time > 0);
+    wh.wheels++;
+    if (wh.wheels == 1)
+        CHECK(e->dx == 0 && e->dy == HUD_WHEEL_STEP);
+    else if (wh.wheels == 2)
+        CHECK(e->dx == -HUD_WHEEL_STEP / 2 && e->dy == 0);
+    else {
+        CHECK(e->dx == HUD_WHEEL_STEP && e->dy == 0);
+        p->stop();
+    }
+}
+
+static void test_wheel(void)
+{
+    HANDLE write;
+    FILE *in = pipe_input(&write);
+    put(write, "x");
+    CHECK(p->run(in, wheel_handler, NULL, NULL));
+    CHECK(wh.wheels == 3);
+    p->window_close(wh.window);
+    CloseHandle(write);
+    fclose(in);
+}
+
 int main(void)
 {
     CloseHandle(CreateThread(NULL, 0, watchdog, NULL, 0, NULL));
@@ -1386,6 +1445,7 @@ int main(void)
     test_read_fails();
     test_no_title_bar();
     test_wake();
+    test_wheel();
     test_theme();
     test_files();
     test_drag();

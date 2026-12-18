@@ -1195,6 +1195,66 @@ static void finished(void)
     }
 }
 
+/* The wheel, handed to the content view as AppKit would: a trackpad's
+   movement in points, as it is, and a wheel's step, as HUD_WHEEL_STEP,
+   both turned so that positive shows later content. */
+static struct {
+    hal_window *window;
+    NSWindow *ns;
+    int wheels;
+} wh;
+
+static void scroll_view(CGScrollEventUnit unit, int32_t down, int32_t right)
+{
+    CGEventRef cg = CGEventCreateScrollWheelEvent(NULL, unit, 2, -down, -right);
+    CHECK(cg);
+    CGEventSetTimestamp(cg, (CGEventTimestamp)(now() * 1e9));
+    NSEvent *event = [NSEvent eventWithCGEvent:cg];
+    CFRelease(cg);
+    NSView *view = wh.ns.contentView;
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+        [view scrollWheel:event];
+    });
+}
+
+static void wheel_handler(void *context, const hal_event *e)
+{
+    (void)context;
+    if (e->type == HAL_INPUT && !wh.window) {
+        wh.window = p->window_open(node, HUD_STR("hud test_macos wheel"), 300, 200, true, false);
+        for (NSWindow *window in NSApp.windows)
+            if ([window.title isEqualToString:@"hud test_macos wheel"])
+                wh.ns = window;
+        CHECK(wh.ns);
+        scroll_view(kCGScrollEventUnitPixel, 30, -12);
+        scroll_view(kCGScrollEventUnitLine, 1, 0);
+        return;
+    }
+    if (e->type != HAL_SCROLL)
+        return;
+    CHECK(hud_handle_equal(e->window, node) && e->time > 0);
+    wh.wheels++;
+    if (wh.wheels == 1) {
+        CHECK(same(e->dy, 30) && same(e->dx, -12));
+    } else {
+        /* A step, or more if the system speeds it up. */
+        CHECK(e->dx == 0 && e->dy >= HUD_WHEEL_STEP);
+        p->stop();
+    }
+}
+
+static void test_wheel(void)
+{
+    int write_end;
+    FILE *in = pipe_input(&write_end);
+    put(write_end, "x");
+    CHECK(p->run(in, wheel_handler, NULL, NULL));
+    CHECK(wh.wheels == 2);
+    p->window_close(wh.window);
+    close(write_end);
+    fclose(in);
+}
+
 int main(void)
 {
     CFDictionaryRef session = CGSessionCopyCurrentDictionary();
@@ -1213,6 +1273,7 @@ int main(void)
         test_read_fails();
         test_no_title_bar();
         test_wake();
+        test_wheel();
         test_theme();
         test_files();
         test_transparent();

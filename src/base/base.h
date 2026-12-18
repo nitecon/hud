@@ -81,6 +81,10 @@ typedef enum {
     HUD_KEY_STYLE,        /* the name of a style */
     HUD_KEY_BORDER,       /* a border's color; the border property also sets the next key */
     HUD_KEY_BORDER_WIDTH,
+    HUD_KEY_AXIS,         /* a scroll's: a hud_axis */
+    HUD_KEY_BAR,          /* a scroll's: false when it shows no bar */
+    HUD_KEY_SCROLL_X,     /* a scroll's position, set by the scroll property and kept by layout and input */
+    HUD_KEY_SCROLL_Y,
     /* Internal: never set or read by the host. */
     HUD_KEY_WIDGET_STATE, /* kept by input */
     HUD_KEY_WIDGET_PART,  /* kept by widgets: the part of a widget hovered or pressed */
@@ -91,11 +95,14 @@ typedef enum {
                              share of the centre, against 1 for those without one */
     HUD_KEY_RESIZED_ASKED, /* kept by session: on a window, true once a node in it asked for resized */
     HUD_KEY_OPEN_USER_SIZE, /* kept by layout: a section's open size from its handle */
-    HUD_KEY_OPENING       /* kept by layout and app: while a section opens or closes, how open it shows,
+    HUD_KEY_OPENING,      /* kept by layout and app: while a section opens or closes, how open it shows,
                              from 0 for closed to 1 for open */
+    HUD_KEY_BAR_STATE_X,  /* kept by input: a scroll's bar along x, as HUD_KEY_WIDGET_STATE; no value means normal */
+    HUD_KEY_BAR_STATE_Y,  /* and along y */
+    HUD_KEY_BAR_GRAB      /* kept by input: while a scroll's thumb is held, how far along it it was pressed */
 } hud_key;
 
-/* The values kept under HUD_KEY_WIDGET_STATE and HUD_KEY_HANDLE_STATE. */
+/* The values kept under HUD_KEY_WIDGET_STATE, HUD_KEY_HANDLE_STATE and the bar states. */
 enum { WIDGET_NORMAL, WIDGET_HOVERED, WIDGET_PRESSED, WIDGET_DISABLED };
 
 /* Keeps sizes well within what a float can add up. */
@@ -122,7 +129,10 @@ typedef enum {
                                three keys after it, or false for none, kept as a color
                                without alpha */
     HUD_PROPERTY_BORDER,    /* {"width", "color"}, kept under HUD_KEY_BORDER and HUD_KEY_BORDER_WIDTH */
-    HUD_PROPERTY_STYLE      /* the name of a style in the sheet in use */
+    HUD_PROPERTY_STYLE,     /* the name of a style in the sheet in use */
+    HUD_PROPERTY_AXIS,      /* a hud_axis, given by name */
+    HUD_PROPERTY_SCROLL     /* {"x", "y"}, each optional and a size, kept under HUD_KEY_SCROLL_X and
+                               HUD_KEY_SCROLL_Y; a member left out leaves its key alone */
 } hud_property_kind;
 
 /* The kind of files dropped from another program (architecture 7.9). */
@@ -137,6 +147,13 @@ typedef enum { HUD_AREA_CENTER, HUD_AREA_TOP, HUD_AREA_BOTTOM, HUD_AREA_LEFT, HU
 /* How a section that opens does, and what opens it (architecture 7.8). */
 typedef enum { HUD_OPEN_AS_DISPLACE, HUD_OPEN_AS_OVERLAY } hud_open_as;
 typedef enum { HUD_OPEN_ON_HOST, HUD_OPEN_ON_HOVER } hud_open_on;
+
+/* The axes a scroll moves along (architecture 7.10). */
+typedef enum { HUD_AXIS_VERTICAL, HUD_AXIS_HORIZONTAL, HUD_AXIS_BOTH } hud_axis;
+
+/* How far one step of a wheel moves a scroll, in logical units: 3 lines of
+   text at the default size, 14, whose line is about 17 (architecture 7.10). */
+#define HUD_WHEEL_STEP 51.0f
 
 typedef struct {
     hud_str name;
@@ -178,14 +195,28 @@ typedef struct {
 /* Where a node is within its window, in logical units. clip is the index, in
    the same list, of the nearest ancestor that cuts it at its outline, or
    HUD_NO_CLIP. radius is its corner radius, and color the color its own or
-   the nearest ancestor's style or node gives it (architecture 7.3), 0xRRGGBBAA. */
+   the nearest ancestor's style or node gives it (architecture 7.3), 0xRRGGBBAA.
+   range is how far a scroll's content can move along x and y, and 0 for
+   any other node (architecture 7.10). */
 typedef struct {
     hud_handle node;
     hud_rect rect;
     size_t clip;
     float radius;
     uint32_t color;
+    float range[2];
 } hud_placed;
+
+/* A scroll's bar along an axis, 0 for x and 1 for y, in logical units on
+   that axis: where the thumb can move from and how far, and where the thumb
+   starts and how long it is. node is HUD_NO_HANDLE for none. over: the
+   pointer is on the bar. */
+typedef struct {
+    hud_handle node;
+    int axis;
+    float start, length, thumb, thumb_length;
+    bool over;
+} hud_bar;
 
 #define HUD_NO_CLIP SIZE_MAX
 
@@ -266,7 +297,7 @@ typedef struct {
 const hud_property *hud_find_property(const hud_type *type, hud_str name);
 
 /* Whether the type has the property kept under the key, as hud_find_property
-   finds them. The keys a shadow or border also sets count as theirs. */
+   finds them. The keys a shadow, border or scroll also sets count as theirs. */
 bool hud_has_key(const hud_type *type, uint16_t key);
 
 /* Finds an event of this type, including resized and open_changed, which

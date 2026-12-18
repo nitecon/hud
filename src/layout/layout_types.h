@@ -9,5 +9,6 @@ extern const hud_type layout_column_type;
 extern const hud_type layout_panel_type;
 extern const hud_type layout_dock_type;
 extern const hud_type layout_canvas_type;
+extern const hud_type layout_scroll_type;
 
 #endif

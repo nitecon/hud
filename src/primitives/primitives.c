@@ -23,6 +23,10 @@ static const hud_type *const types[] = {
 #define LINE_COLOR 0x00000026u
 #define HIGHLIGHT 3
 #define HIGHLIGHT_COLOR 0x2563EBCCu
+/* How much of its color's alpha a scroll's thumb shows, and while its bar is
+   hovered or pressed. */
+#define THUMB_ALPHA 0.4f
+#define THUMB_STRONG_ALPHA 0.7f
 /* A drop target's outline, and the line where a drop between children lands. */
 #define DROP_MARK 2
 /* A drag's label: a raised box below and right of the pointer. */
@@ -293,6 +297,15 @@ void primitives_draw_drop_target(hud_paint *paint, const hud_placed *placed, siz
 {
     paint_node(paint, placed, index);
     paint_outline(paint, placed[index].rect, placed[index].radius, DROP_MARK, HIGHLIGHT_COLOR);
+}
+
+void primitives_draw_thumb(hud_paint *paint, const hud_placed *placed, size_t index, hud_rect rect, bool strong)
+{
+    uint32_t color = placed[index].color;
+    uint32_t alpha = (uint32_t)((float)(color & 0xFF) * (strong ? THUMB_STRONG_ALPHA : THUMB_ALPHA) + 0.5f);
+    float radius = (rect.width < rect.height ? rect.width : rect.height) / 2;
+    paint_node(paint, placed, index);
+    paint_box(paint, rect, radius, (color & 0xFFFFFF00u) | alpha);
 }
 
 bool primitives_draw_drag_label(hud_paint *paint, text_engine *engine, float x, float y, hud_str text)

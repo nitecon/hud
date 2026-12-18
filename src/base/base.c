@@ -102,6 +102,8 @@ bool hud_has_key(const hud_type *type, uint16_t key)
         key = HUD_KEY_SHADOW;
     if (key == HUD_KEY_BORDER_WIDTH)
         key = HUD_KEY_BORDER;
+    if (key == HUD_KEY_SCROLL_Y)
+        key = HUD_KEY_SCROLL_X;
     for (size_t i = 0; i < sizeof common_properties / sizeof *common_properties; i++)
         if (common_properties[i].key == key)
             return true;

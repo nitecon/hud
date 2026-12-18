@@ -5,7 +5,8 @@
    the sizes the user gives sections with their handles (architecture 7.7),
    under HUD_KEY_USER_SIZE and HUD_KEY_OPEN_USER_SIZE, and to keep how open
    a section showed when it is opened or closed (architecture 7.8), under
-   HUD_KEY_OPENING. */
+   HUD_KEY_OPENING, and to keep a scroll's position within its range
+   (architecture 7.10), under HUD_KEY_SCROLL_X and HUD_KEY_SCROLL_Y. */
 #ifndef HUD_LAYOUT_H
 #define HUD_LAYOUT_H
 
@@ -47,6 +48,13 @@ void layout_free(hud_layout *layout); /* NULL is allowed */
    closed, it has no divider and, without an elevation of its own, has 8.
    While closed it has no handle.
 
+   A scroll arranges its children as a column, or as a row along x alone,
+   moved by its position, which is kept from 0 to its range: how far its
+   content, with its padding, is longer than itself. That range is placed
+   with it. Along an axis it scrolls it wants no length of its own, and
+   across one it also scrolls, its children are at least as wide as the
+   widest. It cuts what is in it at its rectangle.
+
    Every value a style can give is asked of style, the window's by
    style_window_type. Each node is placed with its radius, and the color
    its own node or style gives it, or else its parent's, the window's, or
@@ -55,7 +63,7 @@ void layout_free(hud_layout *layout); /* NULL is allowed */
    The result does not include the window itself, and is valid until the
    next call. An invalid or empty window gives a count of 0. Text is
    measured with the engine, and images with the library. */
-const hud_placed *layout_arrange(hud_layout *layout, const struct hud_store *store, const struct hud_style *style,
+const hud_placed *layout_arrange(hud_layout *layout, struct hud_store *store, const struct hud_style *style,
                                  struct text_engine *engine, struct image_library *images, float scale,
                                  hud_handle window, bool final, size_t *count);
 
@@ -90,6 +98,15 @@ hud_handle layout_handle_at(const hud_layout *layout, float x, float y, int *axi
    centre sections, whose sum stays the same. Returns true if anything
    changed. */
 bool layout_drag(const hud_layout *layout, struct hud_store *store, hud_handle section, float at);
+
+/* The bar of a scroll at x, y, in logical units, in the last layout_arrange
+   (architecture 7.10): the last listed whose bar is there, with over set,
+   where nothing outside the scroll covers it. While a bar is pressed, as
+   its state under HUD_KEY_BAR_STATE_X or HUD_KEY_BAR_STATE_Y says, that one
+   wherever x, y is, with over set only if it is there. A scroll shows a bar
+   along each axis its content is longer on, unless it has bar false. node
+   is HUD_NO_HANDLE if there is none. */
+hud_bar layout_bar_at(const hud_layout *layout, float x, float y);
 
 /* Removes the user's size from the section, its open size for one that
    opens, and for a centre section the shares of all the centre sections of
@@ -134,7 +151,9 @@ void layout_draw(const hud_layout *layout, const struct hud_store *store, const 
 /* Draws what goes above node `index` and everything before it: the
    highlight of a handle that is hovered or pressed, after the last node
    within its dock, so above both sides, and cut as the section is. The
-   handle's state is any value under HUD_KEY_HANDLE_STATE. */
+   handle's state is any value under HUD_KEY_HANDLE_STATE. Before that, the
+   thumbs of the bars of the scrolls whose last node is `index`, the
+   innermost first, strongly while the bar's state has any value. */
 void layout_draw_after(const hud_layout *layout, struct hud_paint *paint, size_t index);
 
 #endif

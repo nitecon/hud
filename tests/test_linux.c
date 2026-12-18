@@ -75,6 +75,7 @@ static struct {
     float scale;
     int inputs, resizes, paints;
     double written_at;
+    int wheels;
     bool moved, pressed, released, escaped, close_requested, lost, ended;
 } t;
 
@@ -273,6 +274,11 @@ static void on_resized(const hal_event *e)
     /* The pointer, once resized, pressed with Ctrl held, then other keys
        and Escape. */
     send((XEvent){.xmotion = {.type = MotionNotify, .x = 10, .y = 20, .same_screen = 1}});
+    /* The wheel: a step down, one up with Shift held, which moves along x,
+       and one to the right. */
+    send((XEvent){.xbutton = {.type = ButtonPress, .x = 10, .y = 20, .button = 5, .same_screen = 1}});
+    send((XEvent){.xbutton = {.type = ButtonPress, .x = 10, .y = 20, .state = ShiftMask, .button = 4, .same_screen = 1}});
+    send((XEvent){.xbutton = {.type = ButtonPress, .x = 10, .y = 20, .button = 7, .same_screen = 1}});
     send((XEvent){.xbutton = {.type = ButtonPress, .x = 10, .y = 20, .state = ControlMask, .button = Button1,
                               .same_screen = 1}});
     send_button(ButtonRelease, 30, 40);
@@ -329,6 +335,16 @@ static void handler(void *context, const hal_event *e)
         break;
     case HAL_POINTER_LEAVE:
         break; /* the real pointer */
+    case HAL_SCROLL:
+        CHECK(same(e->x, 10.5f / t.scale) && same(e->y, 20.5f / t.scale) && !t.pressed);
+        t.wheels++;
+        if (t.wheels == 1)
+            CHECK(e->dx == 0 && e->dy == HUD_WHEEL_STEP);
+        else if (t.wheels == 2)
+            CHECK(e->dx == -HUD_WHEEL_STEP && e->dy == 0);
+        else
+            CHECK(t.wheels == 3 && e->dx == HUD_WHEEL_STEP && e->dy == 0);
+        break;
     case HAL_ESCAPE:
         CHECK(t.released && !t.escaped);
         t.escaped = true;
@@ -384,7 +400,7 @@ static void test_window(void)
     FILE *in = pipe_input(&t.write);
     put(t.write, "abc");
     CHECK(p->run(in, handler, never_hit, &t));
-    CHECK(t.ended && t.close_requested && t.paints >= 1 && t.resizes == 2);
+    CHECK(t.ended && t.close_requested && t.paints >= 1 && t.resizes == 2 && t.wheels == 3);
 
     /* The window outlives run: closing it is up to the caller. */
     CHECK(find(x.root) == t.id);

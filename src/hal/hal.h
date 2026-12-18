@@ -24,6 +24,7 @@ typedef enum {
     HAL_POINTER_DOWN,    /* x, y: the primary button went down */
     HAL_POINTER_UP,      /* x, y: the primary button went up */
     HAL_CAPTURE_LOST,    /* a press ended without the button going up */
+    HAL_SCROLL,          /* x, y, dx, dy: a wheel or trackpad moved over the window */
     HAL_CLOSE_REQUESTED, /* the user asked to close the window */
     HAL_ESCAPE,          /* the user pressed Escape in the window */
     /* A drag over the window from the system (architecture 7.9): files from
@@ -52,6 +53,13 @@ typedef struct {
                           held; always false for files from another program */
     bool own;          /* of a drag event: it is this process's own drag, from drag_start */
     bool maximized;
+    /* Of HAL_SCROLL: how far to move the content, in logical units, positive
+       where it moves so that later content shows, to the right and below. A
+       wheel's step is HUD_WHEEL_STEP, and a part of a step from a precise
+       wheel is that part of it. A trackpad's movement is as the system gives
+       it. A vertical wheel with Shift held moves along x, where the system
+       does not already do so. */
+    float dx, dy;
     /* Of HAL_DRAG_DROP of files: at least one absolute path, in UTF-8 and the
        system's own form, of a file or folder. Valid during the handler. */
     const hud_str *paths;

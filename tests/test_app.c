@@ -358,6 +358,7 @@ typedef struct {
     float scale;
     bool maximized;
     float x, y;        /* pointer events, and hit */
+    float dx, dy;      /* HAL_SCROLL */
     double time;       /* pointer events */
     bool copy;         /* pointer and drag events */
     bool own;          /* drag events */
@@ -418,7 +419,7 @@ static bool fake_run(FILE *in, hal_handler handler, hal_hit hit, void *context)
             path_count++;
         }
         hal_event e = {.type = s->type, .failed = s->failed, .width = s->width, .height = s->height,
-                       .scale = s->scale, .maximized = s->maximized, .x = s->x, .y = s->y, .time = s->time,
+                       .scale = s->scale, .maximized = s->maximized, .x = s->x, .y = s->y, .dx = s->dx, .dy = s->dy, .time = s->time,
                        .copy = s->copy, .own = s->own, .paths = paths, .path_count = path_count};
         if (s->type == HAL_INPUT) {
             snprintf(text, sizeof text, "%s", s->input);
@@ -600,6 +601,45 @@ static int run_script(int at, const step *steps, size_t count, const char *want)
                     "'children':[{'type':'button','id':'ok','on':['click'],'width':100,'height':50,'background':'#FF0000'}]}}}\n"
 #define BUTTON_VIEW_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':11}}\n"
 #define STATE(id) "{'jsonrpc':'2.0','id':" #id ",'method':'state.get','params':{'window':'main'}}\n"
+
+
+/* A scroll filling the window, holding five buttons 100 high, so its
+   content can move 200. */
+#define SCROLL_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'scroll','id':'s'," \
+                    "'children':[{'type':'button','height':100},{'type':'button','height':100}," \
+                    "{'type':'button','height':100},{'type':'button','height':100},{'type':'button','height':100}]}}}\n"
+
+/* The wheel moves the content, which asks for one paint, and what is under
+   the still pointer is then hovered. A movement that moves nothing asks for
+   none. */
+static void test_platform_scroll(void)
+{
+    step steps[] = {
+        INPUT(INIT OPEN SCROLL_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        ON(HAL_PAINT, 0),
+        AT(HAL_POINTER_MOVE, 0, 50, 50),
+        {.type = HAL_SCROLL, .window = 0, .x = 50, .y = 50, .dx = 30}, /* no x to move along */
+        {.type = HAL_SCROLL, .window = 0, .x = 50, .y = 50, .dy = 120},
+        ON(HAL_PAINT, 0),
+        INPUT(STATE(4)),
+        ENDED,
+    };
+    CHECK(RUN_SCRIPT(steps, INIT_REPLY OPEN_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':15}}\n"
+                     "{'jsonrpc':'2.0','id':4,'result':{'revision':19,'window':{'width':480,'height':320},"
+                     "'nodes':{'s':{'scroll':{'x':0,'y':120}}}}}\n") == 0);
+    hal_window *w = &fake_windows[0];
+    int repaints = w->repaints;
+    /* The second button has come under the pointer, and is hovered:
+       surface-hover in hud's light theme. */
+    CHECK(w->image[50 * 480 + 50] == 0xFFE5E7EB);
+    uint32_t thumb = w->image[220 * 480 + 465]; /* moved down the bar with the content */
+
+    steps[5] = (step)ON(HAL_PAINT, 0);
+    run_fake(steps, sizeof steps / sizeof *steps);
+    CHECK(fake_windows[0].repaints == repaints - 1);
+    CHECK(fake_windows[0].image[220 * 480 + 465] != thumb);
+}
 
 static void test_platform_window(void)
 {
@@ -2270,6 +2310,7 @@ int main(void)
     write_files();
     test_assets();
     test_platform_window();
+    test_platform_scroll();
     test_platform_click();
     test_platform_label();
     test_platform_button_states();

@@ -166,6 +166,25 @@ static void pointer(HudView *view, hal_event_type type, NSEvent *event)
            (event.modifierFlags & NSEventModifierFlagOption) != 0);
 }
 
+/* Delivers a wheel's or trackpad's movement over the view, now, or later if
+   that would be inside a call. A precise one, as from a trackpad, is in
+   points, which are logical units, and another in steps of HUD_WHEEL_STEP.
+   AppKit gives a scroll down as a negative delta, and itself turns a
+   vertical wheel sideways while Shift is held. */
+static void scroll(HudView *view, NSPoint point, double time, float dx, float dy)
+{
+    if (!view->open || (dx == 0 && dy == 0))
+        return;
+    if (platform.busy) {
+        later(^{
+            scroll(view, point, time, dx, dy);
+        });
+        return;
+    }
+    deliver((hal_event){
+        .type = HAL_SCROLL, .window = view->node, .x = (float)point.x, .y = (float)point.y, .time = time, .dx = dx, .dy = dy});
+}
+
 /* What the content says is under a press, in a window without a title bar. */
 static hal_part part(HudView *view, NSEvent *event)
 {
@@ -344,6 +363,13 @@ static void double_click(NSWindow *window)
 - (void)mouseDragged:(NSEvent *)event
 {
     pointer(self, HAL_POINTER_MOVE, event);
+}
+
+- (void)scrollWheel:(NSEvent *)event
+{
+    double step = event.hasPreciseScrollingDeltas ? 1 : HUD_WHEEL_STEP;
+    scroll(self, location(self, event), event.timestamp, (float)(-event.scrollingDeltaX * step),
+           (float)(-event.scrollingDeltaY * step));
 }
 
 - (void)mouseExited:(NSEvent *)event

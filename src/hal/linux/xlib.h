@@ -214,6 +214,7 @@ enum {
     XA_WINDOW = 33,
     XA_WM_CLASS = 67,
     /* Others */
+    ShiftMask = 1 << 0,
     ControlMask = 1 << 2,
     XK_Escape = 0xFF1B,
     Button1 = 1,

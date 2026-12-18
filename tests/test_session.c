@@ -1967,6 +1967,72 @@ static void test_image_node(void)
     end();
 }
 
+
+/* A scroll's axis, bar and position (architecture 7.10). */
+static void test_scroll(void)
+{
+    char before[SNAPSHOT_SIZE], after[SNAPSHOT_SIZE];
+    begin_main();
+    OK("view.set",
+       "{'window':'main','root':{'type':'column','children':["
+       "{'type':'scroll','id':'s','axis':'both','bar':false,'scroll':{'x':5,'y':10.5},'color':'$muted',"
+       "'background':'#FFFFFF','padding':2,'gap':3,'children':[{'type':'box'}]},"
+       "{'type':'scroll','id':'plain','axis':'horizontal','scroll':{'y':7}},{'type':'scroll','id':'v','axis':'vertical'}]}}",
+       "{'revision':20}");
+    CHECK(number_is("s", HUD_KEY_AXIS, HUD_AXIS_BOTH) && number_is("plain", HUD_KEY_AXIS, HUD_AXIS_HORIZONTAL) &&
+          number_is("v", HUD_KEY_AXIS, HUD_AXIS_VERTICAL));
+    CHECK(hud_value_equal(*value("s", HUD_KEY_BAR), hud_bool(false)) && !value("plain", HUD_KEY_BAR));
+    CHECK(number_is("s", HUD_KEY_SCROLL_X, 5) && number_is("s", HUD_KEY_SCROLL_Y, 10.5));
+    CHECK(!value("plain", HUD_KEY_SCROLL_X) && number_is("plain", HUD_KEY_SCROLL_Y, 7));
+    /* The position is state, also as the host set it. */
+    OK("state.get", "{'window':'main'}",
+       "{'revision':20,'window':{'width':480,'height':320},'nodes':{'s':{'scroll':{'x':5,'y':10.5}},"
+       "'plain':{'scroll':{'x':0,'y':7}}}}");
+
+    snapshot("main", before);
+    static const char *const bad[][2] = {
+        {"{'axis':'diagonal'}", "ops[0].props.axis: must be 'vertical', 'horizontal' or 'both'"},
+        {"{'axis':1}", "ops[0].props.axis: must be 'vertical', 'horizontal' or 'both'"},
+        {"{'bar':'no'}", "ops[0].props.bar: must be true or false"},
+        {"{'scroll':5}", "ops[0].props.scroll: must be an object with x, y or both, or null"},
+        {"{'scroll':[1,2]}", "ops[0].props.scroll: must be an object with x, y or both, or null"},
+        {"{'scroll':{'x':-1}}", "ops[0].props.scroll.x: must be a number from 0 to 1000000"},
+        {"{'scroll':{'y':'end'}}", "ops[0].props.scroll.y: must be a number from 0 to 1000000"},
+        {"{'scroll':{'y':1e300}}", "ops[0].props.scroll.y: must be a number from 0 to 1000000"},
+        {"{'scroll':{'z':1}}", "ops[0].props.scroll.z: unknown member"},
+        {"{'radius':4}", "ops[0].props.radius: not a property of scroll"},
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        char params[256];
+        snprintf(params, sizeof params, "{'window':'main','ops':[{'op':'set','node':'s','props':%s}]}", bad[i][0]);
+        FAIL("view.patch", params, bad[i][1]);
+    }
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'insert','parent':'s','node':{'type':'row','scroll':{'y':1}}}]}",
+         "ops[0].node.scroll: not a property of row");
+    snapshot("main", after);
+    CHECK(strcmp(before, after) == 0);
+
+    /* Another property leaves it alone, and a member left out too. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'s','props':{'gap':4,'axis':'vertical'}}]}",
+       "{'revision':22}");
+    CHECK(number_is("s", HUD_KEY_SCROLL_X, 5) && number_is("s", HUD_KEY_SCROLL_Y, 10.5));
+    OK("state.get", "{'window':'main','since':20}", "{'revision':22,'window':{}}");
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'s','props':{'scroll':{'y':1000000}}}]}",
+       "{'revision':23}");
+    CHECK(number_is("s", HUD_KEY_SCROLL_X, 5) && number_is("s", HUD_KEY_SCROLL_Y, 1000000));
+    OK("state.get", "{'window':'main','since':22}",
+       "{'revision':23,'window':{},'nodes':{'s':{'scroll':{'x':5,'y':1000000}}}}");
+    /* As the user moves it. */
+    store_set(store, node("main", "v"), HUD_KEY_SCROLL_Y, hud_number(0));
+    OK("state.get", "{'window':'main','since':23}", "{'revision':24,'window':{},'nodes':{'v':{'scroll':{'x':0,'y':0}}}}");
+    /* null puts it back at the start, and {} changes nothing. */
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'s','props':{'scroll':{}}},"
+       "{'op':'set','node':'plain','props':{'scroll':null}}]}",
+       "{'revision':25}");
+    CHECK(number_is("s", HUD_KEY_SCROLL_Y, 1000000) && !value("plain", HUD_KEY_SCROLL_Y));
+    end();
+}
+
 int main(void)
 {
     test_example();
@@ -1997,5 +2063,6 @@ int main(void)
     test_drag_and_drop();
     test_assets();
     test_image_node();
+    test_scroll();
     return 0;
 }

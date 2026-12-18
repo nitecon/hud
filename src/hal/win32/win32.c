@@ -123,6 +123,32 @@ static void send(hal_window *w, hal_event_type type, LPARAM lparam, bool copy)
     deliver(event);
 }
 
+/* Delivers a wheel's movement over the window, from WM_MOUSEWHEEL or
+   WM_MOUSEHWHEEL, whose point is on the screen. A step, WHEEL_DELTA, is
+   HUD_WHEEL_STEP, and a precise wheel's part of a step that part of it.
+   The vertical wheel moves along x while Shift is held. One that arrives
+   inside a call is dropped, as it cannot wait without being spun. */
+static void send_wheel(hal_window *w, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    if (platform.busy)
+        return;
+    POINT p = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    ScreenToClient(w->hwnd, &p);
+    /* The wheel's forward turn moves towards earlier content, and a tilt to
+       the right towards later. */
+    float move = (float)GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA * HUD_WHEEL_STEP;
+    bool sideways = message == WM_MOUSEHWHEEL || (GET_KEYSTATE_WPARAM(wparam) & MK_SHIFT);
+    if (message == WM_MOUSEWHEEL)
+        move = -move;
+    deliver((hal_event){.type = HAL_SCROLL,
+                        .window = w->node,
+                        .time = now(),
+                        .x = ((float)p.x + 0.5f) / w->scale,
+                        .y = ((float)p.y + 0.5f) / w->scale,
+                        .dx = sideways ? move : 0,
+                        .dy = sideways ? 0 : move});
+}
+
 /* Drags over a window, through OLE (architecture 7.9): files from another
    program, or this process's own drag. OLE may hold the target after the
    window has gone, so it is counted and forgets the window when that
@@ -596,6 +622,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
     }
     case WM_MOUSELEAVE:
         send(w, HAL_POINTER_LEAVE, 0, false);
+        return 0;
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL:
+        send_wheel(w, message, wparam, lparam);
         return 0;
     case WM_LBUTTONDOWN:
         SetCapture(hwnd);

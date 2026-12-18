@@ -155,23 +155,80 @@ hud_handle input_drop_target(const hud_store *store, const hud_placed *placed, s
     return HUD_NO_HANDLE;
 }
 
+/* A scroll's position along the axis, within its range. */
+static float position(const hud_store *store, hud_placed p, int axis)
+{
+    const hud_value *value = store_get(store, p.node, (uint16_t)(HUD_KEY_SCROLL_X + axis));
+    float at = value && value->type == HUD_VALUE_NUMBER ? (float)value->as.number : 0;
+    return at < 0 ? 0 : at > p.range[axis] ? p.range[axis] : at;
+}
+
+/* Moves a scroll along the axis to `to`, kept within its range. Returns
+   false, changing nothing, if it is already there. Positions are always
+   kept as numbers, also 0, so state.get can report a change back to 0. */
+static bool move_to(hud_store *store, hud_placed p, int axis, float to)
+{
+    to = to < 0 ? 0 : to > p.range[axis] ? p.range[axis] : to;
+    if (to == position(store, p, axis))
+        return false;
+    store_set(store, p.node, (uint16_t)(HUD_KEY_SCROLL_X + axis), hud_number(to));
+    return true;
+}
+
+/* What a press or a move does on the bar of scroll p, whose state under key
+   it has just followed: a press on the thumb grabs it, and one elsewhere on
+   the bar moves the content one length of the scroll towards the pointer.
+   A move while the thumb is held moves the content as far as the thumb
+   goes. Releasing it lets go. */
+static void use_bar(hud_store *store, hud_placed p, hud_bar bar, uint16_t key, input_pointer event, float x,
+                    float y)
+{
+    float along = bar.axis ? y : x;
+    bool held = state_of(store, p.node, key) == WIDGET_PRESSED;
+    if (!held) {
+        store_set(store, p.node, HUD_KEY_BAR_GRAB, hud_none());
+        return;
+    }
+    if (event == INPUT_PRESS && bar.over) {
+        if (along >= bar.thumb && along < bar.thumb + bar.thumb_length) {
+            store_set(store, p.node, HUD_KEY_BAR_GRAB, hud_number(along - bar.thumb));
+            return;
+        }
+        float page = bar.axis ? p.rect.height : p.rect.width;
+        move_to(store, p, bar.axis, position(store, p, bar.axis) + (along < bar.thumb ? -page : page));
+        return;
+    }
+    const hud_value *grab = store_get(store, p.node, HUD_KEY_BAR_GRAB);
+    float room = bar.length - bar.thumb_length;
+    if (event == INPUT_MOVE && grab && grab->type == HUD_VALUE_NUMBER && room > 0)
+        move_to(store, p, bar.axis,
+                (along - (float)grab->as.number - bar.start) / room * p.range[bar.axis]);
+}
+
 hud_handle input_pointer_event(hud_store *store, const hud_placed *placed, size_t count, input_pointer event,
-                               float x, float y, hud_handle handle, hud_handle *active)
+                               float x, float y, hud_handle handle, hud_bar bar, hud_handle *active)
 {
     /* What is pressed decides where the event may go. */
     hud_handle held = HUD_NO_HANDLE;
-    bool widget_held = false;
+    bool widget_held = false, bar_held = false;
     for (size_t i = 0; i < count; i++) {
         hud_handle node = placed[i].node;
         if (state_of(store, node, HUD_KEY_HANDLE_STATE) == WIDGET_PRESSED)
             held = node;
         if (is_widget(store, node) && state_of(store, node, HUD_KEY_WIDGET_STATE) == WIDGET_PRESSED)
             widget_held = true;
+        if (state_of(store, node, HUD_KEY_BAR_STATE_X) == WIDGET_PRESSED ||
+            state_of(store, node, HUD_KEY_BAR_STATE_Y) == WIDGET_PRESSED)
+            bar_held = true;
     }
     bool has_position = event == INPUT_MOVE || event == INPUT_PRESS || event == INPUT_RELEASE;
-    if (!has_position || widget_held || (store_exists(store, held) && !hud_handle_equal(handle, held)))
+    if (!has_position || widget_held || bar_held || (store_exists(store, held) && !hud_handle_equal(handle, held)))
         handle = HUD_NO_HANDLE;
-    hud_handle target = has_position && !store_exists(store, held) && !store_exists(store, handle)
+    /* A handle wins over a bar, and a bar over the content beneath it. */
+    bool on_bar = has_position && bar.over && !widget_held && !store_exists(store, held) &&
+                  !store_exists(store, handle);
+    hud_handle target = has_position && !store_exists(store, held) && !store_exists(store, handle) && !on_bar &&
+                                !bar_held
                             ? find(store, placed, count, x, y, false)
                             : HUD_NO_HANDLE;
     hud_handle clicked = HUD_NO_HANDLE;
@@ -184,6 +241,17 @@ hud_handle input_pointer_event(hud_store *store, const hud_placed *placed, size_
             follow(store, node, HUD_KEY_HANDLE_STATE, on_handle, event);
         if (store_get(store, node, HUD_KEY_HANDLE_STATE))
             *active = node;
+        for (int a = 0; a < 2; a++) {
+            uint16_t key = (uint16_t)(HUD_KEY_BAR_STATE_X + a);
+            bool mine = hud_handle_equal(node, bar.node) && bar.axis == a;
+            if (!(mine && on_bar) && !store_get(store, node, key))
+                continue;
+            follow(store, node, key, mine && on_bar, event);
+            if (mine)
+                use_bar(store, placed[i], bar, key, event, x, y);
+            else if (!store_get(store, node, key))
+                store_set(store, node, HUD_KEY_BAR_GRAB, hud_none());
+        }
         if (!is_widget(store, node))
             continue;
         const hud_value *disabled = store_get(store, node, HUD_KEY_DISABLED);
@@ -192,4 +260,42 @@ hud_handle input_pointer_event(hud_store *store, const hud_placed *placed, size_
             clicked = node;
     }
     return clicked;
+}
+
+bool input_scroll(hud_store *store, const hud_placed *placed, size_t count, float x, float y, float dx, float dy,
+                  hud_bar bar)
+{
+    float delta[2] = {dx, dy};
+    size_t i = topmost(placed, count, x, y);
+    /* Over a bar, the wheel moves its own scroll, along the bar. */
+    if (bar.over && store_exists(store, bar.node)) {
+        if (bar.axis == 0 && dx == 0) {
+            delta[0] = dy;
+            delta[1] = 0;
+        }
+        i = count;
+        for (size_t k = 0; k < count && i == count; k++)
+            if (hud_handle_equal(placed[k].node, bar.node))
+                i = k;
+    }
+    bool moved = false;
+    for (int a = 0; a < 2 && i < count; a++) {
+        if (delta[a] == 0)
+            continue;
+        /* From the node upwards, the first scroll that can move that way. */
+        size_t k = i;
+        for (hud_handle node = placed[i].node; store_exists(store, node); node = store_parent(store, node)) {
+            while (k > 0 && !hud_handle_equal(placed[k].node, node))
+                k--;
+            if (!hud_handle_equal(placed[k].node, node))
+                break;
+            if (move_to(store, placed[k], a, position(store, placed[k], a) + delta[a])) {
+                moved = true;
+                break;
+            }
+            if (bar.over)
+                break;
+        }
+    }
+    return moved;
 }

@@ -6,7 +6,8 @@
 #define NONE HUD_NO_HANDLE
 #define SAME(a, b) CHECK(hud_handle_equal(a, b))
 
-enum { ROW = HUD_LAYOUT_TYPES, PANEL = HUD_LAYOUT_TYPES + 2, BUTTON = HUD_WIDGET_TYPES, BOX = HUD_PRIMITIVE_TYPES };
+enum { ROW = HUD_LAYOUT_TYPES, PANEL = HUD_LAYOUT_TYPES + 2, SCROLL = HUD_LAYOUT_TYPES + 5, BUTTON = HUD_WIDGET_TYPES,
+       BOX = HUD_PRIMITIVE_TYPES };
 
 static hud_store *s;
 static hud_placed placed[16];
@@ -15,7 +16,7 @@ static size_t count;
 static hud_handle add(hud_handle parent, uint16_t type, float x, float y, float w, float h)
 {
     hud_handle node = store_create(s, parent, NONE, type, HUD_STR(""));
-    placed[count++] = (hud_placed){node, {x, y, w, h}, HUD_NO_CLIP, 0, 0};
+    placed[count++] = (hud_placed){node, {x, y, w, h}, HUD_NO_CLIP, 0, 0, {0, 0}};
     return node;
 }
 
@@ -36,7 +37,7 @@ static int handle_state(hud_handle node)
 /* With the handle of a section at x, y. */
 static hud_handle event_at_handle(input_pointer kind, float x, float y, hud_handle handle)
 {
-    return input_pointer_event(s, placed, count, kind, x, y, handle, &active);
+    return input_pointer_event(s, placed, count, kind, x, y, handle, (hud_bar){.node = NONE}, &active);
 }
 
 static hud_handle event(input_pointer kind, float x, float y)
@@ -511,6 +512,189 @@ static void test_handle(void)
     store_free(s);
 }
 
+
+/* Scrolling (architecture 7.10) */
+
+static float at(hud_handle node, int axis)
+{
+    const hud_value *v = store_get(s, node, (uint16_t)(HUD_KEY_SCROLL_X + axis));
+    return v ? (float)v->as.number : 0;
+}
+
+static const hud_bar no_bar = {.node = {0, 0}};
+
+static bool wheel(float x, float y, float dx, float dy, hud_bar bar)
+{
+    return input_scroll(s, placed, count, x, y, dx, dy, bar);
+}
+
+/* An outer scroll, 100 by 100, that can move 40 along x and 50 along y,
+   holding an inner one, 100 by 50 at its top, that can move 30 along y,
+   and below that a box. The inner one holds a button that reaches below
+   it, where it is cut off. */
+static hud_handle outer, inner, below, cut;
+
+static void setup_scrolls(void)
+{
+    s = store_new();
+    count = 0;
+    window = store_create(s, NONE, NONE, HUD_WINDOW_TYPE, HUD_STR("main"));
+    outer = add(window, SCROLL, 0, 0, 100, 100);
+    placed[0].range[0] = 40;
+    placed[0].range[1] = 50;
+    inner = add(outer, SCROLL, 0, 0, 100, 50);
+    placed[1].clip = 0;
+    placed[1].range[1] = 30;
+    cut = add(inner, BUTTON, 0, 20, 100, 60);
+    placed[2].clip = 1;
+    below = add(outer, BOX, 0, 50, 100, 50);
+    placed[3].clip = 0;
+}
+
+/* The wheel moves the innermost scroll under the pointer that can still
+   move that way, each axis on its own, then the next one out. */
+static void test_wheel(void)
+{
+    setup_scrolls();
+    CHECK(wheel(10, 10, 0, 20, no_bar) && at(inner, 1) == 20 && at(outer, 1) == 0);
+    CHECK(wheel(10, 10, 0, 20, no_bar) && at(inner, 1) == 30 && at(outer, 1) == 0); /* to its end only */
+    CHECK(wheel(10, 10, 0, 20, no_bar) && at(inner, 1) == 30 && at(outer, 1) == 20);
+    CHECK(wheel(10, 10, 0, -5, no_bar) && at(inner, 1) == 25 && at(outer, 1) == 20);
+    /* Along x only the outer one can move, at the same time as the inner
+       one along y. */
+    CHECK(wheel(10, 10, 15, 5, no_bar) && at(outer, 0) == 15 && at(inner, 1) == 30 && at(outer, 1) == 20);
+    /* Below the inner one, only the outer one. */
+    CHECK(wheel(10, 70, 0, 100, no_bar) && at(outer, 1) == 50 && at(inner, 1) == 30);
+    /* At the ends nothing moves. */
+    CHECK(!wheel(10, 10, 0, 10, no_bar));
+    CHECK(wheel(10, 70, 100, 10, no_bar) && at(outer, 0) == 40 && !wheel(10, 70, 100, 10, no_bar));
+    CHECK(!wheel(10, 10, 0, 0, no_bar));
+    CHECK(wheel(10, 70, -100, -100, no_bar) && at(outer, 0) == 0 && at(outer, 1) == 0);
+    CHECK(!wheel(10, 70, -1, -1, no_bar));
+    /* Nothing under the pointer. */
+    CHECK(!wheel(500, 10, 0, 10, no_bar));
+    /* A position beyond the range, as the host may set, counts as the end. */
+    store_set(s, inner, HUD_KEY_SCROLL_Y, hud_number(1000));
+    CHECK(wheel(10, 10, 0, -10, no_bar) && at(inner, 1) == 20);
+    /* Moving back to 0 keeps 0, so the change can be reported. */
+    CHECK(wheel(10, 10, 0, -100, no_bar) && store_get(s, inner, HUD_KEY_SCROLL_Y)->as.number == 0);
+    store_free(s);
+}
+
+/* What the inner scroll cuts off is not under the pointer: the wheel goes
+   to what is there, and the button cannot be pressed there. */
+static void test_wheel_cut_off(void)
+{
+    setup_scrolls();
+    placed[3].rect = (hud_rect){0, 90, 100, 10};
+    CHECK(wheel(10, 60, 0, 10, no_bar) && at(outer, 1) == 10 && at(inner, 1) == 0);
+    SAME(event(INPUT_PRESS, 10, 60), NONE);
+    CHECK(state_of(cut) == WIDGET_NORMAL);
+    SAME(event(INPUT_RELEASE, 10, 60), NONE);
+    SAME(event(INPUT_PRESS, 10, 30), NONE);
+    SAME(event(INPUT_RELEASE, 10, 30), cut);
+    store_free(s);
+}
+
+/* Over a bar, the wheel moves that bar's scroll only, along the bar. */
+static void test_wheel_on_bar(void)
+{
+    setup_scrolls();
+    hud_bar across = {inner, 0, 2, 96, 2, 50, true}, down = {inner, 1, 2, 46, 2, 24, true};
+    placed[1].range[0] = 20;
+    CHECK(wheel(50, 45, 0, 10, across) && at(inner, 0) == 10 && at(inner, 1) == 0);
+    CHECK(wheel(95, 10, 0, 10, down) && at(inner, 1) == 10 && at(inner, 0) == 10);
+    /* Sideways already, it is applied as it is. */
+    CHECK(wheel(95, 10, 5, 5, down) && at(inner, 0) == 15 && at(inner, 1) == 15);
+    CHECK(wheel(50, 45, -5, 0, across) && at(inner, 0) == 10);
+    /* At the end, nothing moves, and nothing passes outward. */
+    CHECK(wheel(50, 45, 0, 100, across) && at(inner, 0) == 20);
+    CHECK(!wheel(50, 45, 0, 10, across) && at(outer, 0) == 0 && at(outer, 1) == 0);
+    CHECK(wheel(95, 10, 0, 100, down) && at(inner, 1) == 30);
+    CHECK(!wheel(95, 10, 0, 10, down) && at(outer, 1) == 0);
+    /* A bar the pointer is not on counts for nothing. */
+    down.over = false;
+    CHECK(wheel(10, 70, 0, 10, down) && at(outer, 1) == 10);
+    store_free(s);
+}
+
+static int bar_state(hud_handle node)
+{
+    const hud_value *value = store_get(s, node, HUD_KEY_BAR_STATE_Y);
+    return value ? (int)value->as.number : WIDGET_NORMAL;
+}
+
+static hud_handle bar_event(input_pointer kind, float x, float y, hud_handle handle, hud_bar bar)
+{
+    return input_pointer_event(s, placed, count, kind, x, y, handle, bar, &active);
+}
+
+/* Dragging the thumb, pressing the rest of the bar, and how the bar,
+   widgets and handles exclude each other. */
+static void test_bar(void)
+{
+    setup_scrolls();
+    /* The outer scroll's bar: its thumb is half the track. */
+    hud_bar bar = {outer, 1, 2, 96, 2, 48, true}, away = bar;
+    away.over = false;
+    placed[0].range[1] = 100;
+    /* The bar wins over the button beneath it. */
+    bar_event(INPUT_MOVE, 95, 30, NONE, bar);
+    CHECK(bar_state(outer) == WIDGET_HOVERED && state_of(cut) == WIDGET_NORMAL);
+    bar_event(INPUT_MOVE, 50, 30, NONE, no_bar);
+    CHECK(bar_state(outer) == WIDGET_NORMAL && state_of(cut) == WIDGET_HOVERED);
+
+    /* Dragging the thumb moves the content in proportion. */
+    bar_event(INPUT_PRESS, 95, 10, NONE, bar);
+    CHECK(bar_state(outer) == WIDGET_PRESSED && store_get(s, outer, HUD_KEY_BAR_GRAB)->as.number == 8);
+    CHECK(at(outer, 1) == 0 && state_of(cut) == WIDGET_NORMAL);
+    bar_event(INPUT_MOVE, 50, 34, NONE, away);
+    CHECK(at(outer, 1) == 50 && state_of(cut) == WIDGET_NORMAL); /* the button does nothing meanwhile */
+    bar_event(INPUT_MOVE, 50, 500, below, away);
+    CHECK(at(outer, 1) == 100 && handle_state(below) == WIDGET_NORMAL); /* nor does a handle */
+    bar_event(INPUT_MOVE, 50, -500, NONE, away);
+    CHECK(at(outer, 1) == 0);
+    SAME(bar_event(INPUT_RELEASE, 50, 30, NONE, away), NONE);
+    CHECK(bar_state(outer) == WIDGET_NORMAL && !store_get(s, outer, HUD_KEY_BAR_GRAB));
+    /* A move after the release drags nothing. */
+    bar_event(INPUT_MOVE, 95, 60, NONE, bar);
+    CHECK(at(outer, 1) == 0 && bar_state(outer) == WIDGET_HOVERED);
+
+    /* A press below the thumb moves one length down, once. */
+    bar_event(INPUT_PRESS, 95, 80, NONE, bar);
+    CHECK(at(outer, 1) == 100 && !store_get(s, outer, HUD_KEY_BAR_GRAB));
+    bar_event(INPUT_MOVE, 95, 81, NONE, bar);
+    CHECK(at(outer, 1) == 100);
+    bar_event(INPUT_RELEASE, 95, 81, NONE, bar);
+    CHECK(bar_state(outer) == WIDGET_HOVERED);
+    /* And one above it, one length up. */
+    bar.thumb = 50;
+    bar_event(INPUT_PRESS, 95, 10, NONE, bar);
+    CHECK(at(outer, 1) == 0);
+    bar_event(INPUT_CANCEL, 0, 0, NONE, no_bar);
+    CHECK(bar_state(outer) == WIDGET_NORMAL);
+    bar.thumb = 2;
+
+    /* A handle wins over a bar. */
+    bar_event(INPUT_MOVE, 95, 10, below, bar);
+    CHECK(handle_state(below) == WIDGET_HOVERED && bar_state(outer) == WIDGET_NORMAL);
+    bar_event(INPUT_PRESS, 95, 10, below, bar);
+    bar_event(INPUT_MOVE, 95, 12, NONE, bar);
+    CHECK(handle_state(below) == WIDGET_PRESSED && bar_state(outer) == WIDGET_NORMAL);
+    bar_event(INPUT_RELEASE, 95, 12, NONE, bar);
+    /* While a widget is pressed, the bar does nothing. */
+    bar_event(INPUT_PRESS, 50, 30, NONE, no_bar);
+    CHECK(state_of(cut) == WIDGET_PRESSED);
+    bar_event(INPUT_MOVE, 95, 30, NONE, bar);
+    CHECK(bar_state(outer) == WIDGET_NORMAL && state_of(cut) == WIDGET_PRESSED);
+    SAME(bar_event(INPUT_RELEASE, 50, 30, NONE, no_bar), cut);
+    /* Leaving the window leaves the bar. */
+    bar_event(INPUT_MOVE, 95, 30, NONE, bar);
+    bar_event(INPUT_LEAVE, 0, 0, NONE, no_bar);
+    CHECK(bar_state(outer) == WIDGET_NORMAL);
+    store_free(s);
+}
+
 int main(void)
 {
     test_handle();
@@ -525,5 +709,9 @@ int main(void)
     test_hit();
     test_hit_cut_off();
     test_drag_and_drop();
+    test_wheel();
+    test_wheel_cut_off();
+    test_wheel_on_bar();
+    test_bar();
     return 0;
 }

@@ -90,6 +90,7 @@ static const hud_str area_names[] = {
 };
 static const hud_str open_as_names[] = {HUD_STR("displace"), HUD_STR("overlay")};
 static const hud_str open_on_names[] = {HUD_STR("host"), HUD_STR("hover")};
+static const hud_str axis_names[] = {HUD_STR("vertical"), HUD_STR("horizontal"), HUD_STR("both")};
 
 /* Turns a name into its index among the names. */
 static bool parse_name(hud_value value, const hud_str *names, size_t count, hud_value *index)
@@ -184,6 +185,26 @@ static bool parse_border(hud_session *s, const protocol_json *json, session_valu
     return true;
 }
 
+/* Reads a scroll's position: an object with x, y or both. Sets only the
+   keys of those given, so the other stays as it is. */
+static bool parse_scroll(hud_session *s, const protocol_json *json, session_value *values, size_t *count)
+{
+    static const char *const members[] = {"x", "y", NULL};
+    hud_value at[2] = {hud_none(), hud_none()};
+
+    if (protocol_kind_of(json) != PROTOCOL_OBJECT)
+        return session_fail(s, "must be an object with x, y or both, or null");
+    if (!session_only_members(s, json, members) ||
+        !session_scalar_member(s, json, "x", false, session_is_size, SESSION_SIZE, &at[0]) ||
+        !session_scalar_member(s, json, "y", false, session_is_size, SESSION_SIZE, &at[1]))
+        return false;
+    *count = 0;
+    for (int a = 0; a < 2; a++)
+        if (at[a].type != HUD_VALUE_NONE)
+            values[(*count)++] = (session_value){(uint16_t)(HUD_KEY_SCROLL_X + a), at[a]};
+    return true;
+}
+
 /* Checks a kind of drag. A target may also take files from other programs.
    The path names it. */
 static bool check_kind(hud_session *s, hud_value value, bool target)
@@ -263,7 +284,9 @@ bool session_parse_property(hud_session *s, const hud_property *property, const 
     hud_value value = protocol_scalar(json);
 
     /* The keys it sets, each none until read. */
-    *count = property->kind == HUD_PROPERTY_SHADOW ? 4 : property->kind == HUD_PROPERTY_BORDER ? 2 : 1;
+    *count = property->kind == HUD_PROPERTY_SHADOW                                           ? 4
+             : property->kind == HUD_PROPERTY_BORDER || property->kind == HUD_PROPERTY_SCROLL ? 2
+                                                                                              : 1;
     for (size_t i = 0; i < *count; i++)
         values[i] = (session_value){(uint16_t)((size_t)property->key + i), hud_none()};
     if (protocol_kind_of(json) == PROTOCOL_SCALAR && value.type == HUD_VALUE_NONE)
@@ -324,6 +347,12 @@ bool session_parse_property(hud_session *s, const hud_property *property, const 
         if (!parse_name(value, open_on_names, sizeof open_on_names / sizeof *open_on_names, &value))
             return session_fail(s, "must be \"host\" or \"hover\"");
         break;
+    case HUD_PROPERTY_AXIS:
+        if (!parse_name(value, axis_names, sizeof axis_names / sizeof *axis_names, &value))
+            return session_fail(s, "must be \"vertical\", \"horizontal\" or \"both\"");
+        break;
+    case HUD_PROPERTY_SCROLL:
+        return parse_scroll(s, json, values, count);
     case HUD_PROPERTY_STYLE:
         if (!session_is_name(value))
             return session_fail(s, SESSION_NAME);

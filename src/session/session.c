@@ -273,20 +273,38 @@ static const hud_value *newer(const hud_session *s, hud_handle node, hud_key key
     return value && store_value_revision(s->store, node, (uint16_t)key) > since ? value : NULL;
 }
 
+/* Writes a scroll's position as "scroll", {"x", "y"}, 0 where it has none. */
+static void write_scroll(hud_session *s, hud_handle node)
+{
+    static const hud_str names[] = {HUD_STR("x"), HUD_STR("y")};
+    protocol_key(s->writer, HUD_STR("scroll"));
+    protocol_begin_object(s->writer);
+    for (int a = 0; a < 2; a++) {
+        const hud_value *at = store_get(s->store, node, (uint16_t)(HUD_KEY_SCROLL_X + a));
+        protocol_key(s->writer, names[a]);
+        protocol_value(s->writer, size_value(at && at->type == HUD_VALUE_NUMBER ? (float)at->as.number : 0));
+    }
+    protocol_end_object(s->writer);
+}
+
 /* Writes "nodes" with the state of each node in the window that has an ID
    and state newer than since: for an edge section, the user's size as
    "size", which for one that opens is its open size, and whether one that
-   opens is open, as "open". Nothing if there is none. */
+   opens is open, as "open", and for a scroll, its position as "scroll",
+   {"x", "y"}. Nothing if there is none. */
 static void write_nodes(hud_session *s, hud_handle window, uint64_t since)
 {
     bool any = false;
     hud_handle node = store_first_child(s->store, window);
     while (store_exists(s->store, node)) {
         const hud_value *area = store_get(s->store, node, HUD_KEY_AREA);
+        bool section = area && area->as.number != (double)HUD_AREA_CENTER;
         bool opens = store_get(s->store, node, HUD_KEY_OPEN_SIZE) != NULL;
-        const hud_value *size = newer(s, node, opens ? HUD_KEY_OPEN_USER_SIZE : HUD_KEY_USER_SIZE, since);
-        const hud_value *open = opens ? newer(s, node, HUD_KEY_OPEN, since) : NULL;
-        if ((size || open) && area && area->as.number != (double)HUD_AREA_CENTER && store_id(s->store, node).len) {
+        const hud_value *size =
+            section ? newer(s, node, opens ? HUD_KEY_OPEN_USER_SIZE : HUD_KEY_USER_SIZE, since) : NULL;
+        const hud_value *open = section && opens ? newer(s, node, HUD_KEY_OPEN, since) : NULL;
+        bool scrolled = newer(s, node, HUD_KEY_SCROLL_X, since) || newer(s, node, HUD_KEY_SCROLL_Y, since);
+        if ((size || open || scrolled) && store_id(s->store, node).len) {
             if (!any) {
                 protocol_key(s->writer, HUD_STR("nodes"));
                 protocol_begin_object(s->writer);
@@ -302,6 +320,8 @@ static void write_nodes(hud_session *s, hud_handle window, uint64_t since)
                 protocol_key(s->writer, HUD_STR("open"));
                 protocol_value(s->writer, *open);
             }
+            if (scrolled)
+                write_scroll(s, node);
             protocol_end_object(s->writer);
         }
         /* The next node in the tree, depth first. */

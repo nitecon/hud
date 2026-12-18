@@ -17,6 +17,9 @@
 #define HOVER_OPEN 0.25
 #define HOVER_CLOSE 0.35
 
+/* No scroll bar, for pointer events away from any. */
+static const hud_bar no_bar = {.node = {0, 0}};
+
 static void free_window(app_window *w)
 {
     free(w->resized);
@@ -447,19 +450,19 @@ static void hand_over(app *a, app_window *w)
    press on a source, though not on a handle, may begin one, which starts
    once the pointer is more than DRAG_DISTANCE from the press, cancelling
    what else the press did. A release while dragging drops it where
-   app_drop_at says, if anything there accepts it. A drag with files is
+   app_drop_at says, if anything there accepts it. A press on a handle or a
+   scroll bar, `claimed`, begins none. A drag with files is
    handed to the system as it starts, as GNOME on Wayland only carries one
    to other programs that begins over its own window. Any other is handed
    over once the pointer leaves the window's content. Neither is while the
    system already has one. */
 static const char *follow_drag(app *a, app_window *w, const hal_event *event, const hud_placed *placed,
-                               size_t count, hud_handle handle)
+                               size_t count, bool claimed)
 {
     w->copy = event->copy;
     if (event->type == HAL_POINTER_DOWN) {
         step_drag(a, w, DRAG_CANCEL); /* in case its end was missed */
-        w->source = store_exists(a->store, handle) ? HUD_NO_HANDLE
-                                                    : input_drag_source(a->store, placed, count, event->x, event->y);
+        w->source = claimed ? HUD_NO_HANDLE : input_drag_source(a->store, placed, count, event->x, event->y);
         w->press_x = w->x = event->x;
         w->press_y = w->y = event->y;
         if (store_exists(a->store, w->source))
@@ -483,7 +486,7 @@ static const char *follow_drag(app *a, app_window *w, const hal_event *event, co
         } else if (dx * dx + dy * dy > DRAG_DISTANCE * DRAG_DISTANCE) {
             step_drag(a, w, DRAG_START);
             hud_handle active;
-            input_pointer_event(a->store, placed, count, INPUT_CANCEL, -1, -1, HUD_NO_HANDLE, &active);
+            input_pointer_event(a->store, placed, count, INPUT_CANCEL, -1, -1, HUD_NO_HANDLE, no_bar, &active);
             widgets_pointer(a->store, placed, count, -1, -1, HUD_NO_HANDLE);
             if (store_get(a->store, w->source, HUD_KEY_DRAG_FILES) && !a->handed)
                 hand_over(a, w);
@@ -532,6 +535,7 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
     float x = at ? event->x : -1, y = at ? event->y : -1, offset = 0;
     int axis = 0;
     hud_handle handle = at ? layout_handle_at(a->layout, x, y, &axis, &offset) : HUD_NO_HANDLE;
+    hud_bar bar = at ? layout_bar_at(a->layout, x, y) : no_bar;
     if (event->type == HAL_POINTER_MOVE && store_exists(a->store, w->held) &&
         layout_drag(a->layout, a->store, w->held, (w->axis ? y : x) - w->offset))
         w->dragged = true;
@@ -539,7 +543,7 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
     follow_hover(a, w, event, placed, handle);
     check_source(a, w);
     bool handed = a->handed;
-    const char *error = follow_drag(a, w, event, placed, count, handle);
+    const char *error = follow_drag(a, w, event, placed, count, store_exists(a->store, handle) || bar.over);
     if (error || a->handed != handed)
         return error;
     if (w->drag == DRAG_DRAGGING) {
@@ -552,7 +556,7 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
 
     hud_handle active;
     hud_handle clicked =
-        input_pointer_event(a->store, placed, count, pointer[event->type], x, y, handle, &active);
+        input_pointer_event(a->store, placed, count, pointer[event->type], x, y, handle, bar, &active);
     if (event->type == HAL_POINTER_DOWN && store_exists(a->store, active)) {
         bool twice = hud_handle_equal(active, w->pressed) && !w->dragged && event->time - w->pressed_at <= 0.4;
         if (twice)
@@ -586,6 +590,23 @@ static const char *pointer_event(app *a, app_window *w, const hal_event *event)
     return app_send(a, session_click(a->session, clicked));
 }
 
+/* Moves the scroll a wheel or trackpad is over (architecture 7.10). What is
+   under the pointer then moved, so hover follows as if the pointer had
+   moved there. The change to the store asks for the paint. */
+static const char *scroll_event(app *a, app_window *w, const hal_event *event)
+{
+    size_t count;
+    const hud_placed *placed =
+        layout_arrange(a->layout, a->store, a->style, a->text, a->images, w->scale, w->node, false, &count);
+    if (!input_scroll(a->store, placed, count, event->x, event->y, event->dx, event->dy,
+                      layout_bar_at(a->layout, event->x, event->y)))
+        return NULL;
+    hal_event move = *event;
+    move.type = HAL_POINTER_MOVE;
+    move.copy = w->copy;
+    return pointer_event(a, w, &move);
+}
+
 /* Follows a drag from the system over the window (architecture 7.9):
    files from another program, or the drag handed over from one of these
    windows, which counts by its source's kind. Where it is, the target is
@@ -604,8 +625,8 @@ static const char *drag_event(app *a, app_window *w, const hal_event *event)
         step_drag(a, w, DRAG_CANCEL);
         w->held = HUD_NO_HANDLE;
         hud_handle active;
-        input_pointer_event(a->store, placed, count, INPUT_CANCEL, -1, -1, HUD_NO_HANDLE, &active);
-        input_pointer_event(a->store, placed, count, INPUT_LEAVE, -1, -1, HUD_NO_HANDLE, &active);
+        input_pointer_event(a->store, placed, count, INPUT_CANCEL, -1, -1, HUD_NO_HANDLE, no_bar, &active);
+        input_pointer_event(a->store, placed, count, INPUT_LEAVE, -1, -1, HUD_NO_HANDLE, no_bar, &active);
         widgets_pointer(a->store, placed, count, -1, -1, HUD_NO_HANDLE);
     }
     follow_hover(a, w, event, placed, HUD_NO_HANDLE);
@@ -675,7 +696,7 @@ static const char *escape(app *a, app_window *w)
     const hud_placed *placed =
         layout_arrange(a->layout, a->store, a->style, a->text, a->images, w->scale, w->node, false, &count);
     hud_handle active;
-    input_pointer_event(a->store, placed, count, INPUT_CANCEL, -1, -1, HUD_NO_HANDLE, &active);
+    input_pointer_event(a->store, placed, count, INPUT_CANCEL, -1, -1, HUD_NO_HANDLE, no_bar, &active);
     show_cursor(a, w, HAL_CURSOR_ARROW);
     return NULL;
 }
@@ -709,12 +730,15 @@ static const char *window_event(app *a, const hal_event *event)
     case HAL_POINTER_DOWN:
     case HAL_POINTER_UP:
     case HAL_CAPTURE_LOST:
+    case HAL_SCROLL:
     case HAL_DRAG_MOVE:
     case HAL_DRAG_LEAVE:
     case HAL_DRAG_DROP: {
         bool drag = event->type == HAL_DRAG_MOVE || event->type == HAL_DRAG_LEAVE || event->type == HAL_DRAG_DROP;
         double wake = DBL_MAX;
-        const char *error = drag ? drag_event(a, w, event) : pointer_event(a, w, event);
+        const char *error = drag                          ? drag_event(a, w, event)
+                            : event->type == HAL_SCROLL ? scroll_event(a, w, event)
+                                                        : pointer_event(a, w, event);
         if (!error)
             error = decide_hover(a, w, event->time, &wake);
         schedule(a, w, event->time, wake);
@@ -758,7 +782,8 @@ static void on_event(void *context, const hal_event *event)
 }
 
 /* What the window has at x, y: a part that moves it, its maximize button, or
-   content, which a section's handle is. Changes nothing in the store. */
+   content, which a section's handle and a scroll's bar are. Changes nothing
+   in the store, but arranging keeps scroll positions in range. */
 static hal_part on_hit(void *context, hud_handle window, float x, float y)
 {
     app *a = context;
@@ -770,7 +795,7 @@ static hal_part on_hit(void *context, hud_handle window, float x, float y)
         layout_arrange(a->layout, a->store, a->style, a->text, a->images, w->scale, w->node, false, &count);
     int axis;
     float offset;
-    if (store_exists(a->store, layout_handle_at(a->layout, x, y, &axis, &offset)))
+    if (store_exists(a->store, layout_handle_at(a->layout, x, y, &axis, &offset)) || layout_bar_at(a->layout, x, y).over)
         return HAL_PART_CONTENT;
     bool drag;
     hud_handle widget = input_hit(a->store, placed, count, x, y, &drag);

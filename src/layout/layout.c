@@ -14,6 +14,7 @@ static const hud_type *const types[] = {
     &layout_panel_type,
     &layout_dock_type,
     &layout_canvas_type,
+    &layout_scroll_type,
 };
 
 const hud_type *layout_type(hud_str name)
@@ -49,6 +50,12 @@ static const bool at_start[] = {false, true, false, true, false};
 
 /* The elevation of an overlay that shows more than closed, without its own. */
 #define OVERLAY_ELEVATION 8
+
+/* A scroll's bar (architecture 7.10): how wide it is, how far its thumb is
+   inset from its sides, and how short the thumb can be. */
+#define BAR_WIDTH 10
+#define BAR_INSET 2
+#define BAR_MIN_THUMB 24
 
 /* Working data for one node. Axis 0 is horizontal, axis 1 vertical. */
 typedef struct {
@@ -94,6 +101,12 @@ typedef struct {
     float centre_pos[2], centre_size[2];
     float weights, centre_min; /* the sum of its centre sections' shares, and of their mins */
     size_t last_centre;
+    /* A scroll: the axes it scrolls along, and the bars it shows, 1 for x and 2
+       for y, its position, whether it may show bars,
+       and whether each is hovered or pressed, and pressed. */
+    unsigned scrolls, bars;
+    float offset[2];
+    bool bar, lit[2], held[2];
 } item;
 
 /* A child, by what it is drawn in order of. */
@@ -279,6 +292,23 @@ static void read_section(hud_layout *layout, const hud_store *store, const hud_s
     dock->last_centre = index;
 }
 
+/* Reads a scroll: its axes, whose children are arranged as a column's, or
+   a row's for x alone, its position and its bars. */
+static void read_scroll(const hud_store *store, hud_handle node, item *it)
+{
+    int axis = (int)number(store, node, HUD_KEY_AXIS, HUD_AXIS_VERTICAL);
+    it->direction = axis == HUD_AXIS_HORIZONTAL ? 0 : 1;
+    it->scrolls = axis == HUD_AXIS_HORIZONTAL ? 1 : axis == HUD_AXIS_BOTH ? 3 : 2;
+    const hud_value *bar = store_get(store, node, HUD_KEY_BAR);
+    it->bar = !(bar && bar->type == HUD_VALUE_BOOL && !bar->as.boolean);
+    for (int a = 0; a < 2; a++) {
+        it->offset[a] = number(store, node, (uint16_t)(HUD_KEY_SCROLL_X + a), 0);
+        int state = (int)number(store, node, (uint16_t)(HUD_KEY_BAR_STATE_X + a), WIDGET_NORMAL);
+        it->lit[a] = state == WIDGET_HOVERED || state == WIDGET_PRESSED;
+        it->held[a] = state == WIDGET_PRESSED;
+    }
+}
+
 /* Adds the node to the end of the list, reading what measuring needs. */
 static void add(hud_layout *layout, const hud_store *store, const hud_style *style, struct text_engine *engine,
                 struct image_library *images, uint16_t button, hud_handle node, size_t parent, size_t index)
@@ -296,7 +326,7 @@ static void add(hud_layout *layout, const hud_store *store, const hud_style *sty
         .parent = parent,
         .direction = id == layout_row_type.id || id == button ? 0 : id == layout_column_type.id ? 1 : -1,
         .centre = id == button,
-        .cuts = id == layout_panel_type.id || id == layout_dock_type.id,
+        .cuts = id == layout_panel_type.id || id == layout_dock_type.id || id == layout_scroll_type.id,
         .dock = id == layout_dock_type.id,
         .canvas = id == layout_canvas_type.id,
         .elevation = styled(style, store, type, node, HUD_KEY_ELEVATION, 0),
@@ -310,6 +340,8 @@ static void add(hud_layout *layout, const hud_store *store, const hud_style *sty
         .set = {number(store, node, HUD_KEY_WIDTH, -1), number(store, node, HUD_KEY_HEIGHT, -1)},
         .next_centre = NO_PARENT,
     };
+    if (id == layout_scroll_type.id)
+        read_scroll(store, node, it);
     /* Its own content, such as text, is measured here, once, as if it were
        the largest of its children. */
     if (id >= HUD_PRIMITIVE_TYPES && (it->set[0] < 0 || it->set[1] < 0))
@@ -322,6 +354,7 @@ static void add(hud_layout *layout, const hud_store *store, const hud_style *sty
     hud_placed *placed = &layout->placed[index];
     placed->node = node;
     placed->clip = HUD_NO_CLIP;
+    placed->range[0] = placed->range[1] = 0;
     placed->radius = styled(style, store, type, node, HUD_KEY_RADIUS, 0);
     /* Its own color, or the one passed down to its parent. */
     hud_value color = type ? style_get(style, store, type, node, HUD_KEY_COLOR) : hud_none();
@@ -411,7 +444,10 @@ static void measure(hud_layout *layout, size_t count)
                 it->content[a] = it->sum[a] + it->gap * (float)(it->children - 1);
             if (it->dock)
                 it->content[a] = max_of(centre[a] + it->add[a], it->least[a]);
-            float own = it->set[a] >= 0 ? it->set[a] : 2 * it->padding + it->content[a];
+            /* Along an axis it scrolls, a scroll wants no length of its own. */
+            float own = it->set[a] >= 0              ? it->set[a]
+                        : (it->scrolls >> a) & 1 ? 0
+                                                  : 2 * it->padding + it->content[a];
             if (a == limited)
                 own = max_of(it->low, min_of(own, it->high));
             it->natural[a] = own + 2 * it->margin + lines_along(it->lines, a, layout->line);
@@ -481,6 +517,20 @@ static void place_opening(item *it, hud_rect *shown)
     it->size[d] = it->open;
 }
 
+/* Works out how far a scroll's content can move along each axis it scrolls,
+   keeps its position within that, and which bars it shows: one along each
+   axis its content is longer on, unless it has bar false. */
+static void fit_scroll(item *it, hud_placed *placed)
+{
+    for (int a = 0; a < 2; a++) {
+        float range = (it->scrolls >> a) & 1 ? max_of(0, it->content[a] + 2 * it->padding - it->size[a]) : 0;
+        placed->range[a] = range;
+        it->offset[a] = max_of(0, min_of(it->offset[a], range));
+        if (range > 0 && it->bar)
+            it->bars |= 1u << a;
+    }
+}
+
 /* Places every node within the area given to the window's children, parents
    before their children. */
 static void place(hud_layout *layout, size_t count, const float area_pos[2], const float area_size[2])
@@ -513,9 +563,13 @@ static void place(hud_layout *layout, size_t count, const float area_pos[2], con
                 pos[a] = *at;
                 *at += size[a] + p->gap;
             } else {
+                /* Across a scroll that also scrolls that way, as wide as the widest. */
                 size[a] = it->set[a] >= 0 ? it->natural[a] : inner;
+                if (it->set[a] < 0 && (p->scrolls >> a) & 1)
+                    size[a] = max_of(inner, p->content[a]);
                 pos[a] = p->pos[a] + p->padding;
             }
+            pos[a] -= p->offset[a];
         }
         for (int a = 0; a < 2; a++) {
             unsigned start = a ? HUD_AREA_TOP : HUD_AREA_LEFT;
@@ -525,6 +579,8 @@ static void place(hud_layout *layout, size_t count, const float area_pos[2], con
         hud_rect shown = {it->pos[0], it->pos[1], it->size[0], it->size[1]};
         if (it->opens)
             place_opening(it, &shown);
+        if (it->scrolls)
+            fit_scroll(it, &layout->placed[i]);
         if (it->direction >= 0) {
             int d = it->direction;
             it->cursor = it->pos[d] + it->padding;
@@ -666,19 +722,26 @@ static bool inside(hud_rect r, float x, float y)
     return x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
 }
 
+/* The index of the topmost node at x, y, within what cuts it, or the count
+   if there is none. */
+static size_t top_at(const hud_layout *layout, float x, float y)
+{
+    for (size_t k = layout->count; k-- > 0;) {
+        size_t clip = k;
+        while (clip != HUD_NO_CLIP && inside(layout->placed[clip].rect, x, y))
+            clip = layout->placed[clip].clip;
+        if (clip == HUD_NO_CLIP)
+            return k;
+    }
+    return layout->count;
+}
+
 /* Whether something covers the handle of section i at x, y: the topmost
    node there, within what cuts it, is not in the section's dock, or is in
    something raised within the dock other than the section. */
 static bool covered(const hud_layout *layout, size_t i, float x, float y)
 {
-    size_t top = layout->count;
-    for (size_t k = layout->count; k-- > 0 && top == layout->count;) {
-        size_t clip = k;
-        while (clip != HUD_NO_CLIP && inside(layout->placed[clip].rect, x, y))
-            clip = layout->placed[clip].clip;
-        if (clip == HUD_NO_CLIP)
-            top = k;
-    }
+    size_t top = top_at(layout, x, y);
     size_t dock = layout->items[i].parent;
     for (size_t k = top; k != dock; k = layout->items[k].parent)
         if (k >= layout->count || (k != i && layout->items[k].elevation > 0))
@@ -775,6 +838,58 @@ void layout_restore(const hud_layout *layout, hud_store *store, hud_handle secti
             store_set(store, layout->placed[k].node, HUD_KEY_USER_SIZE, hud_none());
 }
 
+/* Bars */
+
+/* Where the bar of scroll i along the axis is, if it shows one: along its
+   right or bottom edge, BAR_WIDTH wide and short of the corner when it
+   shows both. Sets *bar to it, and *out to its thumb, which keeps
+   BAR_INSET from the bar's sides. */
+static bool bar_of(const hud_layout *layout, size_t i, int axis, hud_rect *bar, hud_bar *out)
+{
+    const item *it = &layout->items[i];
+    if (!(it->bars >> axis & 1))
+        return false;
+    hud_rect r = layout->placed[i].rect;
+    float corner = it->bars == 3 ? BAR_WIDTH : 0;
+    *bar = axis ? (hud_rect){r.x + r.width - BAR_WIDTH, r.y, BAR_WIDTH, max_of(0, r.height - corner)}
+                : (hud_rect){r.x, r.y + r.height - BAR_WIDTH, max_of(0, r.width - corner), BAR_WIDTH};
+    float view = axis ? r.height : r.width, range = layout->placed[i].range[axis];
+    float start = (axis ? bar->y : bar->x) + BAR_INSET;
+    float length = max_of(0, (axis ? bar->height : bar->width) - 2 * BAR_INSET);
+    float thumb = min_of(length, max_of(BAR_MIN_THUMB, length * view / (view + range)));
+    *out = (hud_bar){layout->placed[i].node, axis, start, length,
+                     start + (length - thumb) * it->offset[axis] / range, thumb, false};
+    return true;
+}
+
+hud_bar layout_bar_at(const hud_layout *layout, float x, float y)
+{
+    hud_bar found = {.node = HUD_NO_HANDLE};
+    size_t top = layout->count;
+    bool topped = false;
+    for (size_t i = 0; i < layout->count; i++) {
+        for (int a = 0; a < 2; a++) {
+            hud_rect r;
+            hud_bar bar;
+            if (!bar_of(layout, i, a, &r, &bar))
+                continue;
+            if (!inside(r, x, y) && !layout->items[i].held[a])
+                continue;
+            if (!topped) {
+                top = top_at(layout, x, y);
+                topped = true;
+            }
+            /* Nothing outside the scroll covers it there. */
+            bar.over = inside(r, x, y) && top >= i && top < i + layout->items[i].nodes;
+            if (layout->items[i].held[a])
+                return bar;
+            if (bar.over)
+                found = bar;
+        }
+    }
+    return found;
+}
+
 /* Finds the handle to highlight, hovered or pressed, and the last node
    within its dock, after which it is drawn. */
 static void find_highlight(hud_layout *layout, size_t count)
@@ -808,7 +923,22 @@ static void find_openings(hud_layout *layout, size_t count)
             layout->openings[layout->opening_count++] = i;
 }
 
-const hud_placed *layout_arrange(hud_layout *layout, const hud_store *store, const hud_style *style,
+/* Keeps each scroll's position as placed, where the store has one beyond
+   its range. */
+static void keep_positions(const hud_layout *layout, hud_store *store, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        const item *it = &layout->items[i];
+        for (int a = 0; it->scrolls && a < 2; a++) {
+            uint16_t key = (uint16_t)(HUD_KEY_SCROLL_X + a);
+            const hud_value *value = store_get(store, layout->placed[i].node, key);
+            if (value && value->type == HUD_VALUE_NUMBER && (float)value->as.number != it->offset[a])
+                store_set(store, layout->placed[i].node, key, hud_number(it->offset[a]));
+        }
+    }
+}
+
+const hud_placed *layout_arrange(hud_layout *layout, hud_store *store, const hud_style *style,
                                  struct text_engine *engine, struct image_library *images, float scale,
                                  hud_handle window, bool final, size_t *count)
 {
@@ -834,6 +964,7 @@ const hud_placed *layout_arrange(hud_layout *layout, const hud_store *store, con
     *count = layout->count = list(layout, store, style, engine, images, window);
     measure(layout, *count);
     place(layout, *count, pos, size);
+    keep_positions(layout, store, *count);
     if (layout->raised)
         order_by_elevation(layout, *count);
     find_highlight(layout, *count);
@@ -949,6 +1080,18 @@ void layout_draw(const hud_layout *layout, const hud_store *store, const hud_sty
 
 void layout_draw_after(const hud_layout *layout, struct hud_paint *paint, size_t index)
 {
+    /* The bars of the scrolls that end here, the innermost first. */
+    for (size_t k = index; k < layout->count && k + layout->items[k].nodes - 1 == index; k = layout->items[k].parent) {
+        for (int a = 0; a < 2; a++) {
+            hud_rect r;
+            hud_bar bar;
+            if (!bar_of(layout, k, a, &r, &bar))
+                continue;
+            hud_rect thumb = a ? (hud_rect){r.x + BAR_INSET, bar.thumb, BAR_WIDTH - 2 * BAR_INSET, bar.thumb_length}
+                               : (hud_rect){bar.thumb, r.y + BAR_INSET, bar.thumb_length, BAR_WIDTH - 2 * BAR_INSET};
+            primitives_draw_thumb(paint, layout->placed, k, thumb, layout->items[k].lit[a]);
+        }
+    }
     if (index == layout->highlight_after && index < layout->count)
         primitives_draw_highlight(paint, layout->placed, layout->highlight, layout->highlight_line);
 }

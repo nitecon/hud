@@ -633,7 +633,28 @@ Dragging has a source, a target and a **kind**, a name the host makes up, such a
 
 Names starting with `hud.` are reserved for kinds that hud defines. A source may use none of them, and a target only `hud.files`.
 
-### 7.10 How these are built
+### 7.10 Scrolling
+
+A `scroll` shows content that is larger than itself. It cuts what is outside its own rectangle, and the user moves the content with the wheel, a trackpad or the bar.
+
+```json
+{"type":"scroll","id":"files","axis":"vertical","grow":1,"children":[]}
+```
+
+- **Content:** its children are arranged as in a `column`, or as in a `row` when `axis` is `"horizontal"`. `padding` and `gap` are 0 unless set.
+- **Axis:** `"vertical"`, the default, `"horizontal"` or `"both"`. Along an axis it scrolls, the content gets the length it wants. Along the other, it gets the scroll's own.
+- **Size:** along an axis it scrolls, a `scroll` wants no length of its own, so it needs a `width` or `height`, or a `grow`, like a spacer. Otherwise it fits its content.
+- **Position:** how far the content has moved, in logical units, from 0 to the content's length less the scroll's. hud keeps it within that range whenever the content or the scroll changes size.
+
+**Who owns the position.** It is interaction state, like a section's dragged size ([§7.7](#77-resizing-sections)). `state.get` returns it as `scroll`, `{"x","y"}`, under the node's ID. The host moves it by setting `scroll` on the node, `{"x","y"}` with either left out to leave it as it is, each from 0 to 1000000 like any size, in `view.set` or a patch, and other patches leave it alone. A value past the end means the end, so a large `y` shows the newest line of a log or conversation.
+
+**Wheel and trackpad.** The movement goes to the innermost `scroll` under the pointer that can still move that way, and otherwise to the next one out. With Shift, a wheel scrolls sideways. hud moves the content itself on the next frame, without the host. A wheel step is 3 lines of the default text size. A trackpad's movement is used as it is given. Over a bar, the wheel scrolls along that bar, so the wheel over the bottom bar scrolls sideways without Shift.
+
+**The bar.** A `scroll` whose content is longer than itself shows a bar along that edge. It lies over the content and takes no space, so content does not move when it appears. The thumb's length shows how much of the content is in view. Dragging the thumb moves the content, and a press on the rest of the bar moves it by one length of the scroll towards the pointer. The thumb is drawn in the colour text has there, faintly, and more strongly while the pointer is on the bar, so it shows on any background that text does. `"bar": false` hides it.
+
+**Not yet:** scrolling with keys comes with keyboard focus, scrolling near the edges during a drag ([§7.9](#79-drag-and-drop)) and the `scroll` event come with lists.
+
+### 7.11 How these are built
 
 No new module is needed:
 
@@ -643,7 +664,10 @@ No new module is needed:
 | What the pointer is on: a handle, a source or a target | `input` |
 | Section sizes, limits, opening, and where a handle or a drop line is | `layout` |
 | The handle, highlight and drop line | `primitives` |
-| Cursors, and drags to and from other programs | HAL platform table |
+| Which `scroll` a wheel movement moves, and presses and drags on its bar | `input` |
+| How far a `scroll`'s content can move, keeping its position in range, and where its bar is | `layout` |
+| The bar's thumb | `primitives` |
+| Cursors, wheel and trackpad movement, and drags to and from other programs | HAL platform table |
 
 ## 8. Scaling, text and input
 

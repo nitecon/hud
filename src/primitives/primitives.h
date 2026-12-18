@@ -93,6 +93,13 @@ void primitives_draw_drop_line(struct hud_paint *paint, const hud_placed *placed
    accent color, cut as the node is. */
 void primitives_draw_drop_target(struct hud_paint *paint, const hud_placed *placed, size_t index);
 
+/* Draws the thumb of a scroll's bar (architecture 7.10) filling the
+   rectangle, with fully rounded ends, in the placed color of node `index`
+   of the placed list at 40% of its alpha, or 70% if strong, while the bar
+   is hovered or pressed. It is cut as that node is. */
+void primitives_draw_thumb(struct hud_paint *paint, const hud_placed *placed, size_t index, hud_rect rect,
+                           bool strong);
+
 /* Draws the label of a drag, below and right of the pointer at x, y: the
    text in a small raised box. Returns false if the text atlas is full, as
    paint_text does. */
