@@ -271,7 +271,7 @@ The host reaches all of this through the protocol methods in [§6.2](#62-message
 | `hud.initialize` | Must be first. Sends the protocol version, application identity and, optionally, the theme and style sheets ([§7.3](#73-styles)). Returns hud's version, platform, displays, active renderer and the theme in use. |
 | `asset.load` / `asset.unload` | Add or remove a font, image (including SVG), style sheet or view. |
 | `style.set` | Change the theme, or which style sheet is in use. Returns the theme in use. |
-| `window.open` / `window.update` / `window.close` | Manage windows. `window.open` takes `title_bar` ([§7.6](#76-title-bars)) and `transparent` ([§7.5](#75-surfaces-sections-and-depth)), both optional. |
+| `window.open` / `window.update` / `window.close` | Manage windows. `window.open` takes `title_bar` ([§7.6](#76-title-bars)), `transparent` ([§7.5](#75-surfaces-sections-and-depth)) and `events` ([§8.3](#83-input)), all optional. |
 | `view.set` | Replace a window's whole view, with one given in the message or a loaded one by name. |
 | `view.patch` | Apply a list of changes to a view. |
 | `state.get` | Return interaction state for a window or chosen nodes, optionally only what changed since a revision. |
@@ -288,7 +288,7 @@ Any of these may be sent as a notification, without an `id`, if the host does no
 
 hud sends replies and one kind of notification, `event`. It never sends a request that the host must answer, which keeps host code simple.
 
-Node events are opt-in. A node lists the events it wants, so hover and mouse movement create no traffic unless requested. An event names its node by ID, so a node that asks for events must have one.
+Node events are opt-in. A node lists the events it wants, so hover and mouse movement create no traffic unless requested. An event names its node by ID, so a node that asks for events must have one. A window asks for `context_changed` in the same way, with `events` in `window.open` ([§8.3](#83-input)).
 
 Events and replies about a window include its current revision. One event has no window: `theme_changed`, with the `theme` now in use, sent when hud changes theme because the system did.
 
@@ -434,7 +434,7 @@ A style is a named set of visual properties. Styles live in style sheets, which 
 - **Tokens:** `$name` refers to a shared value. A sheet can override an imported token, such as `base.accent`, to re-theme everything it imports. The imported sheet itself does not change.
 - **Themes:** `themes.light` and `themes.dark` replace token values. Nothing else differs between themes.
 - **Properties:** `background`, `color`, `border`, `radius`, `padding`, `gap`, `margin`, `elevation`, `shadow`, `opacity`, `size` and `font` ([§8.2](#82-fonts-and-text)). Content and behaviour are never part of a style.
-- **States:** `hover`, `pressed` and `disabled` are applied by hud without contacting the host. `focused` and `selected` are designed but not built yet. A state is an object inside a style, such as `"hover": {"background": "$surface-hover"}`, and may set `background`, `color`, `border`, `radius`, `elevation`, `shadow` and `opacity`. It cannot set `padding`, `gap`, `margin`, `size` or `font`, so moving the pointer never moves the layout, nor `extends` or another state. States show on widgets, which are what the pointer hovers and presses. `disabled` follows the node's `disabled` property, and comes before `hover` and `pressed`.
+- **States:** `hover`, `pressed`, `disabled` and `focused` are applied by hud without contacting the host. `selected` is designed but not built yet. A state is an object inside a style, such as `"hover": {"background": "$surface-hover"}`, and may set `background`, `color`, `border`, `radius`, `elevation`, `shadow` and `opacity`. It cannot set `padding`, `gap`, `margin`, `size` or `font`, so moving the pointer never moves the layout, nor `extends` or another state. States show on widgets, which are what the pointer hovers and presses, and `focused` on any node with the keyboard focus ([§8.3](#83-input)). One state applies at a time: `disabled`, which follows the node's `disabled` property, then `pressed`, `hover` and `focused`. `focused` takes nothing from the others, nor they from it.
 
 **hud's own sheet.** `hud` is built in, light and dark, so a view with no styling looks finished. It cannot be replaced, only imported, and sheet names starting with `hud` are reserved. Its tokens are `background`, `surface`, `surface-hover`, `surface-pressed`, `text`, `muted`, `border`, `accent`, `accent-hover`, `accent-pressed`, `accent-text` and `danger`, and their names do not change. A style named after a node type, such as `button` or `window`, is the default for that type. The one in the sheet in use comes before hud's.
 
@@ -466,7 +466,7 @@ Inheritance and tokens are worked out when a sheet is loaded or the theme change
 
 **In the code.** `session` reads sheets, checking values exactly as it does for nodes, and gives them to `style`. `layout`, `widgets` and `primitives` ask `style` for every styled value and never read one from `store` themselves. `layout` puts the corner radius in what it places, so `input` needs nothing from `style`. The platform reports the system's theme, and `app` passes it on.
 
-**Order of building:** sheets, themes, hud's own sheet, `hover`, `pressed`, `disabled` and following the system are built. `focused` comes with keyboard focus, `selected` with lists, and transitions with animation.
+**Order of building:** sheets, themes, hud's own sheet, `hover`, `pressed`, `disabled`, following the system and `focused` are built. `selected` comes with lists, and transitions with animation.
 
 ### 7.4 Animation
 
@@ -654,7 +654,7 @@ A `scroll` shows content that is larger than itself. It cuts what is outside its
 
 **The bar.** A `scroll` whose content is longer than itself shows a bar along that edge. It lies over the content and takes no space, so content does not move when it appears. The thumb's length shows how much of the content is in view. Dragging the thumb moves the content, and a press on the rest of the bar moves it by one length of the scroll towards the pointer. The thumb is drawn in the colour text has there, faintly, and more strongly while the pointer is on the bar, so it shows on any background that text does. `"bar": false` hides it.
 
-**Not yet:** scrolling with keys comes with keyboard focus, scrolling near the edges during a drag ([§7.9](#79-drag-and-drop)) and the `scroll` event come with lists.
+**Not yet:** scrolling with keys comes with the other keys, scrolling near the edges during a drag ([§7.9](#79-drag-and-drop)) and the `scroll` event come with lists.
 
 ### 7.11 How these are built
 
@@ -707,19 +707,19 @@ Text uses the same engine on every OS, so line breaks and sizes match everywhere
  "pointer":{"node":"row-12","path":["row-12","files","sidebar"],"x":212,"y":340}}
 ```
 
-- `node` is the nearest node with an ID, at or above the one focused or under the pointer. `path` is that ID and those of the nodes around it, outwards, so the host learns the row, the list and the section at once, without geometry.
+- `node` is the nearest node with an ID, at or above the one focused or under the pointer. `path` is that ID and those of the nodes around it, outwards, so the host learns the row, the list and the section at once, without geometry. Where no such node has an ID, `node` is null and `path` empty.
 - `focus` is null when nothing has the focus, and `pointer` when the pointer is not over the window. `active` tells whether the window is the one the system gives keys to.
-- `state.get` returns the context under `context`, with the pointer's position.
-- A window opened with `"events":["context_changed"]` gets a `context_changed` event with the same content, without the position, when `active` or either `node` changes. Moving within one node sends nothing. If the host falls behind, only the latest is kept.
+- `state.get` returns the context under `context`, with the pointer's position. With `since`, it is left out unless the focus or `active` changed since then: the pointer does not raise the revision, as it moves all the time.
+- A window opened with `"events":["context_changed"]` gets a `context_changed` event with the same content, without the position, when `active` or either `node` changes. Moving within one node sends nothing, nor moving between no node with an ID and off the window. hud compares with what it last sent, so a change undone before it next looks sends nothing.
 
-**Near the pointer.** `context.near` takes a `window` and a `radius`, 50 if not given, and returns the nodes with an ID whose rectangle is within that distance of the pointer and not cut off there, nearest first, each with its `distance`, 0 for those under it. It returns at most 32, and none when the pointer is not over the window. It is a question, never an event, so it costs nothing unless asked.
+**Near the pointer.** `context.near` takes a `window` and a `radius`, from 0 to 1000 and 50 if not given, and returns the nodes with an ID whose rectangle is within that distance of the pointer and not cut off there, nearest first, and in the order of the tree when as near, each with its `distance` in logical units to two decimals, 0 for those under it. It returns at most 32, and none when the pointer is not over the window. It is a question, never an event, so it costs nothing unless asked.
 
 **Keyboard focus.** One node per window has the focus, or none.
 
-- **What can have it:** a widget that is not disabled, and any node with `"focusable": true`.
-- **Moving it:** Tab goes to the next such node in the order of the tree, and Shift+Tab to the one before, around the window. A press on such a node gives it the focus, and a press elsewhere changes nothing. `focus.set` takes a `window` and a `node`, or null for none. Focus on a node that is removed, disabled or no longer shown goes to none.
-- **Showing it:** the `focused` state of styles ([§7.3](#73-styles)) applies to the node. When the focus was last moved with the keyboard, hud also draws a ring around it in `$accent`, so a keyboard user always sees it and a mouse user is not distracted by it.
-- **Using it:** Enter or Space on a focused button is a click.
+- **What can have it:** a widget that is not disabled, and any node with `"focusable": true`. `"focusable": false` takes it from a widget. Only a button is such a widget so far.
+- **Moving it:** Tab goes to the next such node in the order of the tree, and Shift+Tab to the one before, around the window. A press on such a node gives it the focus, and a press elsewhere changes nothing. `focus.set` takes a `window` and a `node`, or null for none. Focus on a node that is removed, disabled or no longer arranged goes to none when hud next arranges the window. A node inside a closed section or scrolled out of sight is still arranged, so it keeps the focus, and Tab moves the scrolls it is in just enough to show it.
+- **Showing it:** the `focused` state of styles ([§7.3](#73-styles)) applies to the node. When the focus was last moved with the keyboard and the window is active, hud also draws a ring around it in the colour of hud's other marks, 2 units wide and 1 unit outside its edge, so a keyboard user always sees it and a mouse user is not distracted by it.
+- **Using it:** Enter or Space on a focused button is a click, except while a press is held. A held key repeats as the system repeats it, so a held Enter or Space clicks again.
 
 **Text fields** need care because the user and the host can change the same text at once. hud owns the text while it is being edited, including cursor, selection, undo and IME composition. When the host sets the text, it includes the last window revision it saw ([§5.4](#54-state)), and hud rejects the update if the user has changed that field since. Keystrokes are never lost to a late reply.
 

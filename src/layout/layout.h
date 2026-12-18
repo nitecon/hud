@@ -5,8 +5,10 @@
    the sizes the user gives sections with their handles (architecture 7.7),
    under HUD_KEY_USER_SIZE and HUD_KEY_OPEN_USER_SIZE, and to keep how open
    a section showed when it is opened or closed (architecture 7.8), under
-   HUD_KEY_OPENING, and to keep a scroll's position within its range
-   (architecture 7.10), under HUD_KEY_SCROLL_X and HUD_KEY_SCROLL_Y. */
+   HUD_KEY_OPENING, to keep a scroll's position within its range
+   (architecture 7.10), under HUD_KEY_SCROLL_X and HUD_KEY_SCROLL_Y, and to
+   take a window's keyboard focus, under HUD_KEY_FOCUS, from a node that is
+   no longer placed or focusable (architecture 8.3). */
 #ifndef HUD_LAYOUT_H
 #define HUD_LAYOUT_H
 
@@ -58,7 +60,9 @@ void layout_free(hud_layout *layout); /* NULL is allowed */
    Every value a style can give is asked of style, the window's by
    style_window_type. Each node is placed with its radius, and the color
    its own node or style gives it, or else its parent's, the window's, or
-   PRIMITIVES_TEXT_COLOR.
+   PRIMITIVES_TEXT_COLOR, and whether it is focusable: as its focusable
+   says, or else its type, and not disabled. The window's focus, under
+   HUD_KEY_FOCUS, on a node not so placed becomes HUD_NO_HANDLE.
 
    The result does not include the window itself, and is valid until the
    next call. An invalid or empty window gives a count of 0. Text is
@@ -152,8 +156,11 @@ void layout_draw(const hud_layout *layout, const struct hud_store *store, const 
    highlight of a handle that is hovered or pressed, after the last node
    within its dock, so above both sides, and cut as the section is. The
    handle's state is any value under HUD_KEY_HANDLE_STATE. Before that, the
-   thumbs of the bars of the scrolls whose last node is `index`, the
-   innermost first, strongly while the bar's state has any value. */
+   ring of the node with the keyboard focus, after the last node within it,
+   while the focus was last moved by a key, under HUD_KEY_FOCUS_KEYBOARD, and
+   the window is active, under HUD_KEY_ACTIVE. Before that, the thumbs of the
+   bars of the scrolls whose last node is `index`, the innermost first,
+   strongly while the bar's state has any value. */
 void layout_draw_after(const hud_layout *layout, struct hud_paint *paint, size_t index);
 
 #endif

@@ -123,6 +123,10 @@ typedef struct {
 
 typedef struct {
     XLIB_EVENT_HEADER;
+    int mode, detail;
+} XFocusChangeEvent;
+typedef struct {
+    XLIB_EVENT_HEADER;
     Window configured;
     int x, y, width, height, border_width;
     Window above;
@@ -169,6 +173,7 @@ typedef union {
     XButtonEvent xbutton;
     XMotionEvent xmotion;
     XCrossingEvent xcrossing;
+    XFocusChangeEvent xfocus;
     XConfigureEvent xconfigure;
     XPropertyEvent xproperty;
     XSelectionEvent xselection;
@@ -195,6 +200,8 @@ enum {
     ButtonRelease = 5,
     MotionNotify = 6,
     LeaveNotify = 8,
+    FocusIn = 9,
+    FocusOut = 10,
     Expose = 12,
     UnmapNotify = 18,
     MapNotify = 19,
@@ -203,9 +210,12 @@ enum {
     SelectionRequest = 30,
     SelectionNotify = 31,
     ClientMessage = 33,
-    /* Crossing modes */
+    /* Crossing and focus modes, and focus details */
     NotifyNormal = 0,
     NotifyGrab = 1,
+    NotifyUngrab = 2,
+    NotifyInferior = 2,
+    NotifyPointer = 5,
     /* Predefined atoms */
     AnyPropertyType = 0,
     XA_ATOM = 4,
@@ -217,6 +227,10 @@ enum {
     ShiftMask = 1 << 0,
     ControlMask = 1 << 2,
     XK_Escape = 0xFF1B,
+    XK_Tab = 0xFF09,
+    XK_Return = 0xFF0D,
+    XK_KP_Enter = 0xFF8D,
+    XK_space = 0x0020,
     Button1 = 1,
     Button3 = 3,
     CurrentTime = 0,
@@ -241,6 +255,7 @@ enum {
     StructureNotifyMask = 1L << 17,
     SubstructureNotifyMask = 1L << 19,
     SubstructureRedirectMask = 1L << 20,
+    FocusChangeMask = 1L << 21,
     PropertyChangeMask = 1L << 22,
     CWBackPixmap = 1L << 0,
     CWBorderPixel = 1L << 3,

@@ -372,6 +372,16 @@ static void schedule(app *a, app_window *w, double now, double wake)
         a->platform->window_wake(w->hal, wake > now ? wake - now : 0);
 }
 
+/* Tells session where the pointer is over the window, and what is
+   topmost there in the placed list. */
+static void tell_pointer(app *a, const app_window *w, const hud_placed *placed, size_t count)
+{
+    bool over = w->pointer_in && w->width > 0 && w->pointer_x >= 0 && w->pointer_y >= 0 &&
+                w->pointer_x < (float)w->width / w->scale && w->pointer_y < (float)w->height / w->scale;
+    hud_handle node = over ? input_topmost(placed, count, w->pointer_x, w->pointer_y) : HUD_NO_HANDLE;
+    session_pointer(a->session, w->node, over, w->pointer_x, w->pointer_y, node);
+}
+
 /* Paints the window at the time: moves its sections on, and starts those
    that begin to open or close. */
 static const char *paint(app *a, app_window *w, double time)
@@ -389,6 +399,8 @@ static const char *paint(app *a, app_window *w, double time)
         if (start_moves(a, w, placed, time))
             a->platform->window_repaint(w->hal);
         error = send_resized(a, w, placed, count);
+        /* What is under the pointer may have moved. */
+        tell_pointer(a, w, placed, count);
     }
     /* What changed while painting is shown, so it asks for no other paint. */
     w->revision = store_revision(a->store, w->node);
@@ -701,6 +713,20 @@ static const char *escape(app *a, app_window *w)
     return NULL;
 }
 
+/* Tab moves the window's keyboard focus, and Enter or Space clicks the
+   button that has it (architecture 8.3). */
+static const char *key_event(app *a, app_window *w, const hal_event *event)
+{
+    size_t count;
+    const hud_placed *placed =
+        layout_arrange(a->layout, a->store, a->style, a->text, a->images, w->scale, w->node, false, &count);
+    if (event->key == HAL_KEY_TAB) {
+        input_tab(a->store, placed, count, w->node, event->shift);
+        return NULL;
+    }
+    return app_send(a, session_click(a->session, input_activate(a->store, placed, count, w->node)));
+}
+
 static const char *window_event(app *a, const hal_event *event)
 {
     app_window *w = app_find(a, event->window);
@@ -725,6 +751,11 @@ static const char *window_event(app *a, const hal_event *event)
         return app_send(a, session_close_requested(a->session, w->node));
     case HAL_ESCAPE:
         return escape(a, w);
+    case HAL_KEY:
+        return key_event(a, w, event);
+    case HAL_ACTIVE:
+        store_set(a->store, w->node, HUD_KEY_ACTIVE, hud_bool(event->active));
+        return NULL;
     case HAL_POINTER_MOVE:
     case HAL_POINTER_LEAVE:
     case HAL_POINTER_DOWN:
@@ -739,6 +770,15 @@ static const char *window_event(app *a, const hal_event *event)
         const char *error = drag                          ? drag_event(a, w, event)
                             : event->type == HAL_SCROLL ? scroll_event(a, w, event)
                                                         : pointer_event(a, w, event);
+        if (!drag && event->type != HAL_CAPTURE_LOST) {
+            w->pointer_in = event->type != HAL_POINTER_LEAVE;
+            w->pointer_x = event->x;
+            w->pointer_y = event->y;
+            size_t count;
+            const hud_placed *placed =
+                layout_arrange(a->layout, a->store, a->style, a->text, a->images, w->scale, w->node, false, &count);
+            tell_pointer(a, w, placed, count);
+        }
         if (!error)
             error = decide_hover(a, w, event->time, &wake);
         schedule(a, w, event->time, wake);
@@ -772,6 +812,8 @@ static void on_event(void *context, const hal_event *event)
         app_restyle(a);
     } else
         a->error = window_event(a, event);
+    if (!a->error)
+        a->error = app_send_contexts(a);
 
     if (!a->error && event->type != HAL_INPUT_ENDED)
         a->error = update_windows(a);

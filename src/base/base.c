@@ -47,6 +47,11 @@ hud_value hud_string(hud_str value)
     return (hud_value){.type = HUD_VALUE_STRING, .as.string = value};
 }
 
+hud_value hud_handle_value(hud_handle value)
+{
+    return (hud_value){.type = HUD_VALUE_HANDLE, .as.handle = value};
+}
+
 bool hud_value_equal(hud_value a, hud_value b)
 {
     if (a.type != b.type)
@@ -57,6 +62,7 @@ bool hud_value_equal(hud_value a, hud_value b)
     case HUD_VALUE_BOOL:   return a.as.boolean == b.as.boolean;
     case HUD_VALUE_NUMBER: return a.as.number == b.as.number;
     case HUD_VALUE_STRING: return hud_str_equal(a.as.string, b.as.string);
+    case HUD_VALUE_HANDLE: return hud_handle_equal(a.as.handle, b.as.handle);
     }
     return false;
 }
@@ -69,6 +75,7 @@ static const hud_property common_properties[] = {
     {HUD_STR("margin"), HUD_KEY_MARGIN, HUD_PROPERTY_SIZE},
     {HUD_STR("opacity"), HUD_KEY_OPACITY, HUD_PROPERTY_OPACITY},
     {HUD_STR("style"), HUD_KEY_STYLE, HUD_PROPERTY_STYLE},
+    {HUD_STR("focusable"), HUD_KEY_FOCUSABLE, HUD_PROPERTY_BOOL},
     {HUD_STR("drag"), HUD_KEY_DRAG, HUD_PROPERTY_KIND},
     {HUD_STR("drop"), HUD_KEY_DROP, HUD_PROPERTY_KINDS},
     {HUD_STR("drag_label"), HUD_KEY_DRAG_LABEL, HUD_PROPERTY_STRING},

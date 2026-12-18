@@ -29,6 +29,9 @@ static const hud_type *const types[] = {
 #define THUMB_STRONG_ALPHA 0.7f
 /* A drop target's outline, and the line where a drop between children lands. */
 #define DROP_MARK 2
+/* The focus ring's width, and how far outside the node it starts. */
+#define FOCUS_RING 2
+#define FOCUS_GAP 1
 /* A drag's label: a raised box below and right of the pointer. */
 #define LABEL_AT_X 12
 #define LABEL_AT_Y 20
@@ -305,6 +308,15 @@ void primitives_draw_drop_target(hud_paint *paint, const hud_placed *placed, siz
 {
     paint_node(paint, placed, index);
     paint_outline(paint, placed[index].rect, placed[index].radius, DROP_MARK, HIGHLIGHT_COLOR);
+}
+
+void primitives_draw_focus_ring(hud_paint *paint, const hud_placed *placed, size_t index)
+{
+    hud_rect r = placed[index].rect;
+    float out = FOCUS_GAP + FOCUS_RING;
+    paint_node(paint, placed, index);
+    paint_outline(paint, (hud_rect){r.x - out, r.y - out, r.width + 2 * out, r.height + 2 * out},
+                  placed[index].radius + out, FOCUS_RING, HIGHLIGHT_COLOR);
 }
 
 void primitives_draw_thumb(hud_paint *paint, const hud_placed *placed, size_t index, hud_rect rect, bool strong)

@@ -160,6 +160,23 @@ static NSPoint location(HudView *view, NSEvent *event)
     return [view convertPoint:event.locationInWindow fromView:nil];
 }
 
+/* Delivers a key, or whether the window is active, now, or later if that
+   would be inside a call. */
+static void notify_other(HudView *view, hal_event event)
+{
+    if (!view->open)
+        return;
+    if (platform.busy) {
+        later(^{
+            notify_other(view, event);
+        });
+        return;
+    }
+    event.window = view->node;
+    event.time = NSProcessInfo.processInfo.systemUptime;
+    deliver(event);
+}
+
 static void pointer(HudView *view, hal_event_type type, NSEvent *event)
 {
     notify(view, type, location(view, event), event.timestamp,
@@ -315,18 +332,34 @@ static void double_click(NSWindow *window)
     [self addCursorRect:self.visibleRect cursor:cursor_for(cursor)];
 }
 
-/* So that it receives Escape. */
+/* So that it receives keys. */
 - (BOOL)acceptsFirstResponder
 {
     return YES;
 }
 
+/* Keys it reports are not passed on, so Tab does not move AppKit's own
+   focus and nothing beeps. */
 - (void)keyDown:(NSEvent *)event
 {
-    if (event.keyCode == 53) /* kVK_Escape */
+    bool shift = (event.modifierFlags & NSEventModifierFlagShift) != 0;
+    switch (event.keyCode) {
+    case 53: /* kVK_Escape */
         notify(self, HAL_ESCAPE, NSZeroPoint, 0, false);
-    else
+        break;
+    case 48: /* kVK_Tab */
+        notify_other(self, (hal_event){.type = HAL_KEY, .key = HAL_KEY_TAB, .shift = shift});
+        break;
+    case 36: /* kVK_Return */
+    case 76: /* kVK_ANSI_KeypadEnter */
+        notify_other(self, (hal_event){.type = HAL_KEY, .key = HAL_KEY_ENTER, .shift = shift});
+        break;
+    case 49: /* kVK_Space */
+        notify_other(self, (hal_event){.type = HAL_KEY, .key = HAL_KEY_SPACE, .shift = shift});
+        break;
+    default:
         [super keyDown:event];
+    }
 }
 
 /* Only the content's answers move the window, also where it lies under the
@@ -403,7 +436,13 @@ static void double_click(NSWindow *window)
     pointer(self, HAL_POINTER_UP, event);
 }
 
-/* As when another application takes over during a press. */
+- (void)windowDidBecomeKey:(NSNotification *)notification
+{
+    (void)notification;
+    notify_other(self, (hal_event){.type = HAL_ACTIVE, .active = true});
+}
+
+/* A press ends, as when another application takes over during it. */
 - (void)windowDidResignKey:(NSNotification *)notification
 {
     (void)notification;
@@ -411,6 +450,7 @@ static void double_click(NSWindow *window)
         pressed = false;
         notify(self, HAL_CAPTURE_LOST, NSZeroPoint, 0, false);
     }
+    notify_other(self, (hal_event){.type = HAL_ACTIVE, .active = false});
 }
 
 /* Being zoomed can change without the size changing. */

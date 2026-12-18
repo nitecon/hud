@@ -82,7 +82,8 @@ static void test_conversation(void)
               "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'row'}}}\n"
               "{'jsonrpc':'2.0','id':4,'method':'state.get','params':{'window':'main'}}\n",
               INIT_REPLY OPEN_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':5}}\n"
-              "{'jsonrpc':'2.0','id':4,'result':{'revision':5,'window':{'width':480,'height':320}}}\n");
+              "{'jsonrpc':'2.0','id':4,'result':{'revision':5,'window':{'width':480,'height':320},"
+              "'context':{'active':false,'focus':null,'pointer':null}}}\n");
 }
 
 static void test_headless_resized(void)
@@ -263,7 +264,8 @@ static void test_snapshot(void)
     next = output + strlen(INIT_REPLY) + strlen("{'jsonrpc':'2.0','id':2,'result':{'revision':4}}\n");
     next = check_snapshot(next, "{'jsonrpc':'2.0','id':3,'result':{'revision':4,'width':8,'height':5,'png':'", pixels,
                           8, 5, false);
-    char want[MAX_TEXT] = "{'jsonrpc':'2.0','id':4,'result':{'revision':4,'window':{'width':5,'height':3}}}\n";
+    char want[MAX_TEXT] = "{'jsonrpc':'2.0','id':4,'result':{'revision':4,'window':{'width':5,'height':3},"
+                          "'context':{'active':false,'focus':null,'pointer':null}}}\n";
     unquote(want);
     CHECK(strcmp(next, want) == 0);
 
@@ -364,6 +366,9 @@ typedef struct {
     bool own;          /* drag events */
     bool failed;       /* HAL_INPUT_ENDED */
     bool dark;         /* HAL_THEME_CHANGED: what dark answers from then on */
+    hal_key key;       /* HAL_KEY, with shift */
+    bool shift;
+    bool active;       /* HAL_ACTIVE */
     bool hit;          /* instead of an event, asks hit at x, y and checks it gives part */
     hal_part part;
     const char *paths[4]; /* HAL_DRAG_DROP of files, up to the first NULL */
@@ -420,7 +425,8 @@ static bool fake_run(FILE *in, hal_handler handler, hal_hit hit, void *context)
         }
         hal_event e = {.type = s->type, .failed = s->failed, .width = s->width, .height = s->height,
                        .scale = s->scale, .maximized = s->maximized, .x = s->x, .y = s->y, .dx = s->dx, .dy = s->dy, .time = s->time,
-                       .copy = s->copy, .own = s->own, .paths = paths, .path_count = path_count};
+                       .copy = s->copy, .own = s->own, .paths = paths, .path_count = path_count,
+                       .key = s->key, .shift = s->shift, .active = s->active};
         if (s->type == HAL_INPUT) {
             snprintf(text, sizeof text, "%s", s->input);
             unquote(text);
@@ -601,6 +607,9 @@ static int run_script(int at, const step *steps, size_t count, const char *want)
                     "'children':[{'type':'button','id':'ok','on':['click'],'width':100,'height':50,'background':'#FF0000'}]}}}\n"
 #define BUTTON_VIEW_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':11}}\n"
 #define STATE(id) "{'jsonrpc':'2.0','id':" #id ",'method':'state.get','params':{'window':'main'}}\n"
+/* The context in a state.get reply when nothing has the focus, the window is
+   not active and the pointer is not over it. */
+#define NO_CONTEXT "'context':{'active':false,'focus':null,'pointer':null}"
 
 
 /* A scroll filling the window, holding five buttons 100 high, so its
@@ -627,7 +636,8 @@ static void test_platform_scroll(void)
     };
     CHECK(RUN_SCRIPT(steps, INIT_REPLY OPEN_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':15}}\n"
                      "{'jsonrpc':'2.0','id':4,'result':{'revision':19,'window':{'width':480,'height':320},"
-                     "'nodes':{'s':{'scroll':{'x':0,'y':120}}}}}\n") == 0);
+                     "'nodes':{'s':{'scroll':{'x':0,'y':120}}},"
+                     "'context':{'active':false,'focus':null,'pointer':{'node':'s','path':['s'],'x':50,'y':50}}}}\n") == 0);
     hal_window *w = &fake_windows[0];
     int repaints = w->repaints;
     /* The second button has come under the pointer, and is hovered:
@@ -656,8 +666,8 @@ static void test_platform_window(void)
         INPUT(STATE(7)), /* after the end, ignored */
     };
     const char *want = INIT_REPLY OPEN_REPLY BUTTON_VIEW_REPLY
-        "{'jsonrpc':'2.0','id':4,'result':{'revision':11,'window':{'width':480,'height':320}}}\n"
-        "{'jsonrpc':'2.0','id':5,'result':{'revision':13,'window':{'width':800,'height':400}}}\n";
+        "{'jsonrpc':'2.0','id':4,'result':{'revision':11,'window':{'width':480,'height':320}," NO_CONTEXT "}}\n"
+        "{'jsonrpc':'2.0','id':5,'result':{'revision':13,'window':{'width':800,'height':400}," NO_CONTEXT "}}\n";
     CHECK(run_fake(steps, sizeof steps / sizeof *steps) == 0);
     char expected[MAX_TEXT];
     snprintf(expected, sizeof expected, "%s", want);
@@ -704,12 +714,106 @@ static void test_platform_click(void)
         ENDED,
     };
     int code = RUN_SCRIPT(steps, INIT_REPLY OPEN_REPLY BUTTON_VIEW_REPLY
-                          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':14,'node':'ok','type':'click'}}\n"
-                          "{'jsonrpc':'2.0','id':4,'result':{'revision':24}}\n"
-                          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':24,'type':'close_requested'}}\n");
+                          /* The press also gave the button the focus, which goes
+                             when the button does. */
+                          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':15,'node':'ok','type':'click'}}\n"
+                          "{'jsonrpc':'2.0','id':4,'result':{'revision':25}}\n"
+                          "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':26,'type':'close_requested'}}\n");
     CHECK(code == 0 && stopped);
     /* hud did not close the window when asked, only when the input ended. */
     CHECK(!fake_windows[0].open && fake_windows[0].closed_at == (int)(sizeof steps / sizeof *steps) - 1);
+}
+
+/* Two 100 x 50 buttons, "a" and "b" 20 apart, in a window that asks for
+   context_changed. */
+#define KEY_OPEN "{'jsonrpc':'2.0','id':2,'method':'window.open','params':{'window':'main','title':'M','width':480,'height':320," \
+                 "'events':['context_changed']}}\n"
+#define KEY_VIEW "{'jsonrpc':'2.0','id':3,'method':'view.set','params':{'window':'main','root':{'type':'row','padding':0," \
+                 "'gap':20,'children':[{'type':'button','id':'a','on':['click'],'width':100,'height':50}," \
+                 "{'type':'button','id':'b','on':['click'],'width':100,'height':50}]}}}\n"
+#define KEY(k, back) {.type = HAL_KEY, .window = 0, .key = k, .shift = back}
+#define ACTIVE(is) {.type = HAL_ACTIVE, .window = 0, .active = is}
+#define CONTEXT(rev, active, focus, pointer) "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':" #rev \
+    ",'type':'context_changed','active':" active ",'focus':" focus ",'pointer':" pointer "}}\n"
+#define FOCUS_A "{'node':'a','path':['a']}"
+#define FOCUS_B "{'node':'b','path':['b']}"
+
+/* Tab, Shift+Tab, Enter and Space, the window becoming active, and the
+   pointer, as the host sees them. */
+static void test_platform_keys(void)
+{
+    static const step steps[] = {
+        INPUT(INIT KEY_OPEN KEY_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        ON(HAL_PAINT, 0),
+        ACTIVE(true),
+        KEY(HAL_KEY_TAB, false),
+        KEY(HAL_KEY_TAB, false),
+        KEY(HAL_KEY_TAB, true),
+        KEY(HAL_KEY_ENTER, false),
+        KEY(HAL_KEY_SPACE, false),
+        /* Across two named nodes, and within one. */
+        AT(HAL_POINTER_MOVE, 0, 10, 10),
+        AT(HAL_POINTER_MOVE, 0, 20, 20),
+        AT(HAL_POINTER_MOVE, 0, 150, 10),
+        /* Enter while a press is held does nothing. */
+        AT(HAL_POINTER_DOWN, 0, 150, 10),
+        KEY(HAL_KEY_ENTER, false),
+        AT(HAL_POINTER_UP, 0, 150, 10),
+        ACTIVE(false),
+        INPUT(STATE(4)),
+        ENDED,
+    };
+#define CLICKED(rev, id) "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':" #rev ",'node':'" id "','type':'click'}}\n"
+    CHECK(RUN_SCRIPT(steps, INIT_REPLY "{'jsonrpc':'2.0','id':2,'result':{'revision':5}}\n"
+                     "{'jsonrpc':'2.0','id':3,'result':{'revision':16}}\n"
+                     CONTEXT(17, "true", "null", "null")
+                     CONTEXT(19, "true", FOCUS_A, "null")
+                     CONTEXT(20, "true", FOCUS_B, "null")
+                     CONTEXT(21, "true", FOCUS_A, "null")
+                     CLICKED(21, "a") CLICKED(21, "a")
+                     CONTEXT(22, "true", FOCUS_A, FOCUS_A)
+                     CONTEXT(24, "true", FOCUS_A, FOCUS_B)
+                     /* The press gives b the focus; the click is its release. */
+                     CONTEXT(27, "true", FOCUS_B, FOCUS_B)
+                     CLICKED(28, "b")
+                     CONTEXT(29, "false", FOCUS_B, FOCUS_B)
+                     "{'jsonrpc':'2.0','id':4,'result':{'revision':29,'window':{'width':480,'height':320},"
+                     "'context':{'active':false,'focus':" FOCUS_B ",'pointer':{'node':'b','path':['b'],'x':150,'y':10}}}}\n") == 0);
+#undef CLICKED
+}
+
+/* Tab draws the window once more, with the ring around the focus only
+   while the window is active. */
+static void test_platform_ring(void)
+{
+    step steps[] = {
+        INPUT(INIT KEY_OPEN KEY_VIEW),
+        {.type = HAL_RESIZED, .window = 0, .width = 480, .height = 320, .scale = 1},
+        ON(HAL_PAINT, 0),
+        ACTIVE(true),
+        ON(HAL_PAINT, 0),
+        KEY(HAL_KEY_TAB, false),
+        ON(HAL_PAINT, 0),
+        ENDED,
+    };
+    enum { STEPS = sizeof steps / sizeof *steps };
+    /* Without the Tab, and the paint after it. */
+    steps[5] = (step)ENDED;
+    CHECK(run_fake(steps, 6) == 0);
+    int repaints = fake_windows[0].repaints;
+    CHECK(fake_windows[0].image[35 * 480 + 112] == 0xFFFFFFFF);
+    steps[5] = (step)KEY(HAL_KEY_TAB, false);
+    CHECK(run_fake(steps, STEPS) == 0);
+    CHECK(fake_windows[0].repaints == repaints + 1);
+    /* a reaches x 110, inside the window's padding of 10: the ring is 1
+       unit outside it, 2 wide, at x 111 and 112. */
+    CHECK(fake_windows[0].image[35 * 480 + 112] != 0xFFFFFFFF);
+    CHECK(fake_windows[0].image[35 * 480 + 115] == 0xFFFFFFFF);
+    /* Not while inactive. */
+    steps[3] = (step)ACTIVE(false);
+    CHECK(run_fake(steps, STEPS) == 0);
+    CHECK(fake_windows[0].image[35 * 480 + 112] == 0xFFFFFFFF);
 }
 
 /* A button "ok" whose label is a text node, at the left of a row. */
@@ -736,9 +840,9 @@ static void test_platform_label(void)
         ENDED,
     };
     CHECK(RUN_SCRIPT(steps, INIT_REPLY OPEN_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':12}}\n"
-                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':15,'node':'ok','type':'click'}}\n"
-                            "{'jsonrpc':'2.0','id':4,'result':{'revision':17}}\n"
-                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':20,'node':'ok','type':'click'}}\n") == 0);
+                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':16,'node':'ok','type':'click'}}\n"
+                            "{'jsonrpc':'2.0','id':4,'result':{'revision':18}}\n"
+                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':21,'node':'ok','type':'click'}}\n") == 0);
 
     /* The label is drawn in the window, in white on the blue button: the
        middle row has pixels of both, and some between them. */
@@ -811,11 +915,11 @@ static void test_platform_depth(void)
         ENDED,
     };
     CHECK(RUN_SCRIPT(steps, INIT_REPLY OPEN_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':15}}\n"
-                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':20,'node':'a','type':'click'}}\n"
-                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':22,'node':'a','type':'click'}}\n"
-                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':26,'node':'b','type':'click'}}\n"
-                            "{'jsonrpc':'2.0','id':4,'result':{'revision':28}}\n"
-                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':31,'node':'b','type':'click'}}\n") == 0);
+                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':21,'node':'a','type':'click'}}\n"
+                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':23,'node':'a','type':'click'}}\n"
+                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':28,'node':'b','type':'click'}}\n"
+                            "{'jsonrpc':'2.0','id':4,'result':{'revision':30}}\n"
+                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':33,'node':'b','type':'click'}}\n") == 0);
 }
 
 /* A window without a title bar: a header that moves it, with a heading that
@@ -1005,8 +1109,9 @@ static void test_platform_handle(void)
                             RESIZED(23, "side", 200, 320, true) RESIZED(23, "body", 279, 320, true)
                             RESIZED(24, "side", 200, 320, false) RESIZED(24, "body", 279, 320, false)
                             "{'jsonrpc':'2.0','id':4,'result':{'revision':24,'window':{'width':480,'height':320},"
-                            "'nodes':{'side':{'size':200}}}}\n"
-                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':27,'node':'ok','type':'click'}}\n") == 0);
+                            "'nodes':{'side':{'size':200}},"
+                            "'context':{'active':false,'focus':null,'pointer':{'node':'ok','path':['ok','body'],'x':230,'y':20}}}}\n"
+                            "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':28,'node':'ok','type':'click'}}\n") == 0);
     /* The cursor showed the handle from hovering it until the release. */
     hal_window *w = &fake_windows[0];
     CHECK(w->cursors == 2 && w->cursor == HAL_CURSOR_ARROW && w->presents == 6 && w->wakes == 0);
@@ -1047,12 +1152,16 @@ static void test_platform_handle(void)
     };
     CHECK(RUN_SCRIPT(twice, INIT_REPLY OPEN_REPLY "{'jsonrpc':'2.0','id':3,'result':{'revision':18}}\n"
                             "{'jsonrpc':'2.0','id':4,'result':{'revision':22,'window':{'width':480,'height':320},"
-                            "'nodes':{'side':{'size':120}}}}\n"
-                            "{'jsonrpc':'2.0','id':5,'result':{'revision':28,'window':{'width':480,'height':320}}}\n"
+                            "'nodes':{'side':{'size':120}},"
+                            "'context':{'active':false,'focus':null,'pointer':{'node':'body','path':['body'],'x':140,'y':100}}}}\n"
+                            "{'jsonrpc':'2.0','id':5,'result':{'revision':28,'window':{'width':480,'height':320},"
+                            "'context':{'active':false,'focus':null,'pointer':{'node':'body','path':['body'],'x':150,'y':100}}}}\n"
                             "{'jsonrpc':'2.0','id':6,'result':{'revision':35,'window':{'width':480,'height':320},"
-                            "'nodes':{'side':{'size':115}}}}\n"
+                            "'nodes':{'side':{'size':115}},"
+                            "'context':{'active':false,'focus':null,'pointer':{'node':'body','path':['body'],'x':116,'y':100}}}}\n"
                             "{'jsonrpc':'2.0','id':7,'result':{'revision':39,'window':{'width':480,'height':320},"
-                            "'nodes':{'side':{'size':115}}}}\n") == 0);
+                            "'nodes':{'side':{'size':115}},"
+                            "'context':{'active':false,'focus':null,'pointer':{'node':null,'path':[],'x':115.5,'y':100}}}}\n") == 0);
     CHECK(fake_windows[0].cursor == HAL_CURSOR_RESIZE_X);
 }
 
@@ -1217,12 +1326,12 @@ static void test_platform_drop(void)
         ENDED,
     };
     CHECK(RUN_SCRIPT(cancels, INIT_REPLY DND_REPLY
-                     "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':80,'node':'btn','type':'click'}}\n"
-                     "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':82,'node':'btn','type':'click'}}\n"
-                     DROP(84, "bin", "btn", MOVED)
-                     "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':87,'node':'btn','type':'click'}}\n"
-                     "{'jsonrpc':'2.0','id':4,'result':{'revision':89}}\n{'jsonrpc':'2.0','id':5,'result':{'revision':90}}\n"
-                     "{'jsonrpc':'2.0','id':3,'result':{'revision':163}}\n" DROP(163, "bin", "a", MOVED)
+                     "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':81,'node':'btn','type':'click'}}\n"
+                     "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':83,'node':'btn','type':'click'}}\n"
+                     DROP(85, "bin", "btn", MOVED)
+                     "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':88,'node':'btn','type':'click'}}\n"
+                     "{'jsonrpc':'2.0','id':4,'result':{'revision':90}}\n{'jsonrpc':'2.0','id':5,'result':{'revision':91}}\n"
+                     "{'jsonrpc':'2.0','id':3,'result':{'revision':164}}\n" DROP(165, "bin", "a", MOVED)
                      "{'jsonrpc':'2.0','id':6,'result':{}}\n") == 0);
 }
 
@@ -1690,10 +1799,12 @@ static void test_platform_handle_escape(void)
                             "{'jsonrpc':'2.0','id':9,'result':{'revision':20}}\n"
                             RESIZED(23, "side", 150, 320, true) RESIZED(23, "body", 329, 320, true)
                             RESIZED(25, "side", 100, 320, false) RESIZED(25, "body", 379, 320, false)
-                            "{'jsonrpc':'2.0','id':4,'result':{'revision':25,'window':{'width':480,'height':320}}}\n"
+                            "{'jsonrpc':'2.0','id':4,'result':{'revision':25,'window':{'width':480,'height':320},"
+                            "'context':{'active':false,'focus':null,'pointer':{'node':'body','path':['body'],'x':171.5,'y':100}}}}\n"
                             RESIZED(33, "side", 120, 320, false) RESIZED(33, "body", 359, 320, false)
                             "{'jsonrpc':'2.0','id':5,'result':{'revision':33,'window':{'width':480,'height':320},"
-                            "'nodes':{'side':{'size':120}}}}\n") == 0);
+                            "'nodes':{'side':{'size':120}},"
+                            "'context':{'active':false,'focus':null,'pointer':{'node':'body','path':['body'],'x':171.5,'y':100}}}}\n") == 0);
     CHECK(fake_windows[0].cursor == HAL_CURSOR_ARROW);
 }
 
@@ -1873,7 +1984,8 @@ static void test_platform_open_hover(void)
     CHECK(RUN_OPEN(steps, OPEN_REPLIES OPENED("rail", "true") SIZED("rail", 145, MOVING) SIZED("rail", 160, MOVING)
                               OPENED("rail", "false") SIZED("rail", 55, MOVING) SIZED("rail", 40, MOVING)
                               "{'jsonrpc':'2.0','id':4,'result':{'revision':X,'window':{'width':480,'height':320},"
-                              "'nodes':{'rail':{'open':false}}}}\n") == 0);
+                              "'nodes':{'rail':{'open':false}},"
+                              "'context':{'active':false,'focus':null,'pointer':{'node':'body','path':['body'],'x':300,'y':100}}}}\n") == 0);
     hal_window *w = &fake_windows[0];
     CHECK(w->wakes == 10 && w->wake == 0.25);
 
@@ -2006,10 +2118,12 @@ static void test_platform_open_overlay(void)
                               PATCHED(6)
                               SIZED("over", 220, HELD) SIZED("over", 200, MOVING)
                               "{'jsonrpc':'2.0','id':7,'result':{'revision':X,'window':{'width':480,'height':320},"
-                              "'nodes':{'rail':{'open':true},'over':{'open':true}}}}\n"
+                              "'nodes':{'rail':{'open':true},'over':{'open':true}},"
+                              "'context':{'active':false,'focus':{'node':'ok','path':['ok','body']},'pointer':{'node':'body','path':['body'],'x':259.5,'y':100}}}}\n"
                               SIZED("over", 240, MOVING)
                               "{'jsonrpc':'2.0','id':8,'result':{'revision':X,'window':{'width':480,'height':320},"
-                              "'nodes':{'rail':{'open':true},'over':{'size':240,'open':true}}}}\n"
+                              "'nodes':{'rail':{'open':true},'over':{'size':240,'open':true}},"
+                              "'context':{'active':false,'focus':{'node':'ok','path':['ok','body']},'pointer':{'node':'body','path':['body'],'x':239.5,'y':100}}}}\n"
                               SIZED("over", 200, MOVING) OPENED("over", "false") SIZED("over", 40, MOVING)) == 0);
     CHECK(fake_windows[0].cursor == HAL_CURSOR_ARROW);
 }
@@ -2312,6 +2426,8 @@ int main(void)
     test_platform_window();
     test_platform_scroll();
     test_platform_click();
+    test_platform_keys();
+    test_platform_ring();
     test_platform_label();
     test_platform_button_states();
     test_platform_depth();

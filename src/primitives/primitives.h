@@ -93,6 +93,12 @@ void primitives_draw_drop_line(struct hud_paint *paint, const hud_placed *placed
    accent color, cut as the node is. */
 void primitives_draw_drop_target(struct hud_paint *paint, const hud_placed *placed, size_t index);
 
+/* Draws the ring around node `index` of the placed list that has the
+   keyboard focus (architecture 8.3): 2 units wide, 1 unit outside its
+   rectangle, following its radius, in the color of
+   primitives_draw_highlight, cut as the node is. */
+void primitives_draw_focus_ring(struct hud_paint *paint, const hud_placed *placed, size_t index);
+
 /* Draws the thumb of a scroll's bar (architecture 7.10) filling the
    rectangle, with fully rounded ends, in the placed color of node `index`
    of the placed list at 40% of its alpha, or 70% if strong, while the bar

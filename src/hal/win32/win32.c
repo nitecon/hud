@@ -16,7 +16,8 @@
 /* Messages of our own. WM_HUD_LATER carries an event that arrived while the
    handler or a table function was running: the event type, with LATER_COPY
    if the copy key was held, and the pointer position in pixels as for
-   WM_MOUSEMOVE. WM_HUD_FRAME comes once the display has shown a frame.
+   WM_MOUSEMOVE, or what send takes for a key or the window's being active.
+   WM_HUD_FRAME comes once the display has shown a frame.
    WM_HUD_PAINT asks a transparent window for a paint, as it gets no useful
    WM_PAINT. WM_HUD_DRAG runs the drag that drag_start handed over.
    WM_HUD_THEME delivers HAL_THEME_CHANGED. */
@@ -97,7 +98,8 @@ static void deliver(hal_event event)
 
 /* Delivers a window event now, or later if that would be inside a call. For
    pointer events, lparam holds the position in pixels, and copy whether the
-   copy key, Ctrl, was held. */
+   copy key, Ctrl, was held. For HAL_KEY, it holds the key and whether Shift
+   was held, as MAKELPARAM puts them, and for HAL_ACTIVE whether it is. */
 static void send(hal_window *w, hal_event_type type, LPARAM lparam, bool copy)
 {
     if (platform.busy) {
@@ -120,6 +122,9 @@ static void send(hal_window *w, hal_event_type type, LPARAM lparam, bool copy)
     /* The middle of the pixel. */
     event.x = ((float)GET_X_LPARAM(lparam) + 0.5f) / w->scale;
     event.y = ((float)GET_Y_LPARAM(lparam) + 0.5f) / w->scale;
+    event.key = (hal_key)LOWORD(lparam);
+    event.shift = HIWORD(lparam) != 0;
+    event.active = lparam != 0;
     deliver(event);
 }
 
@@ -645,10 +650,24 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
             send(w, HAL_CAPTURE_LOST, 0, false);
         }
         return 0;
-    case WM_KEYDOWN:
-        if (wparam != VK_ESCAPE)
+    case WM_KEYDOWN: {
+        if (wparam == VK_ESCAPE) {
+            send(w, HAL_ESCAPE, 0, false);
+            return 0;
+        }
+        /* VK_RETURN is also the keypad's Enter. */
+        int key = wparam == VK_TAB      ? HAL_KEY_TAB
+                  : wparam == VK_RETURN ? HAL_KEY_ENTER
+                  : wparam == VK_SPACE  ? HAL_KEY_SPACE
+                                        : -1;
+        if (key < 0)
             break;
-        send(w, HAL_ESCAPE, 0, false);
+        send(w, HAL_KEY, MAKELPARAM(key, GetKeyState(VK_SHIFT) < 0), false);
+        return 0;
+    }
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+        send(w, HAL_ACTIVE, message == WM_SETFOCUS, false);
         return 0;
     case WM_CLOSE:
         send(w, HAL_CLOSE_REQUESTED, 0, false); /* the host decides */

@@ -130,6 +130,9 @@ struct hud_layout {
        NO_PARENT for none. */
     size_t highlight, highlight_after;
     hud_rect highlight_line;
+    /* The node with the focus ring, drawn after the node at ring_after, or
+       NO_PARENT for none. */
+    size_t ring, ring_after;
     /* For putting the list in drawing order, when anything is raised. */
     item *spare_items;
     hud_placed *spare_placed;
@@ -356,6 +359,10 @@ static void add(hud_layout *layout, const hud_store *store, const hud_style *sty
     placed->clip = HUD_NO_CLIP;
     placed->range[0] = placed->range[1] = 0;
     placed->radius = styled(style, store, type, node, HUD_KEY_RADIUS, 0);
+    const hud_value *focusable = store_get(store, node, HUD_KEY_FOCUSABLE);
+    placed->focusable = focusable && focusable->type == HUD_VALUE_BOOL ? focusable->as.boolean
+                                                                       : type && type->focusable;
+    placed->focusable = placed->focusable && !is_true(store, node, HUD_KEY_DISABLED);
     /* Its own color, or the one passed down to its parent. */
     hud_value color = type ? style_get(style, store, type, node, HUD_KEY_COLOR) : hud_none();
     placed->color = color.type == HUD_VALUE_NUMBER ? (uint32_t)color.as.number
@@ -907,6 +914,29 @@ static void find_highlight(hud_layout *layout, size_t count)
     }
 }
 
+/* Drops the window's keyboard focus from a node that is no longer placed or
+   can no longer have it, and finds the node with the focus ring: the focus,
+   while it was last moved by a key and the window is active. The ring is
+   drawn after the last node within it. */
+static void keep_focus(hud_layout *layout, hud_store *store, hud_handle window, size_t count)
+{
+    layout->ring = layout->ring_after = NO_PARENT;
+    const hud_value *focus = store_get(store, window, HUD_KEY_FOCUS);
+    if (!focus || focus->type != HUD_VALUE_HANDLE || hud_handle_equal(focus->as.handle, HUD_NO_HANDLE))
+        return;
+    size_t i = 0;
+    while (i < count && !hud_handle_equal(layout->placed[i].node, focus->as.handle))
+        i++;
+    if (i == count || !layout->placed[i].focusable) {
+        store_set(store, window, HUD_KEY_FOCUS, hud_handle_value(HUD_NO_HANDLE));
+        return;
+    }
+    if (is_true(store, window, HUD_KEY_FOCUS_KEYBOARD) && is_true(store, window, HUD_KEY_ACTIVE)) {
+        layout->ring = i;
+        layout->ring_after = i + layout->items[i].nodes - 1;
+    }
+}
+
 /* Lists the sections that open. */
 static void find_openings(hud_layout *layout, size_t count)
 {
@@ -968,6 +998,7 @@ const hud_placed *layout_arrange(hud_layout *layout, hud_store *store, const hud
     if (layout->raised)
         order_by_elevation(layout, *count);
     find_highlight(layout, *count);
+    keep_focus(layout, store, window, *count);
     find_openings(layout, *count);
     return layout->placed;
 }
@@ -1092,6 +1123,8 @@ void layout_draw_after(const hud_layout *layout, struct hud_paint *paint, size_t
             primitives_draw_thumb(paint, layout->placed, k, thumb, layout->items[k].lit[a]);
         }
     }
+    if (index == layout->ring_after && index < layout->count)
+        primitives_draw_focus_ring(paint, layout->placed, layout->ring);
     if (index == layout->highlight_after && index < layout->count)
         primitives_draw_highlight(paint, layout->placed, layout->highlight, layout->highlight_line);
 }

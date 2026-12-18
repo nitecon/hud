@@ -140,7 +140,7 @@ static hud_placed place(hud_handle node, hud_rect rect)
 {
     const hud_value *radius = store_get(s, node, HUD_KEY_RADIUS), *color = store_get(s, node, HUD_KEY_COLOR);
     return (hud_placed){node, rect, HUD_NO_CLIP, radius ? (float)radius->as.number : 0,
-                        color ? (uint32_t)color->as.number : PRIMITIVES_TEXT_COLOR, {0, 0}};
+                        color ? (uint32_t)color->as.number : PRIMITIVES_TEXT_COLOR, {0, 0}, false};
 }
 
 /* Draws one node at scale 2, with primitives_draw if own is true and
@@ -409,7 +409,7 @@ static void test_draw_divider(void)
 
     /* At least a pixel thick. */
     paint_begin(p, 1);
-    CHECK(primitives_draw(s, st, p, engine, images, (hud_placed){divider, {0, 0.2f, 30, 0.2f}, HUD_NO_CLIP, 0, 0, {0, 0}}));
+    CHECK(primitives_draw(s, st, p, engine, images, (hud_placed){divider, {0, 0.2f, 30, 0.2f}, HUD_NO_CLIP, 0, 0, {0, 0}, false}));
     d = paint_list(p, &count);
     CHECK(count == 1 && d->rect.height == 1 && d->rect.width == 30);
 
@@ -451,7 +451,7 @@ static void test_draw_highlight(void)
 {
     size_t count;
     const hud_draw *d;
-    hud_placed placed = {HUD_NO_HANDLE, {0, 0, 100, 100}, HUD_NO_CLIP, 0, 0, {0, 0}};
+    hud_placed placed = {HUD_NO_HANDLE, {0, 0, 100, 100}, HUD_NO_CLIP, 0, 0, {0, 0}, false};
 
     paint_begin(p, 2);
     primitives_draw_highlight(p, &placed, 0, (hud_rect){10, 0, 0, 20});
@@ -471,7 +471,7 @@ static void test_draw_drop(void)
     const hud_draw *d;
     hud_handle window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("drop"));
     hud_handle panel = store_create(s, window, HUD_NO_HANDLE, HUD_LAYOUT_TYPES + 2, HUD_STR(""));
-    hud_placed placed = {panel, {1, 2, 30, 40}, HUD_NO_CLIP, 0, 0, {0, 0}};
+    hud_placed placed = {panel, {1, 2, 30, 40}, HUD_NO_CLIP, 0, 0, {0, 0}, false};
 
     paint_begin(p, 2);
     primitives_draw_drop_line(p, &placed, 0, (hud_rect){10, 0, 0, 20});
@@ -601,7 +601,7 @@ static void test_draw_cutting_shadow(void)
     const hud_draw *d;
     hud_handle window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("cs"));
     hud_handle panel = store_create(s, window, HUD_NO_HANDLE, HUD_LAYOUT_TYPES + 2, HUD_STR(""));
-    hud_placed placed = {panel, {1, 2, 30, 40}, HUD_NO_CLIP, 0, 0, {0, 0}};
+    hud_placed placed = {panel, {1, 2, 30, 40}, HUD_NO_CLIP, 0, 0, {0, 0}, false};
     store_set(s, panel, HUD_KEY_BACKGROUND, hud_number(0x445566FF));
     store_set(s, panel, HUD_KEY_RADIUS, hud_number(5));
     store_set(s, panel, HUD_KEY_ELEVATION, hud_number(3));
@@ -636,7 +636,7 @@ static void test_draw_cut(void)
     const hud_clip *c;
     hud_handle window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("cut"));
     hud_handle node = store_create(s, window, HUD_NO_HANDLE, primitives_type(HUD_STR("box"))->id, HUD_STR(""));
-    hud_placed placed = {node, {1, 2, 30, 40}, HUD_NO_CLIP, 0, 0, {0, 0}};
+    hud_placed placed = {node, {1, 2, 30, 40}, HUD_NO_CLIP, 0, 0, {0, 0}, false};
     store_set(s, node, HUD_KEY_BACKGROUND, hud_number(0x445566FF));
     store_set(s, node, HUD_KEY_RADIUS, hud_number(5));
     paint_begin(p, 2);
@@ -827,6 +827,31 @@ static void test_borders_and_styles(void)
     store_delete(s, window);
 }
 
+/* The focus ring: an outline 2 units wide, 1 unit outside the node, with
+   its radius grown to match, cut as the node is. */
+static void test_draw_focus_ring(void)
+{
+    size_t count, clip_count;
+    const hud_draw *d;
+    hud_placed placed[3] = {{HUD_NO_HANDLE, {0, 0, 100, 100}, HUD_NO_CLIP, 0, 0, {0, 0}, false},
+                            {HUD_NO_HANDLE, {10, 20, 30, 40}, 0, 5, 0, {0, 0}, true},
+                            {HUD_NO_HANDLE, {0, 0, 10, 10}, HUD_NO_CLIP, 0, 0, {0, 0}, false}};
+    paint_begin(p, 2);
+    paint_node(p, placed, 0);
+    paint_cut(p, placed[0].rect, 0);
+    paint_node(p, placed, 1);
+    paint_box(p, placed[1].rect, 0, 0x000000FF);
+    paint_node(p, placed, 2);
+    paint_box(p, placed[2].rect, 0, 0x000000FF);
+    primitives_draw_focus_ring(p, placed, 1); /* drawn later, cut as node 1 */
+    d = paint_list(p, &count);
+    paint_clips(p, &clip_count);
+    CHECK(count == 3 && clip_count == 1 && d[0].clip == 1 && d[1].clip == 0);
+    CHECK(d[2].kind == HUD_DRAW_OUTLINE && d[2].color == 0x2563EBCC && d[2].sigma == 4 && d[2].radius == 16);
+    CHECK(d[2].rect.x == 14 && d[2].rect.y == 34 && d[2].rect.width == 72 && d[2].rect.height == 92);
+    CHECK(d[2].clip == 1);
+}
+
 int main(void)
 {
     test_types();
@@ -844,6 +869,7 @@ int main(void)
     test_draw_cutting_box();
     test_draw_highlight();
     test_draw_drop();
+    test_draw_focus_ring();
     test_draw_shadow();
     test_draw_cutting_shadow();
     test_draw_cut();

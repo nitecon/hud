@@ -37,8 +37,19 @@ typedef enum {
                             the window as leaving does */
     HAL_DRAG_ENDED,      /* the drag drag_start handed over ended, however it did; window is the one it
                             was handed over from, which may have closed since */
-    HAL_THEME_CHANGED    /* the system's theme may have changed: dark tells */
+    HAL_THEME_CHANGED,   /* the system's theme may have changed: dark tells */
+    HAL_KEY,             /* key, shift: one of the keys of hal_key went down in the window, or
+                            repeats while held */
+    HAL_ACTIVE           /* active: the window became, or stopped being, the one the system gives keys
+                            to */
 } hal_event_type;
+
+/* The keys HAL_KEY reports. Escape has HAL_ESCAPE of its own. */
+typedef enum {
+    HAL_KEY_TAB,
+    HAL_KEY_ENTER, /* Return, or Enter on the keypad */
+    HAL_KEY_SPACE
+} hal_key;
 
 typedef struct {
     hal_event_type type;
@@ -53,6 +64,9 @@ typedef struct {
                           held; always false for files from another program */
     bool own;          /* of a drag event: it is this process's own drag, from drag_start */
     bool maximized;
+    hal_key key;       /* of HAL_KEY */
+    bool shift;        /* of HAL_KEY: Shift is held */
+    bool active;       /* of HAL_ACTIVE */
     /* Of HAL_SCROLL: how far to move the content, in logical units, positive
        where it moves so that later content shows, to the right and below. A
        wheel's step is HUD_WHEEL_STEP, and a part of a step from a precise

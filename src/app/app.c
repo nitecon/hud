@@ -334,6 +334,25 @@ const char *app_send(app *a, hud_str line)
     return NULL;
 }
 
+const char *app_send_contexts(app *a)
+{
+    const char *error = NULL;
+    for (hud_handle node = store_next_root(a->store, HUD_NO_HANDLE); !error && store_exists(a->store, node);
+         node = store_next_root(a->store, node))
+        error = app_send(a, session_context(a->session, node));
+    return error;
+}
+
+/* Answers the waiting context.near request from the window's arrangement. */
+static hud_str near_reply(app *a, hud_handle window)
+{
+    const app_window *w = app_find(a, window);
+    size_t count;
+    const hud_placed *placed = layout_arrange(a->layout, a->store, a->style, a->text, a->images,
+                                              w && w->scale > 0 ? w->scale : 1, window, false, &count);
+    return session_near_reply(a->session, placed, count);
+}
+
 const char *app_receive(app *a, hud_str bytes)
 {
     if (!protocol_feed(a->input, bytes))
@@ -348,6 +367,9 @@ const char *app_receive(app *a, hud_str bytes)
             if (!reply.len)
                 return "cannot encode a snapshot";
         }
+        hud_handle near_window;
+        if (session_near_pending(a->session, &near_window))
+            reply = near_reply(a, near_window);
         session_asset asset;
         if (session_asset_pending(a->session, &asset)) {
             float width = 0, height = 0;
@@ -359,6 +381,8 @@ const char *app_receive(app *a, hud_str bytes)
         }
         app_restyle(a);
         const char *error = app_send(a, reply);
+        if (!error)
+            error = app_send_contexts(a);
         if (error)
             return error;
     }

@@ -550,8 +550,6 @@ static void test_initialize_style(void)
          "style.sheets[0].sheet.fonts: unknown member");
     FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'radius':-1}}}}]}}",
          "style.sheets[0].sheet.styles.button.radius: must be a number from 0 to 1000000");
-    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'focused':{}}}}}]}}",
-         "style.sheets[0].sheet.styles.button.focused: not supported yet");
     FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'selected':{}}}}}]}}",
          "style.sheets[0].sheet.styles.button.selected: not supported yet");
     /* What a state cannot set. */
@@ -559,7 +557,7 @@ static void test_initialize_style(void)
          "style.sheets[0].sheet.styles.button.hover: must be an object");
     static const char *const refused[][2] = {
         {"padding", "1"}, {"gap", "1"}, {"margin", "1"}, {"size", "1"}, {"font", "'hud.mono'"}, {"extends", "'button'"},
-        {"hover", "{}"}, {"pressed", "{}"}, {"disabled", "{}"},
+        {"hover", "{}"}, {"pressed", "{}"}, {"disabled", "{}"}, {"focused", "{}"},
     };
     for (size_t i = 0; i < sizeof refused / sizeof *refused; i++) {
         char params[256], message[128];
@@ -570,8 +568,8 @@ static void test_initialize_style(void)
                  refused[i][0]);
         FAIL("hud.initialize", params, message);
     }
-    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'hover':{'focused':{}}}}}}]}}",
-         "style.sheets[0].sheet.styles.button.hover.focused: not supported yet");
+    FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'hover':{'selected':{}}}}}}]}}",
+         "style.sheets[0].sheet.styles.button.hover.selected: not supported yet");
     FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'disabled':{'text':'x'}}}}}]}}",
          "style.sheets[0].sheet.styles.button.disabled.text: not a property a style can set");
     FAIL("hud.initialize", INIT "'style':{'sheets':[{'name':'a','sheet':{'styles':{'button':{'hover':{'color':null}}}}}]}}",
@@ -708,7 +706,7 @@ static void test_window(void)
     char before[SNAPSHOT_SIZE], after[SNAPSHOT_SIZE];
 
     begin_main();
-    OK("state.get", "{'window':'main'}", "{'revision':4,'window':{'width':480,'height':320}}");
+    OK("state.get", "{'window':'main'}", "{'revision':4,'window':{'width':480,'height':320},'context':{'active':false,'focus':null,'pointer':null}}");
     CHECK(hud_value_equal(*store_get(store, window("main"), HUD_KEY_TITLE), hud_string(HUD_STR("Main"))));
 
     FAIL("window.open", "{'window':'main','title':'','width':1,'height':1}", "window: 'main' is already open");
@@ -1059,7 +1057,7 @@ static void test_patch_errors(void)
          "ops[5].props.radius: must be a number from 0 to 1000000");
     snapshot("main", after);
     CHECK(strcmp(before, after) == 0);
-    OK("state.get", "{'window':'main'}", "{'revision':9,'window':{'width':480,'height':320}}");
+    OK("state.get", "{'window':'main'}", "{'revision':9,'window':{'width':480,'height':320},'context':{'active':false,'focus':null,'pointer':null}}");
 
     /* A failed view.set keeps the old view. */
     FAIL("view.set", "{'window':'main','root':{'type':'row','children':[{'type':'box','id':'b'},{'type':'nope'}]}}",
@@ -1072,7 +1070,7 @@ static void test_patch_errors(void)
 static void test_state_get(void)
 {
     begin_main();
-    OK("state.get", "{'window':'main'}", "{'revision':4,'window':{'width':480,'height':320}}");
+    OK("state.get", "{'window':'main'}", "{'revision':4,'window':{'width':480,'height':320},'context':{'active':false,'focus':null,'pointer':null}}");
     OK("state.get", "{'window':'main','since':0}", "{'revision':4,'window':{'width':480,'height':320}}");
     OK("state.get", "{'window':'main','since':2}", "{'revision':4,'window':{'width':480,'height':320}}");
     OK("state.get", "{'window':'main','since':3}", "{'revision':4,'window':{'height':320}}");
@@ -1247,8 +1245,8 @@ static void test_windows_share_ids(void)
     OK("view.patch", "{'window':'other','ops':[{'op':'set','node':'main','props':{'radius':3}}]}", "{'revision':8}");
     CHECK(hud_value_equal(*store_get(store, node("other", "main"), HUD_KEY_RADIUS), hud_number(3)));
     CHECK(!store_get(store, node("main", "main"), HUD_KEY_RADIUS));
-    OK("state.get", "{'window':'other'}", "{'revision':8,'window':{'width':100,'height':50}}");
-    OK("state.get", "{'window':'main'}", "{'revision':7,'window':{'width':480,'height':320}}");
+    OK("state.get", "{'window':'other'}", "{'revision':8,'window':{'width':100,'height':50},'context':{'active':false,'focus':null,'pointer':null}}");
+    OK("state.get", "{'window':'main'}", "{'revision':7,'window':{'width':480,'height':320},'context':{'active':false,'focus':null,'pointer':null}}");
 
     /* A node may not be moved to another window: its parent is looked up in this one. */
     OK("view.patch", "{'window':'main','ops':[{'op':'remove','node':'other'}]}", "{'revision':8}");
@@ -1987,7 +1985,7 @@ static void test_scroll(void)
     /* The position is state, also as the host set it. */
     OK("state.get", "{'window':'main'}",
        "{'revision':20,'window':{'width':480,'height':320},'nodes':{'s':{'scroll':{'x':5,'y':10.5}},"
-       "'plain':{'scroll':{'x':0,'y':7}}}}");
+       "'plain':{'scroll':{'x':0,'y':7}}},'context':{'active':false,'focus':null,'pointer':null}}");
 
     snapshot("main", before);
     static const char *const bad[][2] = {
@@ -2095,6 +2093,234 @@ static void test_font(void)
     end();
 }
 
+#define CONTEXT_VIEW                                                                                          \
+    "{'window':'main','root':{'type':'column','id':'col','children':["                                        \
+    "{'type':'button','id':'a'},{'type':'button','id':'off','focusable':false},"                              \
+    "{'type':'button','id':'dis','disabled':true},{'type':'box','id':'box'},"                                 \
+    "{'type':'panel','id':'p','focusable':true,'children':[{'type':'row','children':[{'type':'button','id':'deep'}]}]}," \
+    "{'type':'row'}]}}"
+
+/* focus.set, the focusable property and the context in state.get. */
+static void test_focus_set(void)
+{
+    begin_main();
+    OK("view.set", CONTEXT_VIEW, "{'revision':16}");
+    OK("focus.set", "{'window':'main','node':'a'}", "{'revision':17}");
+    OK("state.get", "{'window':'main'}",
+       "{'revision':17,'window':{'width':480,'height':320},"
+       "'context':{'active':false,'focus':{'node':'a','path':['a','col']},'pointer':null}}");
+    /* With since, only once the focus or active changed after it. */
+    OK("state.get", "{'window':'main','since':16}",
+       "{'revision':17,'window':{},'context':{'active':false,'focus':{'node':'a','path':['a','col']},'pointer':null}}");
+    OK("state.get", "{'window':'main','since':17}", "{'revision':17,'window':{}}");
+    /* A path through nodes without IDs, and a node that is focusable by its
+       property. */
+    OK("focus.set", "{'window':'main','node':'deep'}", "{'revision':18}");
+    OK("state.get", "{'window':'main','since':17}",
+       "{'revision':18,'window':{},'context':{'active':false,'focus':{'node':'deep','path':['deep','p','col']},'pointer':null}}");
+    OK("focus.set", "{'window':'main','node':'p'}", "{'revision':19}");
+    OK("focus.set", "{'window':'main','node':null}", "{'revision':20}");
+    OK("state.get", "{'window':'main','since':19}",
+       "{'revision':20,'window':{},'context':{'active':false,'focus':null,'pointer':null}}");
+    CHECK(store_get(store, window("main"), HUD_KEY_FOCUS)->type == HUD_VALUE_HANDLE);
+
+    FAIL("focus.set", "{'window':'main','node':'off'}", "node: cannot have the focus");
+    FAIL("focus.set", "{'window':'main','node':'box'}", "node: cannot have the focus");
+    FAIL("focus.set", "{'window':'main','node':'dis'}", "node: is disabled");
+    FAIL("focus.set", "{'window':'main','node':'nope'}", "node: unknown node 'nope'");
+    FAIL("focus.set", "{'window':'main','node':1}", "node: must be a non-empty string");
+    FAIL("focus.set", "{'window':'main'}", "node: required");
+    FAIL("focus.set", "{'node':'a'}", "window: required");
+    FAIL("focus.set", "{'window':'nope','node':'a'}", "window: unknown window 'nope'");
+    FAIL("focus.set", "{'window':'main','node':'a','x':1}", "x: unknown member");
+    FAIL("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'focusable':1}}]}",
+         "ops[0].props.focusable: must be true or false");
+    OK("state.get", "{'window':'main','since':20}", "{'revision':20,'window':{}}");
+    /* Disabled later, as a patch may: it is refused, and the focus kept
+       until layout drops it. */
+    OK("focus.set", "{'window':'main','node':'a'}", "{'revision':21}");
+    OK("view.patch", "{'window':'main','ops':[{'op':'set','node':'a','props':{'focusable':false}}]}",
+       "{'revision':22}");
+    FAIL("focus.set", "{'window':'main','node':'a'}", "node: cannot have the focus");
+    end();
+}
+
+/* The pointer in state.get, as app tells it. */
+static void test_pointer(void)
+{
+    begin_main();
+    OK("view.set", CONTEXT_VIEW, "{'revision':16}");
+    hud_handle w = window("main");
+    session_pointer(session, w, true, 10, 20.5f, node("main", "deep"));
+    OK("state.get", "{'window':'main'}",
+       "{'revision':16,'window':{'width':480,'height':320},"
+       "'context':{'active':false,'focus':null,'pointer':{'node':'deep','path':['deep','p','col'],'x':10,'y':20.5}}}");
+    /* Over a node without an ID, or none, inside the window. */
+    hud_handle row = store_parent(store, node("main", "deep"));
+    session_pointer(session, w, true, 1, 2, row);
+    OK("state.get", "{'window':'main'}",
+       "{'revision':16,'window':{'width':480,'height':320},"
+       "'context':{'active':false,'focus':null,'pointer':{'node':'p','path':['p','col'],'x':1,'y':2}}}");
+    session_pointer(session, w, true, 1, 2, HUD_NO_HANDLE);
+    OK("state.get", "{'window':'main'}",
+       "{'revision':16,'window':{'width':480,'height':320},"
+       "'context':{'active':false,'focus':null,'pointer':{'node':null,'path':[],'x':1,'y':2}}}");
+    /* Moving the pointer raises no revision. */
+    OK("state.get", "{'window':'main','since':16}", "{'revision':16,'window':{}}");
+    store_set(store, w, HUD_KEY_ACTIVE, hud_bool(true));
+    session_pointer(session, w, false, 1, 2, HUD_NO_HANDLE);
+    OK("state.get", "{'window':'main','since':16}",
+       "{'revision':17,'window':{},'context':{'active':true,'focus':null,'pointer':null}}");
+    /* A window that is gone. */
+    session_pointer(session, window("nope"), true, 1, 2, HUD_NO_HANDLE);
+    end();
+}
+
+#define CONTEXT_EVENT(revision, active, focus, pointer)                                              \
+    "{'jsonrpc':'2.0','method':'event','params':{'window':'main','revision':" revision ",'type':'context_changed'," \
+    "'active':" active ",'focus':" focus ",'pointer':" pointer "}}"
+
+/* context_changed: asked for in window.open, and sent only on a change. */
+static void test_context_changed(void)
+{
+    begin();
+    OK("hud.initialize", "{'protocol':1,'app':{'id':'test','name':'Test'}}",
+       "{'protocol':1,'version':'" HUD_VERSION "','theme':'light'}");
+    FAIL("window.open", "{'window':'main','title':'','width':1,'height':1,'events':'context_changed'}",
+         "events: must be an array");
+    FAIL("window.open", "{'window':'main','title':'','width':1,'height':1,'events':[1]}",
+         "events[0]: must be a string");
+    FAIL("window.open", "{'window':'main','title':'','width':1,'height':1,'events':['context_changed','click']}",
+         "events[1]: unknown event 'click'");
+    OK("window.open", "{'window':'quiet','title':'','width':480,'height':320}", "{'revision':4}");
+    OK("window.open", "{'window':'main','title':'','width':480,'height':320,'events':['context_changed']}",
+       "{'revision':5}");
+    OK("view.set", CONTEXT_VIEW, "{'revision':17}");
+    hud_handle w = window("main"), quiet = window("quiet");
+
+    /* Inactive with nothing is where it starts. */
+    EVENT(session_context(session, w), "");
+    store_set(store, w, HUD_KEY_ACTIVE, hud_bool(true));
+    store_set(store, quiet, HUD_KEY_ACTIVE, hud_bool(true));
+    EVENT(session_context(session, quiet), "");
+    EVENT(session_context(session, w), CONTEXT_EVENT("18", "true", "null", "null"));
+    EVENT(session_context(session, w), "");
+    /* The pointer: a change of named node, not of place. */
+    session_pointer(session, w, true, 5, 5, node("main", "a"));
+    EVENT(session_context(session, w), CONTEXT_EVENT("18", "true", "null", "{'node':'a','path':['a','col']}"));
+    session_pointer(session, w, true, 6, 5, node("main", "a"));
+    EVENT(session_context(session, w), "");
+    session_pointer(session, w, true, 6, 5, node("main", "deep"));
+    EVENT(session_context(session, w), CONTEXT_EVENT("18", "true", "null", "{'node':'deep','path':['deep','p','col']}"));
+    session_pointer(session, w, true, 6, 5, store_parent(store, node("main", "deep")));
+    EVENT(session_context(session, w), CONTEXT_EVENT("18", "true", "null", "{'node':'p','path':['p','col']}"));
+    /* A change undone before hud looks sends nothing. */
+    session_pointer(session, w, true, 6, 5, node("main", "a"));
+    session_pointer(session, w, true, 6, 5, node("main", "p"));
+    EVENT(session_context(session, w), "");
+    session_pointer(session, w, false, 0, 0, HUD_NO_HANDLE);
+    EVENT(session_context(session, w), CONTEXT_EVENT("18", "true", "null", "null"));
+    /* Over the window but no named node is no change from outside it. */
+    session_pointer(session, w, true, 0, 0, HUD_NO_HANDLE);
+    EVENT(session_context(session, w), "");
+    session_pointer(session, w, false, 0, 0, HUD_NO_HANDLE);
+    /* The focus. */
+    store_set(store, w, HUD_KEY_FOCUS, hud_handle_value(node("main", "a")));
+    EVENT(session_context(session, w), CONTEXT_EVENT("19", "true", "{'node':'a','path':['a','col']}", "null"));
+    store_set(store, w, HUD_KEY_ACTIVE, hud_bool(false));
+    EVENT(session_context(session, w), CONTEXT_EVENT("20", "false", "{'node':'a','path':['a','col']}", "null"));
+    store_set(store, w, HUD_KEY_FOCUS, hud_handle_value(HUD_NO_HANDLE));
+    EVENT(session_context(session, w), CONTEXT_EVENT("21", "false", "null", "null"));
+    EVENT(session_context(session, HUD_NO_HANDLE), "");
+    /* The event does not disturb the next reply. */
+    OK("state.get", "{'window':'quiet','since':5}", "{'revision':5,'window':{}}");
+    end();
+}
+
+/* A placed node for context.near, with the clip of the node at clip. */
+static hud_placed near_placed(const char *id, float x, float y, float width, float height, size_t clip)
+{
+    return (hud_placed){id ? node("main", id) : window("main"), {x, y, width, height}, clip, 0, 0, {0, 0}, false};
+}
+
+static void near_ok(int at, const char *params, hud_placed *placed, size_t count, const char *result)
+{
+    hud_handle w;
+    next_id++;
+    request("context.near", params);
+    check(at, sent, "");
+    CHECK(session_near_pending(session, &w) && hud_handle_equal(w, window("main")));
+    hud_str reply = session_near_reply(session, placed, count);
+    snprintf(want, sizeof want, "{'jsonrpc':'2.0','id':%d,'result':%s}", next_id, result);
+    unquote(want);
+    expect(at, sent, reply, want);
+    CHECK(!session_near_pending(session, &w));
+    CHECK(session_near_reply(session, placed, count).len == 0);
+}
+
+#define NEAR_OK(params, placed, count, result) near_ok(__LINE__, params, placed, count, result)
+
+static void test_context_near(void)
+{
+    begin_main();
+    OK("view.set",
+       "{'window':'main','root':{'type':'column','id':'col','children':["
+       "{'type':'box','id':'a'},{'type':'box','id':'b'},{'type':'box','id':'c'},{'type':'box'},"
+       "{'type':'scroll','id':'s','children':[{'type':'box','id':'cut'}]}]}}",
+       "{'revision':11}");
+    hud_placed placed[] = {
+        near_placed("col", 0, 0, 480, 320, HUD_NO_CLIP), near_placed("a", 100, 0, 10, 10, 0),
+        near_placed("b", 0, 100, 10, 10, 0),             near_placed("c", 60, 60, 10, 10, 0),
+        near_placed("c", 50, 50, 10, 10, 0),
+        near_placed("s", 200, 200, 50, 50, 0),           near_placed("cut", 200, 260, 50, 50, 5),
+    };
+    placed[4].node = store_next_sibling(store, node("main", "c")); /* the box with no ID, nearer than c */
+    hud_handle w = window("main");
+
+    /* The pointer outside the window: none. */
+    NEAR_OK("{'window':'main'}", placed, 7, "{'nodes':[]}");
+    /* Inside: nearest first, ties in the order of the tree; col is under
+       the pointer; one with no ID and one cut off are left out. */
+    session_pointer(session, w, true, 3, 3, HUD_NO_HANDLE);
+    NEAR_OK("{'window':'main','radius':1000}", placed, 7,
+            "{'nodes':[{'node':'col','distance':0},{'node':'c','distance':80.61},{'node':'a','distance':97},"
+            "{'node':'b','distance':97},{'node':'s','distance':278.6}]}");
+    NEAR_OK("{'window':'main'}", placed, 7, "{'nodes':[{'node':'col','distance':0}]}");
+    NEAR_OK("{'window':'main','radius':97}", placed, 7,
+            "{'nodes':[{'node':'col','distance':0},{'node':'c','distance':80.61},{'node':'a','distance':97},"
+            "{'node':'b','distance':97}]}");
+    NEAR_OK("{'window':'main','radius':0}", placed, 7, "{'nodes':[{'node':'col','distance':0}]}");
+    /* No more than 32. */
+    hud_placed many[40];
+    for (size_t i = 0; i < 40; i++)
+        many[i] = near_placed("a", (float)i, 0, 1, 1, HUD_NO_CLIP);
+    next_id++;
+    request("context.near", "{'window':'main','radius':1000}");
+    check(__LINE__, sent, "");
+    hud_str reply = session_near_reply(session, many, 40);
+    size_t entries = 0;
+    for (size_t i = 0; i + 8 <= reply.len; i++)
+        entries += memcmp(reply.data + i, "\"node\":", 7) == 0;
+    CHECK(entries == 32);
+
+    FAIL("context.near", "{'window':'main','radius':-1}", "radius: must be a number from 0 to 1000");
+    FAIL("context.near", "{'window':'main','radius':1001}", "radius: must be a number from 0 to 1000");
+    FAIL("context.near", "{'window':'main','radius':'5'}", "radius: must be a number from 0 to 1000");
+    FAIL("context.near", "{'window':'nope'}", "window: unknown window 'nope'");
+    FAIL("context.near", "{}", "window: required");
+    FAIL("context.near", "{'window':'main','x':1}", "x: unknown member");
+    CHECK(!session_near_pending(session, &w));
+    /* Without an id nothing waits; the next request drops one waiting. */
+    RAW("{'jsonrpc':'2.0','method':'context.near','params':{'window':'main'}}", "");
+    CHECK(!session_near_pending(session, &w));
+    next_id++;
+    request("context.near", "{'window':'main'}");
+    check(__LINE__, sent, "");
+    OK("state.get", "{'window':'main','since':11}", "{'revision':11,'window':{}}");
+    CHECK(!session_near_pending(session, &w));
+    end();
+}
+
 int main(void)
 {
     test_example();
@@ -2127,5 +2353,9 @@ int main(void)
     test_image_node();
     test_scroll();
     test_font();
+    test_focus_set();
+    test_pointer();
+    test_context_changed();
+    test_context_near();
     return 0;
 }

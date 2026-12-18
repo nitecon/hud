@@ -18,6 +18,9 @@ int main(void)
     CHECK(!hud_value_equal(hud_number(1), hud_bool(true)));
     CHECK(hud_value_equal(hud_string(HUD_STR("a")), hud_string(HUD_STR("a"))));
     CHECK(!hud_value_equal(hud_string(HUD_STR("a")), hud_string(HUD_STR("b"))));
+    CHECK(hud_value_equal(hud_handle_value((hud_handle){3, 1}), hud_handle_value((hud_handle){3, 1})));
+    CHECK(!hud_value_equal(hud_handle_value((hud_handle){3, 1}), hud_handle_value((hud_handle){3, 2})));
+    CHECK(!hud_value_equal(hud_handle_value(HUD_NO_HANDLE), hud_none()));
 
     static const hud_property props[] = {
         {HUD_STR("padding"), HUD_KEY_PADDING, HUD_PROPERTY_SIZE},

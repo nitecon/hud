@@ -488,6 +488,19 @@ static void test_write_results(void)
     protocol_end_object(w);
     IS_LINE(protocol_finish(w),
             "{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":{\"a\":[\"a b\",\"\\\"\xC3\xA9\",\"\"],\"b\":[]}}\n");
+    /* A list of any values, holding an object, and a handle written as
+       null. */
+    protocol_begin_result(w, NULL);
+    protocol_begin_array(w);
+    protocol_value(w, hud_number(1));
+    protocol_begin_object(w);
+    protocol_key(w, S("a"));
+    protocol_begin_array(w);
+    protocol_end_object(w);
+    protocol_end_object(w);
+    protocol_value(w, hud_handle_value((hud_handle){3, 1}));
+    protocol_end_object(w);
+    IS_LINE(protocol_finish(w), "{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":[1,{\"a\":[]},null]}\n");
     /* As with any string, one that is not UTF-8 spoils the message. */
     protocol_begin_result(w, NULL);
     protocol_strings(w, (hud_str[]){{"\xFF", 1}}, 1);

@@ -257,6 +257,10 @@ hud_module(layout widgets primitives store style)
 target_link_libraries(test_widgets PRIVATE paint text)
 target_link_libraries(test_layout PRIVATE paint text image)
 hud_module(session layout widgets primitives protocol store state style)
+# The distances of context.near use the maths library.
+if(UNIX AND NOT APPLE)
+  target_link_libraries(session PRIVATE m)
+endif()
 # hud's own style sheet is copied in by the assembler, as the font is.
 set(hud_sheet ${CMAKE_SOURCE_DIR}/assets/hud.json)
 set_source_files_properties(src/session/session_sheet.c PROPERTIES

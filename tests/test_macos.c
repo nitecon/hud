@@ -24,7 +24,8 @@ static struct {
     float scale;
     int inputs, resizes, paints, close_requests, downs;
     double written_at;
-    bool moved, pressed, released, escaped, lost, ended;
+    int keys;
+    bool moved, pressed, released, inactive, reactivated, escaped, lost, ended;
 } t;
 
 static FILE *pipe_input(int *write_end)
@@ -124,22 +125,37 @@ static void mouse(NSEventType type, double x, double y)
     mouse_with(type, x, y, 0);
 }
 
-/* Hands Escape to the content view soon, as AppKit would. */
-static void escape(void)
+/* Hands a key to the content view soon, as AppKit would. */
+static void key(unsigned short code, NSString *characters, NSEventModifierFlags flags)
 {
     NSView *view = t.ns.contentView;
     NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                       location:NSZeroPoint
-                                 modifierFlags:0
+                                 modifierFlags:flags
                                      timestamp:now()
                                   windowNumber:t.ns.windowNumber
                                        context:nil
-                                    characters:@"\x1b"
-                   charactersIgnoringModifiers:@"\x1b"
+                                    characters:characters
+                   charactersIgnoringModifiers:characters
                                      isARepeat:NO
-                                       keyCode:53];
+                                       keyCode:code];
     CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
         [view keyDown:event];
+    });
+}
+
+/* Tells the content view, the window's delegate, that the window stopped
+   or started being the key window, soon, as AppKit would. */
+static void key_window(bool key)
+{
+    id view = t.ns.contentView;
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+        if (key)
+            [view windowDidBecomeKey:[NSNotification notificationWithName:NSWindowDidBecomeKeyNotification
+                                                                    object:t.ns]];
+        else
+            [view windowDidResignKey:[NSNotification notificationWithName:NSWindowDidResignKeyNotification
+                                                                    object:t.ns]];
     });
 }
 
@@ -212,11 +228,20 @@ static void on_paint(void)
     /* The view takes the keys. */
     CHECK(t.ns.firstResponder == t.ns.contentView);
     /* The pointer, once the window is drawn, pressed with Option held, then
-       Escape, the close button and Quit. */
+       Tab, Tab with Shift, Return, Enter on the
+       keypad and Space, the window stopping and starting being the key
+       window, Escape, the close button and Quit. */
     mouse(NSEventTypeMouseMoved, 10, 20);
     mouse_with(NSEventTypeLeftMouseDown, 10, 20, NSEventModifierFlagOption);
     mouse(NSEventTypeLeftMouseUp, 30, 40);
-    escape();
+    key(48, @"\t", 0);
+    key(48, @"\x19", NSEventModifierFlagShift);
+    key(36, @"\r", 0);
+    key(76, @"\x03", 0);
+    key(49, @" ", 0);
+    key_window(false);
+    key_window(true);
+    key(53, @"\x1b", 0);
     CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
         [t.ns performClose:nil];
         [NSApp terminate:nil];
@@ -261,8 +286,21 @@ static void handler(void *context, const hal_event *e)
         CHECK(t.pressed && same(e->x, 30) && same(e->y, 40) && !e->copy);
         t.released = true;
         break;
+    case HAL_KEY: {
+        static const hal_key expected[] = {HAL_KEY_TAB, HAL_KEY_TAB, HAL_KEY_ENTER, HAL_KEY_ENTER, HAL_KEY_SPACE};
+        CHECK(t.released && t.keys < 5 && e->key == expected[t.keys] && e->shift == (t.keys == 1));
+        t.keys++;
+        break;
+    }
+    case HAL_ACTIVE:
+        /* The system's own come too, as the window opens. */
+        if (t.keys == 5 && !e->active)
+            t.inactive = true;
+        else if (t.inactive && e->active)
+            t.reactivated = true;
+        break;
     case HAL_ESCAPE:
-        CHECK(t.released && !t.escaped);
+        CHECK(t.keys == 5 && t.reactivated && !t.escaped);
         t.escaped = true;
         break;
     case HAL_CLOSE_REQUESTED:

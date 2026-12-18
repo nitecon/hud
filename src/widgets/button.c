@@ -25,4 +25,5 @@ const hud_type widgets_button_type = {
     .event_count = sizeof events / sizeof *events,
     .padding = HUD_DEFAULT_SPACING,
     .gap = HUD_DEFAULT_SPACING,
+    .focusable = true,
 };

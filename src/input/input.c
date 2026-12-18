@@ -205,6 +205,36 @@ static void use_bar(hud_store *store, hud_placed p, hud_bar bar, uint16_t key, i
                 (along - (float)grab->as.number - bar.start) / room * p.range[bar.axis]);
 }
 
+/* The node's index in the list, or count. */
+static size_t index_of(const hud_placed *placed, size_t count, hud_handle node)
+{
+    size_t i = 0;
+    while (i < count && !hud_handle_equal(placed[i].node, node))
+        i++;
+    return i;
+}
+
+static void set_focus(hud_store *store, hud_handle window, hud_handle node, bool keyboard)
+{
+    store_set(store, window, HUD_KEY_FOCUS, hud_handle_value(node));
+    store_set(store, window, HUD_KEY_FOCUS_KEYBOARD, keyboard ? hud_bool(true) : hud_none());
+}
+
+/* A press at x, y gives the focus to the nearest focusable node at or
+   above the topmost node there, if there is one. */
+static void press_focus(hud_store *store, const hud_placed *placed, size_t count, float x, float y)
+{
+    size_t i = topmost(placed, count, x, y);
+    for (hud_handle node = i < count ? placed[i].node : HUD_NO_HANDLE; store_exists(store, node);
+         node = store_parent(store, node)) {
+        size_t k = index_of(placed, count, node);
+        if (k < count && placed[k].focusable) {
+            set_focus(store, store_root(store, node), node, false);
+            return;
+        }
+    }
+}
+
 hud_handle input_pointer_event(hud_store *store, const hud_placed *placed, size_t count, input_pointer event,
                                float x, float y, hud_handle handle, hud_bar bar, hud_handle *active)
 {
@@ -259,7 +289,119 @@ hud_handle input_pointer_event(hud_store *store, const hud_placed *placed, size_
         if (follow(store, node, HUD_KEY_WIDGET_STATE, hud_handle_equal(node, target), event))
             clicked = node;
     }
+    if (event == INPUT_PRESS && !widget_held && !bar_held && !store_exists(store, held) && !on_bar &&
+        !store_exists(store, handle))
+        press_focus(store, placed, count, x, y);
     return clicked;
+}
+
+hud_handle input_topmost(const hud_placed *placed, size_t count, float x, float y)
+{
+    size_t i = topmost(placed, count, x, y);
+    return i < count ? placed[i].node : HUD_NO_HANDLE;
+}
+
+/* The next node in the window's tree, depth first, or HUD_NO_HANDLE after
+   the last. */
+static hud_handle next_in_tree(const hud_store *store, hud_handle window, hud_handle node)
+{
+    hud_handle next = store_first_child(store, node);
+    while (!store_exists(store, next) && !hud_handle_equal(node, window)) {
+        next = store_next_sibling(store, node);
+        node = store_parent(store, node);
+    }
+    return next;
+}
+
+/* Moves scroll p's position along the axis just enough that the stretch
+   from start to end shows in it, the start if both cannot. Returns how far
+   it moved. */
+static float bring_into_view(hud_store *store, hud_placed p, int axis, float start, float end)
+{
+    float from = axis ? p.rect.y : p.rect.x, length = axis ? p.rect.height : p.rect.width;
+    float by = 0;
+    if (end > from + length)
+        by = end - (from + length);
+    if (start - by < from)
+        by = start - from;
+    float was = position(store, p, axis);
+    move_to(store, p, axis, was + by);
+    return position(store, p, axis) - was;
+}
+
+/* Moves the scrolls the node is in, the innermost first, just enough that
+   it shows in each. */
+static void show(hud_store *store, const hud_placed *placed, size_t count, size_t index)
+{
+    hud_rect r = placed[index].rect;
+    for (hud_handle up = store_parent(store, placed[index].node); store_exists(store, up);
+         up = store_parent(store, up)) {
+        size_t k = index_of(placed, count, up);
+        if (k == count)
+            continue;
+        for (int a = 0; a < 2; a++) {
+            if (placed[k].range[a] <= 0)
+                continue;
+            float moved = bring_into_view(store, placed[k], a, a ? r.y : r.x, a ? r.y + r.height : r.x + r.width);
+            if (a)
+                r.y -= moved;
+            else
+                r.x -= moved;
+        }
+    }
+}
+
+bool input_tab(hud_store *store, const hud_placed *placed, size_t count, hud_handle window, bool back)
+{
+    const hud_value *focus = store_get(store, window, HUD_KEY_FOCUS);
+    hud_handle current = focus && focus->type == HUD_VALUE_HANDLE ? focus->as.handle : HUD_NO_HANDLE;
+    /* In the order of the tree: the first and last focusable nodes, and
+       those just before and after the focus. */
+    size_t first = count, last = count, before = count, after = count;
+    bool passed = false;
+    for (hud_handle node = store_first_child(store, window); store_exists(store, node);
+         node = next_in_tree(store, window, node)) {
+        if (hud_handle_equal(node, current)) {
+            passed = true;
+            continue;
+        }
+        size_t k = index_of(placed, count, node);
+        if (k == count || !placed[k].focusable)
+            continue;
+        if (first == count)
+            first = k;
+        last = k;
+        if (!passed)
+            before = k;
+        else if (after == count)
+            after = k;
+    }
+    size_t to = back ? (passed && before < count ? before : last) : (passed && after < count ? after : first);
+    if (to == count) {
+        /* Only the focus itself, if it can still have it. */
+        to = index_of(placed, count, current);
+        if (to == count || !placed[to].focusable)
+            return false;
+    }
+    set_focus(store, window, placed[to].node, true);
+    show(store, placed, count, to);
+    return true;
+}
+
+hud_handle input_activate(const hud_store *store, const hud_placed *placed, size_t count, hud_handle window)
+{
+    const hud_value *focus = store_get(store, window, HUD_KEY_FOCUS);
+    hud_handle node = focus && focus->type == HUD_VALUE_HANDLE ? focus->as.handle : HUD_NO_HANDLE;
+    size_t k = index_of(placed, count, node);
+    if (k == count || !placed[k].focusable || !is_widget(store, node))
+        return HUD_NO_HANDLE;
+    for (size_t i = 0; i < count; i++)
+        if (state_of(store, placed[i].node, HUD_KEY_WIDGET_STATE) == WIDGET_PRESSED ||
+            state_of(store, placed[i].node, HUD_KEY_HANDLE_STATE) == WIDGET_PRESSED ||
+            state_of(store, placed[i].node, HUD_KEY_BAR_STATE_X) == WIDGET_PRESSED ||
+            state_of(store, placed[i].node, HUD_KEY_BAR_STATE_Y) == WIDGET_PRESSED)
+            return HUD_NO_HANDLE;
+    return node;
 }
 
 bool input_scroll(hud_store *store, const hud_placed *placed, size_t count, float x, float y, float dx, float dy,

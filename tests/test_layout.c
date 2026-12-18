@@ -2436,6 +2436,86 @@ static void test_draw_bar(void)
     end();
 }
 
+static hud_handle focus_of(hud_handle window)
+{
+    const hud_value *v = store_get(s, window, HUD_KEY_FOCUS);
+    return v && v->type == HUD_VALUE_HANDLE ? v->as.handle : NONE;
+}
+
+/* A button is focusable unless disabled or its focusable is false, and a
+   panel only if its focusable is true. Arranging drops the focus from a
+   node that is no longer placed or can no longer have it. */
+static void test_focus(void)
+{
+    begin();
+    hud_handle w = window_bare("w", 100, 100);
+    hud_handle b = add(w, BUTTON);
+    hud_handle panel = add(w, PANEL);
+    arrange(w);
+    CHECK(count == 2 && placed[0].focusable && !placed[1].focusable);
+    store_set(s, panel, HUD_KEY_FOCUSABLE, hud_bool(true));
+    store_set(s, b, HUD_KEY_FOCUSABLE, hud_bool(false));
+    arrange(w);
+    CHECK(!placed[0].focusable && placed[1].focusable);
+    store_set(s, panel, HUD_KEY_DISABLED, hud_bool(true));
+    store_set(s, b, HUD_KEY_FOCUSABLE, hud_none());
+    arrange(w);
+    CHECK(placed[0].focusable && !placed[1].focusable);
+    store_set(s, panel, HUD_KEY_DISABLED, hud_none());
+
+    /* Kept while it can have it; dropped, as no node, once it cannot. */
+    store_set(s, w, HUD_KEY_FOCUS, hud_handle_value(b));
+    arrange(w);
+    CHECK(hud_handle_equal(focus_of(w), b));
+    store_set(s, b, HUD_KEY_DISABLED, hud_bool(true));
+    arrange(w);
+    const hud_value *v = store_get(s, w, HUD_KEY_FOCUS);
+    CHECK(v && v->type == HUD_VALUE_HANDLE && hud_handle_equal(v->as.handle, NONE));
+    store_set(s, w, HUD_KEY_FOCUS, hud_handle_value(panel));
+    store_delete(s, panel);
+    arrange(w);
+    CHECK(hud_handle_equal(focus_of(w), NONE));
+    /* Not placed in this window. */
+    hud_handle other = window_bare("other", 100, 100);
+    hud_handle elsewhere = add(other, BUTTON);
+    store_set(s, w, HUD_KEY_FOCUS, hud_handle_value(elsewhere));
+    arrange(w);
+    CHECK(hud_handle_equal(focus_of(w), NONE));
+    end();
+}
+
+/* The ring is drawn around the focus, after the last node within it, only
+   while the focus was moved by a key and the window is active. */
+static void test_draw_focus(void)
+{
+    size_t n;
+    begin();
+    hud_handle w = window_bare("w", 100, 100);
+    hud_handle b = add(w, BUTTON);
+    add(b, BOX);
+    add(w, BOX);
+    store_set(s, w, HUD_KEY_FOCUS, hud_handle_value(b));
+    for (int keyboard = 0; keyboard < 2; keyboard++)
+        for (int active = 0; active < 2; active++) {
+            store_set(s, w, HUD_KEY_FOCUS_KEYBOARD, keyboard ? hud_bool(true) : hud_none());
+            store_set(s, w, HUD_KEY_ACTIVE, hud_bool(active));
+            arrange_at(w, 2);
+            paint_begin(p, 2);
+            for (size_t i = 0; i < count; i++) {
+                paint_node(p, placed, i);
+                layout_draw_after(l, p, i);
+                paint_list(p, &n);
+                CHECK(n == (keyboard && active && i >= 1 ? 1u : 0u));
+            }
+        }
+    const hud_draw *d = paint_list(p, &n);
+    CHECK(d[0].kind == HUD_DRAW_OUTLINE && d[0].color == 0x2563EBCC);
+    /* The button fills the window, 100 by 100, at scale 2. */
+    CHECK(d[0].rect.x == -6 && d[0].rect.y == -6 && d[0].rect.width == 212 && d[0].rect.height == 212);
+    CHECK(d[0].radius == 6);
+    end();
+}
+
 int main(void)
 {
     test_types();
@@ -2486,6 +2566,7 @@ int main(void)
     test_scroll_axes();
     test_scroll_nested();
     test_scroll_bar();
+    test_focus();
 
     p = paint_new();
     test_draw();
@@ -2497,6 +2578,7 @@ int main(void)
     test_draw_opacity();
     test_draw_open();
     test_draw_bar();
+    test_draw_focus();
     paint_free(p);
     image_library_free(images);
     text_free(engine);

@@ -92,8 +92,13 @@ void protocol_begin_object(protocol_writer *writer);
 void protocol_end_object(protocol_writer *writer);
 void protocol_key(protocol_writer *writer, hud_str key);
 
+/* A list, whose values are written in order without keys. It is ended as
+   an object is. */
+void protocol_begin_array(protocol_writer *writer);
+
 /* Whole numbers up to 2^53 in magnitude are written without a decimal point.
-   Other finite numbers round-trip. Non-finite numbers are written as null. */
+   Other finite numbers round-trip. Non-finite numbers, and handles, which
+   are never for the host, are written as null. */
 void protocol_value(protocol_writer *writer, hud_value value);
 
 /* Writes the strings as one value, a list. */

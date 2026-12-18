@@ -301,26 +301,39 @@ void protocol_write_error(protocol_writer *writer, const protocol_json *id, prot
     yyjson_mut_obj_add_val(writer->doc, error, "message", copy_string(writer, message));
 }
 
-/* Adds a value as the message's one value, or to the current object. */
+/* Adds a value as the message's one value, or to the current object or
+   list. */
 static void add_value(protocol_writer *writer, yyjson_mut_val *value)
 {
     yyjson_mut_val **key = writer->depth ? &writer->key : &writer->result_key;
     yyjson_mut_val *object = writer->depth ? writer->objects[writer->depth - 1] : writer->root;
 
-    yyjson_mut_obj_add(object, *key, value); /* does nothing without both */
+    if (writer->depth && yyjson_mut_is_arr(object))
+        yyjson_mut_arr_append(object, value);
+    else
+        yyjson_mut_obj_add(object, *key, value); /* does nothing without both */
     *key = NULL;
 }
 
-void protocol_begin_object(protocol_writer *writer)
+/* Begins an object, or a list, as a value. */
+static void begin(protocol_writer *writer, yyjson_mut_val *object)
 {
-    yyjson_mut_val *object = yyjson_mut_obj(writer->doc);
-
     add_value(writer, object);
     if (writer->depth == writer->capacity) {
         writer->capacity = writer->capacity ? writer->capacity * 2 : 8;
         writer->objects = hud_realloc(writer->objects, writer->capacity, sizeof *writer->objects);
     }
     writer->objects[writer->depth++] = object;
+}
+
+void protocol_begin_object(protocol_writer *writer)
+{
+    begin(writer, yyjson_mut_obj(writer->doc));
+}
+
+void protocol_begin_array(protocol_writer *writer)
+{
+    begin(writer, yyjson_mut_arr(writer->doc));
 }
 
 void protocol_end_object(protocol_writer *writer)

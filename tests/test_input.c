@@ -16,7 +16,7 @@ static size_t count;
 static hud_handle add(hud_handle parent, uint16_t type, float x, float y, float w, float h)
 {
     hud_handle node = store_create(s, parent, NONE, type, HUD_STR(""));
-    placed[count++] = (hud_placed){node, {x, y, w, h}, HUD_NO_CLIP, 0, 0, {0, 0}};
+    placed[count++] = (hud_placed){node, {x, y, w, h}, HUD_NO_CLIP, 0, 0, {0, 0}, false};
     return node;
 }
 
@@ -695,6 +695,133 @@ static void test_bar(void)
     store_free(s);
 }
 
+static hud_handle focus_of(void)
+{
+    const hud_value *value = store_get(s, window, HUD_KEY_FOCUS);
+    return value && value->type == HUD_VALUE_HANDLE ? value->as.handle : NONE;
+}
+
+static bool by_keyboard(void)
+{
+    return store_get(s, window, HUD_KEY_FOCUS_KEYBOARD) != NULL;
+}
+
+static void focusable(hud_handle node)
+{
+    for (size_t i = 0; i < count; i++)
+        if (hud_handle_equal(placed[i].node, node))
+            placed[i].focusable = true;
+}
+
+/* Tab goes through the focusable nodes in the order of the tree, not of
+   the placed list, around the window, and Shift+Tab the other way. */
+static void test_tab(void)
+{
+    setup();
+    /* None can have the focus: nothing changes. */
+    CHECK(!input_tab(s, placed, count, window, false));
+    CHECK(!store_get(s, window, HUD_KEY_FOCUS));
+    focusable(a);
+    focusable(b);
+    focusable(c);
+    /* c is placed before b, but comes after it in the tree. */
+    placed[3].node = c;
+    placed[4].node = b;
+    hud_rect rect = placed[3].rect;
+    placed[3].rect = placed[4].rect;
+    placed[4].rect = rect;
+    CHECK(input_tab(s, placed, count, window, false));
+    SAME(focus_of(), a);
+    CHECK(by_keyboard());
+    CHECK(input_tab(s, placed, count, window, false) && hud_handle_equal(focus_of(), b));
+    CHECK(input_tab(s, placed, count, window, false) && hud_handle_equal(focus_of(), c));
+    CHECK(input_tab(s, placed, count, window, false) && hud_handle_equal(focus_of(), a)); /* around */
+    CHECK(input_tab(s, placed, count, window, true) && hud_handle_equal(focus_of(), c));
+    CHECK(input_tab(s, placed, count, window, true) && hud_handle_equal(focus_of(), b));
+    /* From none, Shift+Tab goes to the last. */
+    store_set(s, window, HUD_KEY_FOCUS, hud_handle_value(NONE));
+    CHECK(input_tab(s, placed, count, window, true) && hud_handle_equal(focus_of(), c));
+    /* A node that is not focusable, as when disabled, is passed over. */
+    placed[4].focusable = false;
+    CHECK(input_tab(s, placed, count, window, false) && hud_handle_equal(focus_of(), a));
+    CHECK(input_tab(s, placed, count, window, false) && hud_handle_equal(focus_of(), c));
+    /* The only one keeps it; then none. */
+    placed[1].focusable = false;
+    CHECK(input_tab(s, placed, count, window, false) && hud_handle_equal(focus_of(), c));
+    placed[3].focusable = false;
+    CHECK(!input_tab(s, placed, count, window, false) && hud_handle_equal(focus_of(), c));
+    store_free(s);
+}
+
+/* A press gives the focus to the focusable node at or above the topmost
+   node there, not by keyboard; a press on nothing focusable keeps it. */
+static void test_press_focus(void)
+{
+    setup();
+    focusable(a);
+    focusable(b);
+    CHECK(input_tab(s, placed, count, window, false) && by_keyboard());
+    event(INPUT_PRESS, 55, 5);
+    event(INPUT_RELEASE, 55, 5);
+    SAME(focus_of(), b);
+    CHECK(!by_keyboard());
+    event(INPUT_PRESS, 6, 6); /* on a's box */
+    event(INPUT_RELEASE, 6, 6);
+    SAME(focus_of(), a);
+    event(INPUT_PRESS, 150, 50); /* the row */
+    event(INPUT_RELEASE, 150, 50);
+    SAME(focus_of(), a);
+    event(INPUT_PRESS, 35, 35); /* c, which cannot have the focus */
+    event(INPUT_RELEASE, 35, 35);
+    SAME(focus_of(), a);
+    store_free(s);
+}
+
+/* Enter and Space click the focused widget, unless something is pressed. */
+static void test_activate(void)
+{
+    setup();
+    focusable(a);
+    SAME(input_activate(s, placed, count, window), NONE);
+    CHECK(input_tab(s, placed, count, window, false));
+    SAME(input_activate(s, placed, count, window), a);
+    event(INPUT_PRESS, 55, 5);
+    SAME(input_activate(s, placed, count, window), NONE);
+    event(INPUT_RELEASE, 55, 5);
+    SAME(input_activate(s, placed, count, window), a);
+    placed[1].focusable = false;
+    SAME(input_activate(s, placed, count, window), NONE);
+    /* A focusable node that is not a widget is not clicked. */
+    placed[2].focusable = true;
+    store_set(s, window, HUD_KEY_FOCUS, hud_handle_value(a_box));
+    SAME(input_activate(s, placed, count, window), NONE);
+    store_free(s);
+}
+
+/* Tab moves the scrolls the node is in just enough that it shows. */
+static void test_tab_shows(void)
+{
+    setup_scrolls();
+    placed[2].focusable = true;
+    /* cut, at 20 to 80, is taller than inner, 0 to 50: its start shows. */
+    CHECK(input_tab(s, placed, count, window, false));
+    CHECK(at(inner, 1) == 20 && at(outer, 1) == 0 && at(inner, 0) == 0);
+    /* Far below: inner moves to its end, 30, then outer the rest. */
+    store_set(s, inner, HUD_KEY_SCROLL_Y, hud_number(0));
+    placed[2].rect = (hud_rect){0, 140, 100, 10};
+    CHECK(input_tab(s, placed, count, window, false));
+    CHECK(at(inner, 1) == 30 && at(outer, 1) == 20);
+    /* Above, as when scrolled past: inner moves back; outer already shows it. */
+    placed[2].rect = (hud_rect){0, -30, 100, 10};
+    CHECK(input_tab(s, placed, count, window, true));
+    CHECK(at(inner, 1) == 0 && at(outer, 1) == 20);
+    /* Already showing: nothing moves. */
+    placed[2].rect = (hud_rect){0, 10, 100, 10};
+    CHECK(input_tab(s, placed, count, window, false));
+    CHECK(at(inner, 1) == 0 && at(outer, 1) == 20);
+    store_free(s);
+}
+
 int main(void)
 {
     test_handle();
@@ -713,5 +840,9 @@ int main(void)
     test_wheel_cut_off();
     test_wheel_on_bar();
     test_bar();
+    test_tab();
+    test_press_focus();
+    test_activate();
+    test_tab_shows();
     return 0;
 }

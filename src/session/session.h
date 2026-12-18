@@ -59,6 +59,22 @@ bool session_asset_pending(const hud_session *session, session_asset *asset);
    id, whose error is logged, or if none is waiting. */
 hud_str session_asset_reply(hud_session *session, const char *error, float width, float height);
 
+/* A context.near request (architecture 8.3) waiting for the placed list of
+   the window it names, which it describes in *window: true if the last
+   session_receive returned no reply because of it. It is dropped by the
+   next session_receive or session_near_reply. */
+bool session_near_pending(const hud_session *session, hud_handle *window);
+
+/* Answers the waiting context.near request from the window's placed list,
+   from layout_arrange. Returns the complete reply line, valid until the
+   next call, or an empty string if none is waiting. */
+hud_str session_near_reply(hud_session *session, const hud_placed *placed, size_t count);
+
+/* Where the pointer is over the window, which app tells whenever it may
+   have changed: over the window or not, at x, y in logical units, over
+   node, the topmost node there by input's rule, or HUD_NO_HANDLE. */
+void session_pointer(hud_session *session, hud_handle window, bool over, float x, float y, hud_handle node);
+
 /* Events for the host. Each returns the complete line, valid until the next
    call, or an empty string if there is none. */
 
@@ -87,6 +103,12 @@ hud_str session_drop(hud_session *session, hud_handle target, hud_handle source,
    always copied. Nothing if the target is gone or there are no paths. */
 hud_str session_drop_files(hud_session *session, hud_handle target, bool between, hud_handle before,
                            const hud_str *paths, size_t count);
+
+/* A context_changed event (architecture 8.3), if the window asked for them
+   and whether it is active, or the named node of its focus or of the
+   pointer, differs from what the last one reported, or from inactive and
+   none before the first. app asks after anything that may change them. */
+hud_str session_context(hud_session *session, hud_handle window);
 
 /* The user asked to close the window. hud leaves it open: the host decides. */
 hud_str session_close_requested(hud_session *session, hud_handle window);

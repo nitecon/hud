@@ -629,6 +629,69 @@ static void test_states(void)
     store_delete(s, window);
 }
 
+/* Focused: the node is its window's focus. It comes after disabled,
+   pressed and hovered, and takes no other state's value, nor gives one. */
+static void test_focused(void)
+{
+    hud_handle window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("w"));
+    hud_handle b = store_create(s, window, HUD_NO_HANDLE, button.id, HUD_STR(""));
+    hud_handle other = store_create(s, window, HUD_NO_HANDLE, button.id, HUD_STR(""));
+    begin("hud");
+    token(-1, "surface", 0xEEEEEEFF);
+    token(-1, "surface-focus", 0xCCCCCCFF);
+    token(STYLE_DARK, "surface-focus", 0x444444FF);
+    define("button", "");
+    value(HUD_KEY_BACKGROUND, hud_string(HUD_STR("surface")));
+    state(WIDGET_HOVERED);
+    value(HUD_KEY_RADIUS, hud_number(3));
+    state(STYLE_FOCUSED);
+    value(HUD_KEY_BACKGROUND, hud_string(HUD_STR("surface-focus")));
+    value(HUD_KEY_OPACITY, hud_number(0.75));
+    end();
+
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0xEEEEEEFF);
+    store_set(s, window, HUD_KEY_FOCUS, hud_handle_value(b));
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0xCCCCCCFF && get(&button, b, HUD_KEY_OPACITY) == 0.75);
+    CHECK(get(&button, b, HUD_KEY_RADIUS) == -1); /* not hover's */
+    CHECK(get(&button, other, HUD_KEY_BACKGROUND) == 0xEEEEEEFF);
+    style_set_theme(st, STYLE_DARK);
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0x444444FF);
+    style_set_theme(st, STYLE_LIGHT);
+    /* Hovered and pressed come first, and do not take focused's value. */
+    set_state(b, WIDGET_HOVERED);
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0xEEEEEEFF && get(&button, b, HUD_KEY_RADIUS) == 3);
+    set_state(b, WIDGET_PRESSED);
+    CHECK(get(&button, b, HUD_KEY_OPACITY) == -1 && get(&button, b, HUD_KEY_RADIUS) == 3);
+    set_state(b, WIDGET_NORMAL);
+    store_set(s, b, HUD_KEY_DISABLED, hud_bool(true));
+    CHECK(get(&button, b, HUD_KEY_OPACITY) == -1);
+    store_set(s, b, HUD_KEY_DISABLED, hud_none());
+    /* No focus, kept as no node. */
+    store_set(s, window, HUD_KEY_FOCUS, hud_handle_value(HUD_NO_HANDLE));
+    CHECK(get(&button, b, HUD_KEY_OPACITY) == -1);
+    store_set(s, window, HUD_KEY_FOCUS, hud_handle_value(b));
+
+    /* An importing sheet's token replaces hud's in the focused default, and
+       its own style's focused value comes first. */
+    begin("app");
+    CHECK(!style_import(st, HUD_STR("base"), HUD_STR("hud")));
+    token(-1, "base.surface-focus", 0xAA0000FF);
+    define("mine", "");
+    state(STYLE_FOCUSED);
+    value(HUD_KEY_RADIUS, hud_number(9));
+    end();
+    CHECK(style_use(st, HUD_STR("app")));
+    CHECK(get(&button, b, HUD_KEY_BACKGROUND) == 0xAA0000FF);
+    store_set(s, b, HUD_KEY_STYLE, hud_string(HUD_STR("mine")));
+    CHECK(get(&button, b, HUD_KEY_RADIUS) == 9 && get(&button, other, HUD_KEY_RADIUS) == -1);
+
+    /* Like the other states, it needs a style started. */
+    begin("a");
+    CHECK(style_state(st, STYLE_FOCUSED));
+    CHECK(style_state(st, STYLE_FOCUSED + 1));
+    store_delete(s, window);
+}
+
 int main(void)
 {
     s = store_new();
@@ -648,6 +711,10 @@ int main(void)
 
     st = style_new();
     test_states();
+    style_free(st);
+
+    st = style_new();
+    test_focused();
     style_free(st);
 
     st = style_new();

@@ -36,7 +36,7 @@ static bool is_scale(hud_value v)
 
 /* Methods. Each writes its result after success. */
 
-static void write_revision(hud_session *s, hud_handle window)
+void session_write_revision(hud_session *s, hud_handle window)
 {
     protocol_begin_object(s->writer);
     protocol_key(s->writer, HUD_STR("revision"));
@@ -153,10 +153,36 @@ static bool style_set(hud_session *s, const protocol_json *params)
     return true;
 }
 
+/* Reads the events a window asks for, a list of names, of which there is
+   one, context_changed. */
+static bool window_events(hud_session *s, const protocol_json *params, bool *context_changed)
+{
+    *context_changed = false;
+    size_t mark;
+    const protocol_json *events = session_enter(s, params, "events", &mark);
+    protocol_iterator items = protocol_iterate(events);
+    hud_str key;
+    const protocol_json *item;
+    bool ok = !events || session_require(s, events, PROTOCOL_ARRAY);
+    for (size_t i = 0; ok && protocol_next(&items, &key, &item); i++) {
+        size_t item_mark = session_path_index(s, i);
+        hud_value name = protocol_scalar(item);
+        if (!session_is_string(name) || protocol_kind_of(item) != PROTOCOL_SCALAR)
+            ok = session_fail(s, "must be a string");
+        else if (!hud_str_equal(name.as.string, HUD_STR("context_changed")))
+            ok = session_fail_quoted(s, "unknown event ", name.as.string);
+        else
+            *context_changed = true;
+        session_path_pop(s, item_mark);
+    }
+    session_path_pop(s, mark);
+    return ok;
+}
+
 static bool window_open(hud_session *s, const protocol_json *params)
 {
     static const char *const members[] = {"window", "title", "width", "height", "padding", "title_bar", "transparent",
-                                          NULL};
+                                          "events", NULL};
     static const char *const size = "must be a number above 0, up to 1000000";
     static const char *const boolean = "must be true or false";
     hud_value name, title, width, height, padding = hud_none(), title_bar = hud_none(), transparent = hud_bool(false);
@@ -186,7 +212,13 @@ static bool window_open(hud_session *s, const protocol_json *params)
         return false;
     }
 
+    bool context_changed;
+    if (!window_events(s, params, &context_changed))
+        return false;
+
     hud_handle window = store_create(s->store, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, name.as.string);
+    if (context_changed)
+        store_set(s->store, window, HUD_KEY_ON_CONTEXT_CHANGED, hud_bool(true));
     store_set(s->store, window, HUD_KEY_TITLE, title);
     store_set(s->store, window, HUD_KEY_WIDTH, width);
     store_set(s->store, window, HUD_KEY_HEIGHT, height);
@@ -196,7 +228,7 @@ static bool window_open(hud_session *s, const protocol_json *params)
         store_set(s->store, window, HUD_KEY_TITLE_BAR, title_bar);
     if (transparent.as.boolean)
         store_set(s->store, window, HUD_KEY_TRANSPARENT, transparent);
-    write_revision(s, window);
+    session_write_revision(s, window);
     return true;
 }
 
@@ -230,7 +262,7 @@ static bool view_set(hud_session *s, const protocol_json *params)
     bool ok = root ? session_create_node(s, root, window, window, HUD_NO_HANDLE, true) : session_fail(s, "required");
     session_path_pop(s, mark);
     if (ok)
-        write_revision(s, window);
+        session_write_revision(s, window);
     return ok;
 }
 
@@ -256,12 +288,11 @@ static bool view_patch(hud_session *s, const protocol_json *params)
     }
     session_path_pop(s, mark);
     if (ok)
-        write_revision(s, window);
+        session_write_revision(s, window);
     return ok;
 }
 
-/* A size, to a thousandth, so a float shows as it was meant. */
-static hud_value size_value(float size)
+hud_value session_size_value(float size)
 {
     return hud_number((double)(int64_t)((double)size * 1000 + 0.5) / 1000);
 }
@@ -282,7 +313,7 @@ static void write_scroll(hud_session *s, hud_handle node)
     for (int a = 0; a < 2; a++) {
         const hud_value *at = store_get(s->store, node, (uint16_t)(HUD_KEY_SCROLL_X + a));
         protocol_key(s->writer, names[a]);
-        protocol_value(s->writer, size_value(at && at->type == HUD_VALUE_NUMBER ? (float)at->as.number : 0));
+        protocol_value(s->writer, session_size_value(at && at->type == HUD_VALUE_NUMBER ? (float)at->as.number : 0));
     }
     protocol_end_object(s->writer);
 }
@@ -314,7 +345,7 @@ static void write_nodes(hud_session *s, hud_handle window, uint64_t since)
             protocol_begin_object(s->writer);
             if (size) {
                 protocol_key(s->writer, HUD_STR("size"));
-                protocol_value(s->writer, size_value((float)size->as.number));
+                protocol_value(s->writer, session_size_value((float)size->as.number));
             }
             if (open) {
                 protocol_key(s->writer, HUD_STR("open"));
@@ -344,12 +375,16 @@ static bool state_get(hud_session *s, const protocol_json *params)
         hud_key key;
     } values[] = {{HUD_STR("width"), HUD_KEY_WIDTH}, {HUD_STR("height"), HUD_KEY_HEIGHT}};
     hud_handle window;
-    hud_value since = hud_number(0);
+    hud_value since = hud_none();
 
     if (!session_only_members(s, params, members) ||
         !session_node_member(s, params, "window", HUD_NO_HANDLE, true, &window) ||
         !session_scalar_member(s, params, "since", false, is_whole, "must be a whole number, zero or more", &since))
         return false;
+    /* Without since, the context is always given. */
+    bool given = since.type != HUD_VALUE_NONE;
+    if (!given)
+        since = hud_number(0);
 
     protocol_begin_object(s->writer);
     protocol_key(s->writer, HUD_STR("revision"));
@@ -366,6 +401,7 @@ static bool state_get(hud_session *s, const protocol_json *params)
     }
     protocol_end_object(s->writer);
     write_nodes(s, window, (uint64_t)since.as.number);
+    session_write_context(s, window, !given, (uint64_t)since.as.number);
     protocol_end_object(s->writer);
     return true;
 }
@@ -493,6 +529,8 @@ static const method methods[] = {
     {"asset.load", asset_load},
     {"asset.unload", asset_unload},
     {"style.set", style_set},
+    {"focus.set", session_focus_set},
+    {"context.near", session_context_near},
 };
 
 /* Messages */
@@ -580,6 +618,7 @@ void session_free(hud_session *s)
     if (!s)
         return;
     protocol_writer_free(s->writer);
+    session_free_context(s);
     if (s->asset_pending)
         protocol_message_free(&s->asset_message);
     free(s->list);
@@ -597,6 +636,7 @@ hud_str session_receive(hud_session *s, hud_str line)
 
     s->path.len = 0;
     s->snapshot_pending = false;
+    s->near_pending = false;
     if (s->asset_pending)
         protocol_message_free(&s->asset_message);
     s->asset_pending = false;
@@ -611,9 +651,9 @@ hud_str session_receive(hud_session *s, hud_str line)
     /* Without an id, a snapshot is checked but not drawn. With one, its reply
        waits for session_snapshot_reply. */
     if (!message.id)
-        s->snapshot_pending = false;
+        s->snapshot_pending = s->near_pending = false;
     if (ok && message.id) {
-        if (!s->snapshot_pending && !s->asset_pending)
+        if (!s->snapshot_pending && !s->asset_pending && !s->near_pending)
             reply = protocol_finish(s->writer);
     } else if (!ok && (message.id || always_reply)) {
         protocol_write_error(s->writer, message.id, s->code, (hud_str){s->message.data, s->message.len});
@@ -675,9 +715,9 @@ hud_str session_asset_reply(hud_session *s, const char *error, float width, floa
         protocol_begin_object(s->writer);
         if (s->asset.load) {
             protocol_key(s->writer, HUD_STR("width"));
-            protocol_value(s->writer, size_value(width));
+            protocol_value(s->writer, session_size_value(width));
             protocol_key(s->writer, HUD_STR("height"));
-            protocol_value(s->writer, size_value(height));
+            protocol_value(s->writer, session_size_value(height));
         }
         protocol_end_object(s->writer);
         reply = protocol_finish(s->writer);
@@ -688,8 +728,7 @@ hud_str session_asset_reply(hud_session *s, const char *error, float width, floa
 
 /* Events */
 
-/* Writes the event up to its type. */
-static void begin_event(hud_session *s, hud_handle window)
+void session_begin_event(hud_session *s, hud_handle window)
 {
     protocol_begin_event(s->writer);
     protocol_begin_object(s->writer);
@@ -717,7 +756,7 @@ hud_str session_click(hud_session *s, hud_handle node)
     const hud_value *on = store_get(s->store, node, HUD_KEY_ON_CLICK);
     if (!on || !on->as.boolean)
         return (hud_str){"", 0};
-    begin_event(s, store_root(s->store, node));
+    session_begin_event(s, store_root(s->store, node));
     protocol_key(s->writer, HUD_STR("node"));
     protocol_value(s->writer, hud_string(store_id(s->store, node)));
     return finish_event(s, HUD_STR("click"));
@@ -728,14 +767,14 @@ hud_str session_resized(hud_session *s, hud_handle node, float width, float heig
     const hud_value *on = store_get(s->store, node, HUD_KEY_ON_RESIZED);
     if (!on || !on->as.boolean)
         return (hud_str){"", 0};
-    begin_event(s, store_root(s->store, node));
+    session_begin_event(s, store_root(s->store, node));
     protocol_key(s->writer, HUD_STR("node"));
     protocol_value(s->writer, hud_string(store_id(s->store, node)));
     write_type(s, HUD_STR("resized"));
     protocol_key(s->writer, HUD_STR("width"));
-    protocol_value(s->writer, size_value(width));
+    protocol_value(s->writer, session_size_value(width));
     protocol_key(s->writer, HUD_STR("height"));
-    protocol_value(s->writer, size_value(height));
+    protocol_value(s->writer, session_size_value(height));
     protocol_key(s->writer, HUD_STR("dragging"));
     protocol_value(s->writer, hud_bool(dragging));
     protocol_end_object(s->writer);
@@ -747,7 +786,7 @@ hud_str session_open_changed(hud_session *s, hud_handle node, bool open)
     const hud_value *on = store_get(s->store, node, HUD_KEY_ON_OPEN_CHANGED);
     if (!on || !on->as.boolean)
         return (hud_str){"", 0};
-    begin_event(s, store_root(s->store, node));
+    session_begin_event(s, store_root(s->store, node));
     protocol_key(s->writer, HUD_STR("node"));
     protocol_value(s->writer, hud_string(store_id(s->store, node)));
     write_type(s, HUD_STR("open_changed"));
@@ -760,7 +799,7 @@ hud_str session_open_changed(hud_session *s, hud_handle node, bool open)
 /* Writes a drop event on the target up to its kind. */
 static void begin_drop(hud_session *s, hud_handle target, hud_value kind)
 {
-    begin_event(s, store_root(s->store, target));
+    session_begin_event(s, store_root(s->store, target));
     protocol_key(s->writer, HUD_STR("node"));
     protocol_value(s->writer, hud_string(store_id(s->store, target)));
     write_type(s, HUD_STR("drop"));
@@ -841,6 +880,6 @@ hud_str session_close_requested(hud_session *s, hud_handle window)
 {
     if (!store_exists(s->store, window))
         return (hud_str){"", 0};
-    begin_event(s, window);
+    session_begin_event(s, window);
     return finish_event(s, HUD_STR("close_requested"));
 }

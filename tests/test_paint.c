@@ -256,7 +256,7 @@ static void test_shadow(void)
     /* A shadow is kept while what it can reach, three standard deviations
        past the moved outline, is in its clip's rectangle, and an inner one
        while its outline is. */
-    hud_placed placed[] = {{{1, 1}, {0, 0, 0, 0}, HUD_NO_CLIP, 0, 0, {0, 0}}, {{2, 1}, {0, 0, 0, 0}, 0, 0, 0, {0, 0}}};
+    hud_placed placed[] = {{{1, 1}, {0, 0, 0, 0}, HUD_NO_CLIP, 0, 0, {0, 0}, false}, {{2, 1}, {0, 0, 0, 0}, 0, 0, 0, {0, 0}, false}};
     paint_begin(p, 1);
     paint_node(p, placed, 0);
     paint_cut(p, (hud_rect){0, 0, 100, 100}, 0);
@@ -294,11 +294,11 @@ static void test_clips(void)
     /* Node 0 cuts, node 1 is in it and cuts too, node 2 is in node 1, node 3
        in node 0, and node 4 in nothing. */
     hud_placed placed[] = {
-        {{1, 1}, {0, 0, 0, 0}, HUD_NO_CLIP, 0, 0, {0, 0}},
-        {{2, 1}, {0, 0, 0, 0}, 0, 0, 0, {0, 0}},
-        {{3, 1}, {0, 0, 0, 0}, 1, 0, 0, {0, 0}},
-        {{4, 1}, {0, 0, 0, 0}, 0, 0, 0, {0, 0}},
-        {{5, 1}, {0, 0, 0, 0}, HUD_NO_CLIP, 0, 0, {0, 0}},
+        {{1, 1}, {0, 0, 0, 0}, HUD_NO_CLIP, 0, 0, {0, 0}, false},
+        {{2, 1}, {0, 0, 0, 0}, 0, 0, 0, {0, 0}, false},
+        {{3, 1}, {0, 0, 0, 0}, 1, 0, 0, {0, 0}, false},
+        {{4, 1}, {0, 0, 0, 0}, 0, 0, 0, {0, 0}, false},
+        {{5, 1}, {0, 0, 0, 0}, HUD_NO_CLIP, 0, 0, {0, 0}, false},
     };
     paint_begin(p, 2);
     paint_node(p, placed, 0);
@@ -348,7 +348,7 @@ static void test_clips(void)
     static hud_placed many[N];
     paint_begin(p, 1);
     for (size_t i = 0; i < N; i++) {
-        many[i] = (hud_placed){{(uint32_t)i + 1, 1}, {0, 0, 0, 0}, i ? i - 1 : HUD_NO_CLIP, 0, 0, {0, 0}};
+        many[i] = (hud_placed){{(uint32_t)i + 1, 1}, {0, 0, 0, 0}, i ? i - 1 : HUD_NO_CLIP, 0, 0, {0, 0}, false};
         paint_node(p, many, i);
         paint_cut(p, (hud_rect){(float)i, 0, 2000, 10}, 0);
         paint_box(p, (hud_rect){(float)i, 0, 1, 1}, 0, 0xFFFFFFFF);
@@ -373,12 +373,12 @@ static void test_fades(void)
        fades within it and holds node 3, node 4 is in node 0 but not node 2,
        and node 5 is in nothing. */
     hud_placed placed[] = {
-        {{1, 1}, {0, 0, 0, 0}, HUD_NO_CLIP, 0, 0, {0, 0}},
-        {{2, 1}, {0, 0, 0, 0}, 0, 0, 0, {0, 0}},
-        {{3, 1}, {0, 0, 0, 0}, 0, 0, 0, {0, 0}},
-        {{4, 1}, {0, 0, 0, 0}, 0, 0, 0, {0, 0}},
-        {{5, 1}, {0, 0, 0, 0}, 0, 0, 0, {0, 0}},
-        {{6, 1}, {0, 0, 0, 0}, HUD_NO_CLIP, 0, 0, {0, 0}},
+        {{1, 1}, {0, 0, 0, 0}, HUD_NO_CLIP, 0, 0, {0, 0}, false},
+        {{2, 1}, {0, 0, 0, 0}, 0, 0, 0, {0, 0}, false},
+        {{3, 1}, {0, 0, 0, 0}, 0, 0, 0, {0, 0}, false},
+        {{4, 1}, {0, 0, 0, 0}, 0, 0, 0, {0, 0}, false},
+        {{5, 1}, {0, 0, 0, 0}, 0, 0, 0, {0, 0}, false},
+        {{6, 1}, {0, 0, 0, 0}, HUD_NO_CLIP, 0, 0, {0, 0}, false},
     };
     paint_begin(p, 1);
     paint_node(p, placed, 0);
@@ -453,9 +453,9 @@ static void test_lift(void)
     /* Node 0 cuts and holds node 1, which cuts and holds node 2. Node 1 is
        painted again, moved, and is no longer cut by node 0. */
     hud_placed placed[] = {
-        {{1, 1}, {0, 0, 0, 0}, HUD_NO_CLIP, 0, 0, {0, 0}},
-        {{2, 1}, {0, 0, 0, 0}, 0, 0, 0, {0, 0}},
-        {{3, 1}, {0, 0, 0, 0}, 1, 0, 0, {0, 0}},
+        {{1, 1}, {0, 0, 0, 0}, HUD_NO_CLIP, 0, 0, {0, 0}, false},
+        {{2, 1}, {0, 0, 0, 0}, 0, 0, 0, {0, 0}, false},
+        {{3, 1}, {0, 0, 0, 0}, 1, 0, 0, {0, 0}, false},
     };
     paint_begin(p, 1.5f);
     paint_node(p, placed, 0);
@@ -773,7 +773,7 @@ static void test_image_nothing(void)
 static void test_image_lift_and_fade(void)
 {
     size_t count;
-    hud_placed placed[2] = {{HUD_NO_HANDLE, {0, 0, 50, 50}, HUD_NO_CLIP, 0, 0, {0, 0}}, {HUD_NO_HANDLE, {0, 0, 24, 24}, 0, 0, 0, {0, 0}}};
+    hud_placed placed[2] = {{HUD_NO_HANDLE, {0, 0, 50, 50}, HUD_NO_CLIP, 0, 0, {0, 0}, false}, {HUD_NO_HANDLE, {0, 0, 24, 24}, 0, 0, 0, {0, 0}, false}};
     paint_begin(p, 1);
     paint_node(p, placed, 0);
     paint_fade(p, 0.5f, 2);

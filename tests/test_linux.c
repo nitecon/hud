@@ -75,8 +75,8 @@ static struct {
     float scale;
     int inputs, resizes, paints;
     double written_at;
-    int wheels;
-    bool moved, pressed, released, escaped, close_requested, lost, ended;
+    int wheels, keys;
+    bool moved, pressed, released, inactive, reactivated, escaped, close_requested, lost, ended;
 } t;
 
 static double now(void)
@@ -208,9 +208,14 @@ static void send_button(int type, int px, int py)
     send((XEvent){.xbutton = {.type = type, .x = px, .y = py, .button = Button1, .same_screen = 1}});
 }
 
-static void send_key(unsigned keycode)
+static void send_key(unsigned keycode, unsigned state)
 {
-    send((XEvent){.xkey = {.type = KeyPress, .keycode = keycode, .same_screen = 1}});
+    send((XEvent){.xkey = {.type = KeyPress, .keycode = keycode, .state = state, .same_screen = 1}});
+}
+
+static void send_focus(int type, int mode)
+{
+    send((XEvent){.xfocus = {.type = type, .mode = mode}});
 }
 
 static void send_size(int width, int height)
@@ -282,9 +287,20 @@ static void on_resized(const hal_event *e)
     send((XEvent){.xbutton = {.type = ButtonPress, .x = 10, .y = 20, .state = ControlMask, .button = Button1,
                               .same_screen = 1}});
     send_button(ButtonRelease, 30, 40);
+    /* A key that is not reported, Tab, Tab with Shift, Return, Enter on the
+       keypad and Space, then focus lost to a grab, which changes nothing,
+       lost and back, and Escape. */
     unsigned escape = x.XKeysymToKeycode(x.display, XK_Escape);
-    send_key(escape + 1);
-    send_key(escape);
+    send_key(escape + 1, 0);
+    send_key(x.XKeysymToKeycode(x.display, XK_Tab), 0);
+    send_key(x.XKeysymToKeycode(x.display, XK_Tab), ShiftMask);
+    send_key(x.XKeysymToKeycode(x.display, XK_Return), 0);
+    send_key(x.XKeysymToKeycode(x.display, XK_KP_Enter), 0);
+    send_key(x.XKeysymToKeycode(x.display, XK_space), 0);
+    send_focus(FocusOut, NotifyGrab);
+    send_focus(FocusOut, NotifyNormal);
+    send_focus(FocusIn, NotifyNormal);
+    send_key(escape, 0);
     send_close(t.id);
     x.XSync(x.display, 0);
 }
@@ -345,8 +361,21 @@ static void handler(void *context, const hal_event *e)
         else
             CHECK(t.wheels == 3 && e->dx == HUD_WHEEL_STEP && e->dy == 0);
         break;
+    case HAL_KEY: {
+        static const hal_key expected[] = {HAL_KEY_TAB, HAL_KEY_TAB, HAL_KEY_ENTER, HAL_KEY_ENTER, HAL_KEY_SPACE};
+        CHECK(t.released && t.keys < 5 && e->key == expected[t.keys] && e->shift == (t.keys == 1));
+        t.keys++;
+        break;
+    }
+    case HAL_ACTIVE:
+        /* The system's own may come too, as the window opens. */
+        if (t.keys == 5 && !e->active)
+            t.inactive = true;
+        else if (t.inactive && e->active)
+            t.reactivated = true;
+        break;
     case HAL_ESCAPE:
-        CHECK(t.released && !t.escaped);
+        CHECK(t.keys == 5 && t.reactivated && !t.escaped);
         t.escaped = true;
         break;
     case HAL_POINTER_DOWN:

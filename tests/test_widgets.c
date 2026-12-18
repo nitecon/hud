@@ -84,7 +84,7 @@ static hud_placed place(hud_handle node, hud_rect rect)
 {
     const hud_value *radius = store_get(s, node, HUD_KEY_RADIUS), *color = store_get(s, node, HUD_KEY_COLOR);
     return (hud_placed){node, rect, HUD_NO_CLIP, radius ? (float)radius->as.number : 0,
-                        color ? (uint32_t)color->as.number : 0x111827FF, {0, 0}};
+                        color ? (uint32_t)color->as.number : 0x111827FF, {0, 0}, false};
 }
 
 /* Draws one node at scale 2 and returns the list. */
@@ -184,7 +184,7 @@ static void add_buttons(void)
 {
     buttons_window = store_create(s, HUD_NO_HANDLE, HUD_NO_HANDLE, HUD_WINDOW_TYPE, HUD_STR("b"));
     buttons = store_create(s, buttons_window, HUD_NO_HANDLE, HUD_WIDGET_TYPES + 1, HUD_STR(""));
-    buttons_placed = (hud_placed){buttons, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0x111827FF, {0, 0}};
+    buttons_placed = (hud_placed){buttons, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0x111827FF, {0, 0}, false};
 }
 
 static void test_window_buttons_parts(void)
@@ -208,7 +208,7 @@ static void test_window_buttons_parts(void)
     CHECK(widgets_part_at(s, buttons_placed, 191.9f, 10) == WIDGETS_MAXIMIZE);
     CHECK(widgets_part_at(s, buttons_placed, 192, 10) == WIDGETS_CLOSE);
     CHECK(widgets_part_at(s, buttons_placed, 237.9f, 10) == WIDGETS_CLOSE);
-    hud_placed wide = {buttons, {0, 0, 300, 50}, HUD_NO_CLIP, 0, 0, {0, 0}};
+    hud_placed wide = {buttons, {0, 0, 300, 50}, HUD_NO_CLIP, 0, 0, {0, 0}, false};
     CHECK(widgets_part_at(s, wide, 99, 49) == WIDGETS_MINIMIZE && widgets_part_at(s, wide, 100, 0) == WIDGETS_MAXIMIZE &&
           widgets_part_at(s, wide, 299, 0) == WIDGETS_CLOSE);
 
@@ -217,8 +217,8 @@ static void test_window_buttons_parts(void)
     CHECK(widgets_part_at(s, buttons_placed, 238, 10) == WIDGETS_NO_PART);
     CHECK(widgets_part_at(s, buttons_placed, 150, 32) == WIDGETS_NO_PART);
     CHECK(widgets_part_at(s, buttons_placed, 150, -1) == WIDGETS_NO_PART);
-    CHECK(widgets_part_at(s, (hud_placed){button, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0, {0, 0}}, 150, 10) == WIDGETS_NO_PART);
-    CHECK(widgets_part_at(s, (hud_placed){HUD_NO_HANDLE, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0, {0, 0}}, 150, 10) == WIDGETS_NO_PART);
+    CHECK(widgets_part_at(s, (hud_placed){button, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0, {0, 0}, false}, 150, 10) == WIDGETS_NO_PART);
+    CHECK(widgets_part_at(s, (hud_placed){HUD_NO_HANDLE, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0, {0, 0}, false}, 150, 10) == WIDGETS_NO_PART);
     store_delete(s, buttons_window);
 }
 
@@ -271,7 +271,7 @@ static void test_window_buttons_pointer(void)
 
     /* Other nodes in the list are left alone. */
     hud_handle button = store_create(s, buttons_window, HUD_NO_HANDLE, HUD_WIDGET_TYPES + 0, HUD_STR(""));
-    hud_placed list[] = {{button, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0, {0, 0}}};
+    hud_placed list[] = {{button, {100, 0, 138, 32}, HUD_NO_CLIP, 0, 0, {0, 0}, false}};
     store_set(s, button, HUD_KEY_WIDGET_STATE, hud_number(WIDGET_PRESSED));
     CHECK(widgets_pointer(s, list, 1, 120, 10, button) == WIDGETS_NO_PART);
     CHECK(!store_get(s, button, HUD_KEY_WIDGET_PART));

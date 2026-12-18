@@ -1,10 +1,12 @@
-/* input: works out which node a pointer event affects, and how.
+/* input: works out which node a pointer or key event affects, and how.
 
    Each widget's state, from the state_widget machine, is kept on its node in
    the store under HUD_KEY_WIDGET_STATE, and each section handle's under
    HUD_KEY_HANDLE_STATE, and each scroll bar's under HUD_KEY_BAR_STATE_X or
-   HUD_KEY_BAR_STATE_Y; no value means normal. This module keeps nothing
-   itself. */
+   HUD_KEY_BAR_STATE_Y; no value means normal. A window's keyboard focus
+   (architecture 8.3) is kept on it under HUD_KEY_FOCUS, as a handle, and
+   whether a key last moved it under HUD_KEY_FOCUS_KEYBOARD. Which nodes can
+   have it is in the placed list. This module keeps nothing itself. */
 #ifndef HUD_INPUT_H
 #define HUD_INPUT_H
 
@@ -43,10 +45,33 @@ typedef enum {
    A handle's state, from the same machine, is kept on its section under
    HUD_KEY_HANDLE_STATE. Sets *active to the section whose handle is hovered
    or pressed after the event, or HUD_NO_HANDLE. Returns the widget that was
-   clicked, pressed and released over, or HUD_NO_HANDLE. */
+   clicked, pressed and released over, or HUD_NO_HANDLE.
+
+   A press that goes to neither a handle nor a bar, while nothing is
+   pressed, gives the focus to the nearest focusable node at or above the
+   topmost node at x, y, as not moved by a key. A press with none there
+   leaves the focus alone. */
 hud_handle input_pointer_event(struct hud_store *store, const hud_placed *placed, size_t count,
                                input_pointer event, float x, float y, hud_handle handle, hud_bar bar,
                                hud_handle *active);
+
+/* The topmost node at x, y, by the rule input_pointer_event uses, or
+   HUD_NO_HANDLE. */
+hud_handle input_topmost(const hud_placed *placed, size_t count, float x, float y);
+
+/* Moves the window's focus as Tab does, or Shift+Tab if back: to the next
+   focusable node of the placed list, or the one before, in the order of the
+   tree after or before the focus, around the window, or from none to the
+   first or the last. It counts as moved by a key. The scrolls it is in then
+   move, the innermost first, just enough that it shows. Returns false,
+   changing nothing, if no node can have the focus. */
+bool input_tab(struct hud_store *store, const hud_placed *placed, size_t count, hud_handle window, bool back);
+
+/* What Enter or Space does: the widget with the window's focus, which is
+   then clicked, unless something is pressed. Otherwise HUD_NO_HANDLE.
+   Changes nothing. */
+hud_handle input_activate(const struct hud_store *store, const hud_placed *placed, size_t count,
+                          hud_handle window);
 
 /* Applies a wheel or trackpad movement at x, y by dx, dy, in logical units,
    positive towards later content (architecture 7.10). Along each axis on

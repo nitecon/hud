@@ -35,7 +35,8 @@ typedef enum {
     HUD_VALUE_NONE,
     HUD_VALUE_BOOL,
     HUD_VALUE_NUMBER,
-    HUD_VALUE_STRING
+    HUD_VALUE_STRING,
+    HUD_VALUE_HANDLE /* a node, kept internally and never sent to the host */
 } hud_value_type;
 
 typedef struct {
@@ -44,6 +45,7 @@ typedef struct {
         bool boolean;
         double number;
         hud_str string;
+        hud_handle handle;
     } as;
 } hud_value;
 
@@ -51,6 +53,7 @@ hud_value hud_none(void);
 hud_value hud_bool(bool value);
 hud_value hud_number(double value);
 hud_value hud_string(hud_str value);
+hud_value hud_handle_value(hud_handle value);
 bool hud_value_equal(hud_value a, hud_value b);
 
 /* Keys of the values kept on nodes. Shared, because several modules read them. */
@@ -86,6 +89,8 @@ typedef enum {
     HUD_KEY_SCROLL_X,     /* a scroll's position, set by the scroll property and kept by layout and input */
     HUD_KEY_SCROLL_Y,
     HUD_KEY_FONT,         /* a text's or heading's font */
+    HUD_KEY_FOCUSABLE,    /* any node's: whether it can have the keyboard focus, if not as its type says */
+    HUD_KEY_ON_CONTEXT_CHANGED, /* a window's: true when the host asked for context_changed */
     /* Internal: never set or read by the host. */
     HUD_KEY_WIDGET_STATE, /* kept by input */
     HUD_KEY_WIDGET_PART,  /* kept by widgets: the part of a widget hovered or pressed */
@@ -100,11 +105,19 @@ typedef enum {
                              from 0 for closed to 1 for open */
     HUD_KEY_BAR_STATE_X,  /* kept by input: a scroll's bar along x, as HUD_KEY_WIDGET_STATE; no value means normal */
     HUD_KEY_BAR_STATE_Y,  /* and along y */
-    HUD_KEY_BAR_GRAB      /* kept by input: while a scroll's thumb is held, how far along it it was pressed */
+    HUD_KEY_BAR_GRAB,     /* kept by input: while a scroll's thumb is held, how far along it it was pressed */
+    HUD_KEY_FOCUS,        /* kept by input and layout: on a window, the node with the keyboard focus, as a
+                             handle, HUD_NO_HANDLE for none, once it has first moved */
+    HUD_KEY_FOCUS_KEYBOARD, /* kept by input: on a window, true when the focus was last moved by a key */
+    HUD_KEY_ACTIVE        /* kept by app: on a window, true while it is the one the system gives keys to */
 } hud_key;
 
 /* The values kept under HUD_KEY_WIDGET_STATE, HUD_KEY_HANDLE_STATE and the bar states. */
 enum { WIDGET_NORMAL, WIDGET_HOVERED, WIDGET_PRESSED, WIDGET_DISABLED };
+
+/* A state of styles that is not a widget's (architecture 7.3): the node has
+   its window's keyboard focus. */
+enum { STYLE_FOCUSED = WIDGET_DISABLED + 1 };
 
 /* Keeps sizes well within what a float can add up. */
 enum { HUD_MAX_SIZE = 1000000 };
@@ -180,6 +193,7 @@ typedef struct {
     const hud_event *events;
     size_t event_count;
     float padding, gap;   /* the defaults, for a type with those properties */
+    bool focusable;       /* it can have the keyboard focus unless disabled (architecture 8.3) */
 } hud_type;
 
 /* The store type of a window, the root of each tree. */
@@ -200,7 +214,9 @@ typedef struct {
    HUD_NO_CLIP. radius is its corner radius, and color the color its own or
    the nearest ancestor's style or node gives it (architecture 7.3), 0xRRGGBBAA.
    range is how far a scroll's content can move along x and y, and 0 for
-   any other node (architecture 7.10). */
+   any other node (architecture 7.10). focusable: it can have the keyboard
+   focus now, as its type or its focusable says, and is not disabled
+   (architecture 8.3). */
 typedef struct {
     hud_handle node;
     hud_rect rect;
@@ -208,6 +224,7 @@ typedef struct {
     float radius;
     uint32_t color;
     float range[2];
+    bool focusable;
 } hud_placed;
 
 /* A scroll's bar along an axis, 0 for x and 1 for y, in logical units on
@@ -292,7 +309,7 @@ typedef struct {
 } hud_clip;
 
 /* Finds a property of this type, including those every type has (width,
-   height, grow, margin, opacity, style, drag, drop, drag_label and drag_files, area,
+   height, grow, margin, opacity, style, focusable, drag, drop, drag_label and drag_files, area,
    resizable, min, max, open_size, open, open_as and open_on, which only a
    child of a dock may have, and x and y, which only a child of a canvas
    may have).

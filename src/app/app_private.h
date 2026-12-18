@@ -83,6 +83,9 @@ typedef struct {
     size_t move_count, move_capacity;
     app_hover *hovers;
     size_t hover_count, hover_capacity;
+    /* Whether the pointer is over the window, and where, in logical units. */
+    bool pointer_in;
+    float pointer_x, pointer_y;
 } app_window;
 
 typedef struct {
@@ -147,6 +150,10 @@ const char *app_receive(app *a, hud_str bytes);
 
 /* Writes a line to the host. An empty line writes nothing. */
 const char *app_send(app *a, hud_str line);
+
+/* Sends context_changed for each window whose context changed, if it asked
+   (architecture 8.3). */
+const char *app_send_contexts(app *a);
 
 /* After a change of style, draws every window again, with the system's
    parts of it in the theme in use. */

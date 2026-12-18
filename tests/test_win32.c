@@ -27,7 +27,8 @@ static struct {
     int inputs, resizes, paints;
     ULONGLONG written_at;
     double pressed_at;
-    bool moved, pressed, released, escaped, close_requested, lost, ended;
+    int keys;
+    bool moved, pressed, released, inactive, reactivated, escaped, close_requested, lost, ended;
 } t;
 
 static FILE *pipe_input(HANDLE *write)
@@ -148,13 +149,44 @@ static void on_paint(void)
     CHECK(SendMessageW(t.hwnd, WM_SETCURSOR, (WPARAM)t.hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)) == TRUE);
     CHECK(GetCursor() == LoadCursorW(NULL, (const wchar_t *)IDC_ARROW));
     /* The pointer, once the window is drawn, pressed with Ctrl held, then
-       other keys and Escape. */
+       a key that is not reported, and Tab, which on_key follows with the
+       other keys. */
     PostMessageW(t.hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(10, 20));
     PostMessageW(t.hwnd, WM_LBUTTONDOWN, MK_LBUTTON | MK_CONTROL, MAKELPARAM(10, 20));
     PostMessageW(t.hwnd, WM_LBUTTONUP, 0, MAKELPARAM(30, 40));
     PostMessageW(t.hwnd, WM_KEYDOWN, 'A', 0);
-    PostMessageW(t.hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
-    PostMessageW(t.hwnd, WM_CLOSE, 0, 0);
+    PostMessageW(t.hwnd, WM_KEYDOWN, VK_TAB, 0);
+}
+
+/* Holds Shift down, or lets it go, in this thread's own key state, which
+   is all GetKeyState reads: the real keyboard is not touched. */
+static void hold_shift(bool down)
+{
+    BYTE keys[256];
+    CHECK(GetKeyboardState(keys));
+    keys[VK_SHIFT] = down ? 0x80 : 0;
+    CHECK(SetKeyboardState(keys));
+}
+
+/* Tab, then Tab with Shift, Return and Space, then the window stops and
+   starts being the one keys go to, and Escape and a close. */
+static void on_key(const hal_event *e)
+{
+    static const hal_key expected[] = {HAL_KEY_TAB, HAL_KEY_TAB, HAL_KEY_ENTER, HAL_KEY_SPACE};
+    CHECK(t.released && t.keys < 4 && e->key == expected[t.keys] && e->shift == (t.keys == 1));
+    t.keys++;
+    if (t.keys == 1) {
+        hold_shift(true);
+        PostMessageW(t.hwnd, WM_KEYDOWN, VK_TAB, 0);
+    } else if (t.keys == 2) {
+        hold_shift(false);
+        PostMessageW(t.hwnd, WM_KEYDOWN, VK_RETURN, 0);
+        PostMessageW(t.hwnd, WM_KEYDOWN, VK_SPACE, 0);
+        PostMessageW(t.hwnd, WM_KILLFOCUS, 0, 0);
+        PostMessageW(t.hwnd, WM_SETFOCUS, 0, 0);
+        PostMessageW(t.hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
+        PostMessageW(t.hwnd, WM_CLOSE, 0, 0);
+    }
 }
 
 static void handler(void *context, const hal_event *e)
@@ -200,8 +232,18 @@ static void handler(void *context, const hal_event *e)
         CHECK(e->time >= t.pressed_at && e->time - t.pressed_at < 1);
         t.released = true;
         break;
+    case HAL_KEY:
+        on_key(e);
+        break;
+    case HAL_ACTIVE:
+        /* The system's own come too, as the window opens. */
+        if (t.keys == 4 && !e->active)
+            t.inactive = true;
+        else if (t.inactive && e->active)
+            t.reactivated = true;
+        break;
     case HAL_ESCAPE:
-        CHECK(t.released && !t.escaped);
+        CHECK(t.keys == 4 && t.reactivated && !t.escaped);
         t.escaped = true;
         break;
     case HAL_CLOSE_REQUESTED:

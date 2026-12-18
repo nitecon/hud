@@ -160,6 +160,7 @@ static struct {
     Cursor content[6]; /* by hal_cursor; None for the arrow, also for a move or a copy, which X has no cursor for */
     Cursor accept;     /* a drag can be dropped on another program there */
     unsigned escape;   /* the key code of Escape */
+    unsigned keys[4];  /* those of Tab, Return, Enter on the keypad and Space */
     hal_window *windows;
 } x;
 
@@ -247,6 +248,9 @@ static bool open_display(void)
     x.content[HAL_CURSOR_NOT_ALLOWED] = x.XCreateFontCursor(display, 24); /* circle, which themes show as not allowed */
     x.accept = x.XCreateFontCursor(display, 68);                           /* left_ptr */
     x.escape = x.XKeysymToKeycode(display, XK_Escape);
+    static const unsigned long keysyms[4] = {XK_Tab, XK_Return, XK_KP_Enter, XK_space};
+    for (int i = 0; i < 4; i++)
+        x.keys[i] = x.XKeysymToKeycode(display, keysyms[i]);
     x.display = display;
     x.screen = screen;
     x.root = x.XRootWindow(display, screen);
@@ -1121,9 +1125,25 @@ static void handle(const XEvent *e)
         }
         pointer(w, HAL_POINTER_MOVE, e->xmotion.x, e->xmotion.y, e->xmotion.state);
         break;
-    case KeyPress:
+    case KeyPress: {
         if (e->xkey.keycode == x.escape)
             deliver((hal_event){.type = HAL_ESCAPE, .window = w->node});
+        static const hal_key keys[4] = {HAL_KEY_TAB, HAL_KEY_ENTER, HAL_KEY_ENTER, HAL_KEY_SPACE};
+        for (int i = 0; i < 4; i++)
+            if (e->xkey.keycode == x.keys[i] && x.keys[i])
+                deliver((hal_event){.type = HAL_KEY,
+                                    .window = w->node,
+                                    .key = keys[i],
+                                    .shift = (e->xkey.state & ShiftMask) != 0});
+        break;
+    }
+    /* Those a keyboard grab causes, or about the pointer or a window
+       within this one, change nothing. */
+    case FocusIn:
+    case FocusOut:
+        if (e->xfocus.mode != NotifyGrab && e->xfocus.mode != NotifyUngrab && e->xfocus.detail != NotifyInferior &&
+            e->xfocus.detail != NotifyPointer)
+            deliver((hal_event){.type = HAL_ACTIVE, .window = w->node, .active = e->type == FocusIn});
         break;
     case ButtonPress:
         if (e->xbutton.button == Button1)
@@ -1327,7 +1347,7 @@ static hal_window *window_open(hud_handle node, hud_str title, double width, dou
         .background_pixmap = 0,             /* None: the paint covers it, so erasing would only flicker */
         .bit_gravity = NorthWestGravity,    /* keeps what is drawn while resizing */
         .event_mask = ExposureMask | StructureNotifyMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask |
-                      PointerMotionMask | LeaveWindowMask | PropertyChangeMask,
+                      PointerMotionMask | LeaveWindowMask | PropertyChangeMask | FocusChangeMask,
     };
     hal_window *w = hud_realloc(NULL, 1, sizeof *w);
     *w = (hal_window){.next = x.windows,

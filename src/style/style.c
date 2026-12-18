@@ -380,18 +380,19 @@ static void flatten(const hud_style *style, hud_str name, const flat *outer, hud
     /* For each state, each style takes what it does not set from those it
        extends, nearest first. In each of them, the state's values come
        before the plain ones, and for pressed the hovered ones between. Then
-       tokens become colors. */
+       tokens become colors. Focused has no other state between. */
     static const int levels[][4] = {
         [WIDGET_NORMAL] = {WIDGET_NORMAL, -1},
         [WIDGET_HOVERED] = {WIDGET_HOVERED, WIDGET_NORMAL, -1},
         [WIDGET_PRESSED] = {WIDGET_PRESSED, WIDGET_HOVERED, WIDGET_NORMAL, -1},
         [WIDGET_DISABLED] = {WIDGET_DISABLED, WIDGET_NORMAL, -1},
+        [STYLE_FOCUSED] = {STYLE_FOCUSED, WIDGET_NORMAL, -1},
     };
     pair **merged = hud_realloc(NULL, out->style_count ? out->style_count : 1, sizeof *merged);
     size_t *counts = hud_realloc(NULL, out->style_count ? out->style_count : 1, sizeof *counts);
     for (size_t i = 0; i < out->style_count; i++) {
         entry e = {0};
-        for (int state = WIDGET_NORMAL; state <= WIDGET_DISABLED; state++) {
+        for (int state = WIDGET_NORMAL; state <= STYLE_FOCUSED; state++) {
             const entry *from = &out->styles[i];
             for (int steps = 0; from && steps <= MAX_DEPTH * MAX_EXTENDS; steps++) {
                 for (const int *level = levels[state]; *level >= 0; level++)
@@ -623,7 +624,7 @@ const char *style_state(hud_style *style, int state)
     sheet *b = style->building;
     if (!b || !b->style_count)
         return fail(style, "no style is started");
-    if (state != WIDGET_HOVERED && state != WIDGET_PRESSED && state != WIDGET_DISABLED)
+    if (state != WIDGET_HOVERED && state != WIDGET_PRESSED && state != WIDGET_DISABLED && state != STYLE_FOCUSED)
         return fail(style, "not a state a style has");
     style->state = state;
     return NULL;
@@ -819,7 +820,8 @@ static hud_value from_style(const flat *f, hud_str name, uint16_t key, int state
     return p ? p->value : hud_none();
 }
 
-/* The state a node's styles show. Only widgets have a widget state. */
+/* The state a node's styles show: disabled, else pressed or hovered, which
+   only widgets are, else focused if it has its window's keyboard focus. */
 static int state_of(const hud_store *store, hud_handle node)
 {
     const hud_value *disabled = store_get(store, node, HUD_KEY_DISABLED);
@@ -827,7 +829,11 @@ static int state_of(const hud_store *store, hud_handle node)
         return WIDGET_DISABLED;
     const hud_value *widget = store_get(store, node, HUD_KEY_WIDGET_STATE);
     int state = widget && widget->type == HUD_VALUE_NUMBER ? (int)widget->as.number : WIDGET_NORMAL;
-    return state == WIDGET_HOVERED || state == WIDGET_PRESSED ? state : WIDGET_NORMAL;
+    if (state == WIDGET_HOVERED || state == WIDGET_PRESSED)
+        return state;
+    const hud_value *focus = store_get(store, store_root(store, node), HUD_KEY_FOCUS);
+    bool focused = focus && focus->type == HUD_VALUE_HANDLE && hud_handle_equal(focus->as.handle, node);
+    return focused ? STYLE_FOCUSED : WIDGET_NORMAL;
 }
 
 hud_value style_get(const hud_style *style, const hud_store *store, const hud_type *type, hud_handle node,

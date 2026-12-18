@@ -19,7 +19,7 @@ static const hud_type *type_by_name(hud_str name)
     return type;
 }
 
-static const hud_type *type_of(const hud_store *store, hud_handle node)
+const hud_type *session_type_of(const hud_store *store, hud_handle node)
 {
     uint16_t id = store_type(store, node);
     const hud_type *type = layout_type_by_id(id);
@@ -522,7 +522,7 @@ static bool place_members(hud_session *s, const protocol_json *op, hud_handle wi
         !session_node_member(s, op, "before", window, false, before))
         return false;
 
-    const hud_type *type = type_of(s->store, *parent);
+    const hud_type *type = session_type_of(s->store, *parent);
     if (!type->has_children) {
         session_path_key(s, HUD_STR("parent"));
         return cannot_have_children(s, type);
@@ -566,7 +566,7 @@ bool session_apply_op(hud_session *s, const protocol_json *op, hud_handle window
             !session_node_member(s, op, "node", window, true, &node))
             return false;
         const protocol_json *props = session_enter(s, op, "props", &mark);
-        const hud_type *type = type_of(s->store, node);
+        const hud_type *type = session_type_of(s->store, node);
         /* A section opened or closed by the host moves there from where it was. */
         const hud_value *open = store_get(s->store, node, HUD_KEY_OPEN);
         bool was_open = open && open->type == HUD_VALUE_BOOL && open->as.boolean;

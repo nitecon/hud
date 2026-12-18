@@ -15,6 +15,25 @@ typedef struct {
     size_t len;
 } session_buffer;
 
+/* What session keeps of a window's context (architecture 8.3): where the
+   pointer is, as app last told, and the IDs context_changed last reported
+   for the focus and the pointer, NULL with a length of -1 for none. */
+typedef struct {
+    hud_handle window;
+    bool over;
+    float x, y;
+    hud_handle node;
+    bool active;
+    char *reported[2];
+    size_t lengths[2];
+} session_window;
+
+/* A context.near request waiting for the window's placed list. */
+typedef struct {
+    hud_handle window;
+    float radius;
+} session_near;
+
 struct hud_session {
     hud_store *store;
     hud_style *style;
@@ -32,10 +51,32 @@ struct hud_session {
     size_t list_capacity;
     bool follow;            /* the theme is "system" */
     bool system_dark;       /* the system's theme, as app last reported it */
+    session_window *windows;
+    size_t window_count, window_capacity;
+    bool near_pending;      /* the reply is begun in the writer, up to its result */
+    session_near near_request;
 };
 
 #define SESSION_NAME "must be a non-empty string"
 #define SESSION_SIZE "must be a number from 0 to 1000000"
+
+/* session.c */
+
+/* Writes the result {"revision"} for the window. */
+void session_write_revision(hud_session *s, hud_handle window);
+/* A size, to a thousandth, so a float shows as it was meant. */
+hud_value session_size_value(float size);
+/* Writes an event about the window up to its type. */
+void session_begin_event(hud_session *s, hud_handle window);
+
+/* session_context.c */
+
+/* Writes "context" for the window, unless all is false and neither its
+   focus nor whether it is active changed after since. */
+void session_write_context(hud_session *s, hud_handle window, bool all, uint64_t since);
+bool session_focus_set(hud_session *s, const protocol_json *params);
+bool session_context_near(hud_session *s, const protocol_json *params);
+void session_free_context(hud_session *s);
 
 /* session_read.c */
 
@@ -94,6 +135,9 @@ bool session_parse_property(hud_session *s, const hud_property *property, const 
 bool session_create_node(hud_session *s, const protocol_json *json, hud_handle window,
                          hud_handle parent, hud_handle before, bool must_be_layout);
 bool session_apply_op(hud_session *s, const protocol_json *op, hud_handle window);
+
+/* The description of the node's type, or NULL for a window. */
+const hud_type *session_type_of(const hud_store *store, hud_handle node);
 
 /* session_style.c */
 
